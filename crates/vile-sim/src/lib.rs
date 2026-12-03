@@ -156,6 +156,8 @@ pub enum Change {
         value: u8,
     },
     LayoutOptions(u32),
+    /// Another client started (true) or ended (false) an unlock.
+    UnlockInProgress(bool),
 }
 
 /// An injected fault. `at` and `from` count requests from 1, including
@@ -181,6 +183,8 @@ pub enum Fault {
     RepeatPrevious { at: usize },
     /// From this request on, every request waits `delay` and then times out.
     Stall { from: usize, delay: Duration },
+    /// From this request on, every request waits `delay` and then answers.
+    Slow { from: usize, delay: Duration },
 }
 
 pub struct SimKeyboard {
@@ -427,6 +431,7 @@ impl SimKeyboard {
             } => self.set_keycode(layer, row, col, code),
             Change::MacroByte { offset, value } => self.state.macros[offset] = value,
             Change::LayoutOptions(value) => self.state.layout_options = value,
+            Change::UnlockInProgress(value) => self.state.unlock_in_progress = value,
         }
     }
 
@@ -452,6 +457,7 @@ impl SimKeyboard {
                     std::thread::sleep(delay);
                     return Err(TransportError::Timeout);
                 }
+                Fault::Slow { from, delay } if n >= from => std::thread::sleep(delay),
                 Fault::ConcurrentWrite { at, change } if n == at => self.apply(change),
                 Fault::EchoWithoutEffect { at } if n == at => echo = true,
                 _ => {}
