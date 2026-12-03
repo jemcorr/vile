@@ -116,6 +116,12 @@ fn nonzero<T: PartialEq + Default>(value: T) -> Capability<T> {
     }
 }
 
+pub(crate) fn unlock_in_progress() -> ReadError {
+    ReadError::refused(
+        "An unlock is in progress on the keyboard. Finish or cancel it in Vial, then read again",
+    )
+}
+
 pub(crate) fn identify<T: ReadTransport + ?Sized>(
     reader: &mut Reader<'_, T>,
 ) -> Result<protocol::Identity, ReadError> {
@@ -142,9 +148,7 @@ pub(crate) fn probe_with<T: ReadTransport + ?Sized>(
         error,
     })?;
     if status.in_progress {
-        return Err(ReadError::refused(
-            "An unlock is in progress on the keyboard. Finish or cancel it in Vial, then read again",
-        ));
+        return Err(unlock_in_progress());
     }
     let unlock = Capability::Present(status);
     let via_protocol = match reader.ask_valid(ReadRequest::ViaProtocolVersion) {

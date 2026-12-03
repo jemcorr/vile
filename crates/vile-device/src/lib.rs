@@ -14,12 +14,14 @@ pub mod capability;
 pub mod domains;
 pub mod protocol;
 pub mod reader;
+pub mod snapshot;
 pub mod transport;
 pub use capability::{Capability, CapabilityReport, Probe, probe};
 pub use domains::{Decoded, Domain, DomainRead, DomainReads, DomainStatus, decode, read_domains};
 pub use protocol::ReadRequest;
 use reader::Reader;
 pub use reader::{ReadError, ReadLimits};
+pub use snapshot::{Connection, Snapshot, read_snapshot};
 use transport::HidTransport;
 pub use transport::{ReadTransport, TransportError};
 
