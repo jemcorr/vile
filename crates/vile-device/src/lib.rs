@@ -10,6 +10,8 @@ use std::{
 use vile_core::metadata::fingerprint;
 use vile_core::{Board, Document};
 
+pub mod protocol;
+
 pub const MAX_COMPRESSED: usize = 256 * 1024;
 pub const MAX_DEFINITION: usize = 4 * 1024 * 1024;
 const MAX_CACHE: u64 = (MAX_DEFINITION * 2) as u64;

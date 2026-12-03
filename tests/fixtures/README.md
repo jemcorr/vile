@@ -11,3 +11,15 @@
 
 Both files are written by Vial (Python `json.dumps`) and must stay byte for
 byte unchanged. Never write to the originals in /Users/eduardocorrea/git/kb.
+
+## Pinned upstream for device codecs
+
+Device read codecs and simulator behavior follow these revisions. The same
+values are constants in `crates/vile-device/src/protocol.rs`, and
+`docs/vial-protocol-6.md` cites the source lines for every command.
+
+- `vial-kb/vial-qmk` branch `vial` at `dd43959ae5c08d8a28d38a1acf7b04e86b14a344`
+- `vial-kb/vial-gui` branch `main` at `aef8222a2d0429a183b2ed692d5f9efcfd383f08`
+
+Both are GPL-2.0-or-later. Record the source and license of every file copied
+from them in this README when it is added.

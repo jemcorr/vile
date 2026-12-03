@@ -1,0 +1,171 @@
+# Vial protocol 6 read commands
+
+This note records the request and reply layout of every command that the
+read-only snapshot engine (milestone M1a) sends. Each layout comes from the
+pinned upstream source, not from memory or from the roadmap's ID table. The
+packet vector tests in `crates/vile-device/tests/packet_vectors.rs` encode the
+same layouts.
+
+## Pinned upstream
+
+| Repository | Revision | Files read |
+| --- | --- | --- |
+| `vial-kb/vial-qmk`, branch `vial` | `dd43959ae5c08d8a28d38a1acf7b04e86b14a344` | `quantum/via.h`, `quantum/via.c`, `quantum/vial.h`, `quantum/vial.c`, `quantum/dynamic_keymap.h`, `quantum/dynamic_keymap.c`, `quantum/nvm/eeprom/nvm_dynamic_keymap.c`, `quantum/qmk_settings.h`, `quantum/qmk_settings.c`, `builddefs/build_vial.mk` |
+| `vial-kb/vial-gui`, branch `main` | `aef8222a2d0429a183b2ed692d5f9efcfd383f08` | `src/main/python/protocol/*.py`, `src/main/python/macro/macro_action.py`, `src/main/python/editor/qmk_settings.py`, `src/main/resources/base/qmk_settings.json` |
+
+The same revisions are constants in `crates/vile-device/src/protocol.rs`.
+Both projects are GPL-2.0-or-later. Vile does not copy their code. The codecs
+are re-derived from the cited lines.
+
+## Framing
+
+Every exchange is one 32-byte HID output report and one 32-byte input report.
+Over hidapi the output report is prefixed with report ID `0x00`, so 33 bytes
+are written. The firmware handles the buffer in place and sends the same
+buffer back (`via.c` 211-467, final `raw_hid_send` at 466). Unless a command
+overwrites a byte, the reply byte equals the request byte.
+
+Consequences:
+
+- VIA commands (first byte not `0xFE`) keep byte 0 as the command ID. A
+  disabled VIA command sets byte 0 to `id_unhandled` (`0xFF`) (`via.c` 199-202,
+  328, 350, 373, 457).
+- While an unlock is in progress, every command except the Vial identity,
+  size, definition, unlock-status, unlock-start and unlock-poll commands is
+  skipped and echoed unchanged (`via.c` 215-223). A skipped VIA read returns
+  the request's own zero bytes, which look like a valid zero value. The reader
+  therefore checks the unlock status first and refuses to read while an
+  unlock is in progress.
+- Vial sub-commands that are compiled out (`#ifdef` in `vial.c`) fall through
+  `vial_handle_cmd` without touching the buffer, so the reply is an echo of
+  the request (`vial.c` 92, 327).
+- All Vial packets must be exactly 32 bytes; other lengths are ignored
+  (`vial.c` 88-89).
+
+Multi-byte order differs by command. VIA fields are big-endian. Vial fields are
+little-endian, except the encoder keycodes, which are big-endian. Structures
+copied with `memcpy` (dynamic entries, setting values) use the MCU's native
+order, which is little-endian on every supported MCU (AVR, ARM, RISC-V); the
+GUI unpacks them with `<` formats.
+
+## Commands
+
+Request bytes are the 32-byte payload without the report ID. Unlisted request
+bytes are zero. `r[i]` is reply byte `i`.
+
+### VIA
+
+| Command | Request | Reply | Firmware | GUI |
+| --- | --- | --- | --- | --- |
+| `id_get_protocol_version` | `01` | `r[0]=01`, `r[1..3]` protocol, big-endian. Vial firmware reports `0x0009`. | `via.h` 42, 55; `via.c` 227-231 | `keyboard_comm.py` 107-108 |
+| `id_get_keyboard_value` / `id_layout_options` | `02 02` | `r[0]=02`, `r[1]=02`, `r[2..6]` options, big-endian u32 | `via.h` 56, 83; `via.c` 232-233, 242-249 | `keyboard_comm.py` 225-228 (only when the definition has `layouts.labels`) |
+| `id_dynamic_keymap_get_layer_count` | `11` | `r[0]=11`, `r[1]` layer count | `via.h` 74; `via.c` 416-419; `dynamic_keymap.c` 44-46 | `keyboard_comm.py` 104 |
+| `id_dynamic_keymap_get_buffer` | `12 off_hi off_lo size`, `size <= 28` | `r[0..4]` echo, `r[4..4+size]` keymap bytes. A size above 28 leaves the data bytes unchanged. | `via.h` 75; `via.c` 420-426; `nvm_dynamic_keymap.c` 166-180 (bytes past the keymap read as `00`) | `keyboard_comm.py` 199-206; `constants.py` 55 (`BUFFER_FETCH_CHUNK = 28`) |
+| `id_dynamic_keymap_macro_get_count` | `0C` | `r[0]=0C`, `r[1]` macro count | `via.h` 69; `via.c` 383-386 | `macro.py` 142-143 |
+| `id_dynamic_keymap_macro_get_buffer_size` | `0D` | `r[0]=0D`, `r[1..3]` size, big-endian | `via.h` 70; `via.c` 387-392 | `macro.py` 144-145 |
+| `id_dynamic_keymap_macro_get_buffer` | `0E off_hi off_lo size`, `size <= 28` | `r[0..4]` echo, `r[4..4+size]` macro bytes (past the end read as `00`) | `via.h` 71; `via.c` 393-399; `nvm_dynamic_keymap.c` 245-257 | `macro.py` 152-155 |
+
+The keymap buffer is `layers × rows × cols` big-endian u16 keycodes, ordered
+layer, row, column (`nvm_dynamic_keymap.c` 125, 128-133;
+`keyboard_comm.py` 201, 214-215).
+
+### Vial (prefix `0xFE`)
+
+| Command | Request | Reply | Firmware | GUI |
+| --- | --- | --- | --- | --- |
+| `vial_get_keyboard_id` | `FE 00` | Buffer cleared to zero. `r[0..4]` Vial protocol, little-endian u32 (6). `r[4..12]` UID, 8 bytes, read as little-endian u64. `r[12]=1` when VialRGB is compiled in. No echo. | `vial.h` 25, 37; `vial.c` 94-107 | `keyboard_comm.py` 125-126 |
+| `vial_get_size` | `FE 01` | `r[0..4]` compressed definition size, little-endian u32; the rest echoes the request | `vial.h` 38; `vial.c` 109-116 | `keyboard_comm.py` 129-130 |
+| `vial_get_def` | `FE 02 page_lo page_hi`; the GUI sends a 4-byte little-endian block number, of which the firmware reads 2 bytes | `r[0..n]` definition bytes from `page × 32`; `n = 32` except on the last page. A page past the end leaves the buffer unchanged. | `vial.h` 39; `vial.c` 118-128 | `keyboard_comm.py` 133-142 |
+| `vial_get_encoder` | `FE 03 layer index` | `r[0..2]` keycode for direction 0 (counter-clockwise), `r[2..4]` keycode for direction 1 (clockwise), both big-endian. Compiled only with `ENCODER_MAP_ENABLE`; otherwise an echo. | `vial.h` 40; `vial.c` 129-140; `dynamic_keymap.c` 57-59; `nvm_dynamic_keymap.c` 147-155 | `keyboard_comm.py` 218-223 (`encoder_layout[(layer, idx, 0)] = r[0..2]`) |
+| `vial_get_unlock_status` | `FE 05` | Buffer set to `FF`. `r[0]` unlocked (0 or 1), `r[1]` unlock in progress (0 or 1), then up to 15 `(row, col)` pairs of unlock keys (`FF FF` when unused). With `VIAL_INSECURE` only `r[0..2]` change. | `vial.h` 42; `vial.c` 146-161 | `keyboard_comm.py` 452-483 |
+| `vial_qmk_settings_query` | `FE 09 gt_lo gt_hi` | Buffer set to `FF`, then up to 16 little-endian u16 setting IDs greater than `gt`, in table order. `FFFF` marks the end. Without `QMK_SETTINGS` the whole buffer is `FF`. | `vial.h` 46; `vial.c` 200-208; `qmk_settings.c` 230-247 | `keyboard_comm.py` 292-300 (repeat with the largest ID seen until it is `FFFF`) |
+| `vial_qmk_settings_get` | `FE 0A id_lo id_hi` | `r[0]` status (0 success, `FF` unknown ID). On success `r[1..]` holds the value, little-endian, of the setting's storage width. Without `QMK_SETTINGS` the command is an echo (`r[0]=FE`). | `vial.h` 47; `vial.c` 210-215; `qmk_settings.c` 95-111, 131-150, 257-267 | `keyboard_comm.py` 302-311; `editor/qmk_settings.py` 262-269 |
+| `vial_dynamic_entry_op` / `get_number_of_entries` | `FE 0D 00` | Buffer cleared to zero. `r[0]` tap dances, `r[1]` combos, `r[2]` key overrides, `r[3]` alt repeat keys. `r[31]` feature bits: bit 0 Caps Word, bit 1 Layer Lock. A disabled feature reports 0. | `vial.h` 50, 54; `vial.c` 227-246, entry counts `vial.h` 78-222 | `dynamic.py` 23-37 |
+| `tap_dance_get` | `FE 0D 01 index` | `r[0]` status (0 success, `FF` index out of range). `r[1..11]` `{on_tap, on_hold, on_double_tap, on_tap_hold, custom_tapping_term}`, five little-endian u16. Compiled out (echo) when tap dance is disabled. | `vial.h` 55, 93-100; `vial.c` 248-254; `nvm_dynamic_keymap.c` 303-310 | `base_protocol.py` 16-27; `tap_dance.py` 13-19 |
+| `combo_get` | `FE 0D 03 index` | `r[0]` status. `r[1..11]` `{input[4], output}`, five little-endian u16 | `vial.h` 57, 123-127; `vial.c` 269-275 | `combo.py` 13-19 |
+| `key_override_get` | `FE 0D 05 index` | `r[0]` status. `r[1..11]` `trigger` u16, `replacement` u16, `layers` u16 (little-endian), then `trigger_mods`, `negative_mod_mask`, `suppressed_mods`, `options` bytes | `vial.h` 59, 161-180; `vial.c` 287-293 | `key_override.py` 85-91 |
+| `alt_repeat_key_get` | `FE 0D 07 index` | `r[0]` status. `r[1..7]` `keycode` u16, `alt_keycode` u16 (little-endian), `allowed_mods`, `options` | `vial.h` 61, 204-217; `vial.c` 305-311 | `alt_repeat_key.py` 72-78 |
+
+### Setting widths
+
+`vial_qmk_settings_get` returns the setting's storage bytes. The GUI decodes
+the first `width` bytes, where `width` comes from `qmk_settings.json` and
+defaults to 1 for booleans (`editor/qmk_settings.py` 262-269). At the pinned
+revisions:
+
+| QSID | Width | Firmware field (`qmk_settings.c` 46-75, `qmk_settings.h` 104-128) |
+| --- | --- | --- |
+| 1 | 1 | `grave_esc_override` |
+| 2 | 2 | `combo_term` |
+| 3 | 1 | `auto_shift` |
+| 4 | 2 | `auto_shift_timeout` |
+| 5 | 1 | `osk_tap_toggle` |
+| 6 | 2 | `osk_timeout` |
+| 7 | 2 | `tapping_term` |
+| 9 to 17 | 2 | mouse key settings, only with `MOUSEKEY_ENABLE` and without `MK_3_SPEED` |
+| 18 | 2 | `tap_code_delay` |
+| 19 | 2 | `tap_hold_caps_delay` |
+| 20 | 1 | `tapping_toggle` |
+| 21 | 4 | magic flags, assembled by `magic_settings_get` (`qmk_settings.c` 131-150) |
+| 22, 23, 24, 26 | 1 | one bit of `tapping_v2`, returned as 0 or 1 |
+| 25 | 2 | `quick_tap_term` |
+| 27 | 2 | `flow_tap_term` |
+
+QSID 8 appears in `qmk_settings.json` but not in the firmware table. An ID
+the firmware reports and this table lacks is kept as opaque raw bytes and is
+not written to an exported `.vil`, as the GUI skips it
+(`keyboard_comm.py` 302-306).
+
+## Macro buffer
+
+The macro buffer holds `macro_count` NUL-terminated macros. The GUI reads the
+whole buffer in 28-byte chunks, stops early once it has seen more NULs than
+macros, splits on NUL and keeps the first `macro_count` parts, padding with
+empty macros (`macro.py` 147-161). Vile reads the full buffer so that two
+reads can be compared byte for byte, then applies the same split.
+
+Protocol 6 macros decode with the version 2 rules (`macro.py` 54-135,
+`macro_action.py` 7-15, 70-87, 145-149):
+
+| Bytes | Action |
+| --- | --- |
+| `01 01 kc` | tap basic keycode `kc` |
+| `01 02 kc` | press |
+| `01 03 kc` | release |
+| `01 04 lo hi` | delay of `(lo - 1) + (hi - 1) × 255` ms |
+| `01 05 kc_lo kc_hi` | tap 16-bit keycode; a value above `FF00` means `(value & FF) << 8` |
+| `01 06 kc_lo kc_hi` | press 16-bit keycode |
+| `01 07 kc_lo kc_hi` | release 16-bit keycode |
+| any other byte | one text character (`chr(byte)`) |
+
+Consecutive taps, presses or releases of the same kind merge into one action,
+as do consecutive text bytes. The GUI drops truncated sequences and skips two
+bytes of an unknown `01 xx` sequence. Vile accepts a decoded macro only when
+re-encoding it reproduces the raw bytes; otherwise the macro domain is marked
+undecodable and its raw bytes are kept.
+
+## Export shape
+
+The GUI writes every section on export, even for disabled features
+(`keyboard_comm.py` 369-407): `encoder_layout` has one list per layer with
+`encoder_count` pairs (so `[]` per layer without encoders); `layout_options`
+is `-1` when the definition has no `labels`; `tap_dance`, `combo`,
+`key_override` and `alt_repeat_key` are `[]` when their count is 0; and
+`settings` is `{}` when settings are unsupported. Positions that the
+definition does not list are `-1` in `layout`. The definition's matrix
+positions are the keys whose first legend contains a comma, plus decal keys
+at `0,0`; encoder keys carry `e` in legend 4 (`keyboard_comm.py` 168-187).
+
+## Excluded commands
+
+The reader never builds these IDs: `id_set_keyboard_value` (`03`),
+`id_dynamic_keymap_get_keycode` and `set_keycode` (`04`, `05`),
+`id_dynamic_keymap_reset` (`06`), the lighting commands (`07`-`09`),
+`id_eeprom_reset` (`0A`), `id_bootloader_jump` (`0B`),
+`id_dynamic_keymap_macro_set_buffer` (`0F`), `id_dynamic_keymap_macro_reset`
+(`10`), `id_dynamic_keymap_set_buffer` (`13`), `id_get_keyboard_value` with
+`id_switch_matrix_state` (`02 03`), and the Vial sub-commands
+`vial_set_encoder` (`04`), `vial_unlock_start` (`06`), `vial_unlock_poll`
+(`07`), `vial_lock` (`08`), `vial_qmk_settings_set` (`0B`),
+`vial_qmk_settings_reset` (`0C`) and the dynamic-entry setters (`02`, `04`,
+`06`, `08`).
