@@ -752,6 +752,7 @@ impl DeviceBackend for SimBackend {
                 uid: None,
                 vial_protocol: None,
                 error: None,
+                requests: 0,
             };
             identify_into(&mut SimTransport::new(keyboard.clone()), &mut descriptor);
             out.push(descriptor);

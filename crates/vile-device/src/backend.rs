@@ -36,6 +36,8 @@ pub struct DeviceDescriptor {
     /// Why this interface cannot be read; None when it answered as a Vial
     /// protocol 6 keyboard.
     pub error: Option<String>,
+    /// Requests sent while listing: 1 when the interface opened, else 0.
+    pub requests: usize,
 }
 
 impl DeviceDescriptor {
@@ -69,6 +71,7 @@ pub trait DeviceBackend {
 /// Identifies one opened interface, filling the descriptor's identity
 /// fields or its error.
 pub fn identify_into(transport: &mut dyn ReadTransport, descriptor: &mut DeviceDescriptor) {
+    descriptor.requests += 1;
     let reply = match transport.exchange(ReadRequest::Identify) {
         Ok(reply) => reply,
         Err(error) => {
@@ -194,6 +197,7 @@ impl DeviceBackend for HidBackend {
                 uid: None,
                 vial_protocol: None,
                 error: None,
+                requests: 0,
             };
             match info.open_device(&self.api) {
                 Ok(device) => {
