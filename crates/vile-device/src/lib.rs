@@ -11,10 +11,12 @@ use vile_core::metadata::fingerprint;
 use vile_core::{Board, Document};
 
 pub mod capability;
+pub mod domains;
 pub mod protocol;
 pub mod reader;
 pub mod transport;
 pub use capability::{Capability, CapabilityReport, Probe, probe};
+pub use domains::{Decoded, Domain, DomainRead, DomainReads, DomainStatus, decode, read_domains};
 pub use protocol::ReadRequest;
 use reader::Reader;
 pub use reader::{ReadError, ReadLimits};
