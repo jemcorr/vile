@@ -156,6 +156,16 @@ definition does not list are `-1` in `layout`. The definition's matrix
 positions are the keys whose first legend contains a comma, plus decal keys
 at `0,0`; encoder keys carry `e` in legend 4 (`keyboard_comm.py` 168-187).
 
+Vile's export follows this shape and is the reference for the reduced
+firmware gate (`crates/vile-device/tests/domains.rs`,
+`reduced_firmware_exports_vial_empty_sections`). `settings` lists the IDs in
+ascending order: the GUI fills a dict by iterating a Python set of small
+integers, which iterates in ascending order, and the firmware reports IDs in
+ascending order (`keyboard_comm.py` 292-311). A setting whose get fails is
+left out. One case differs: with no macro slots the GUI writes `"macro": []`,
+which vile's loader refuses because loading such a file in Vial erases every
+macro; vile therefore refuses to export a keyboard with no macro slots.
+
 ## Excluded commands
 
 The reader never builds these IDs: `id_set_keyboard_value` (`03`),
