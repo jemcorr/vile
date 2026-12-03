@@ -1,0 +1,25 @@
+{
+  "name": "crkbd-vial-reduced",
+  "definition": "crkbd-vial",
+  "uid": 15126841831861545787,
+  "vial_protocol": 6,
+  "via_protocol": 9,
+  "vialrgb": false,
+  "layers": 4,
+  "encoders": 0,
+  "encoder_map": false,
+  "macro_count": 16,
+  "macro_buffer_size": 512,
+  "tap_dance": 0,
+  "combo": 0,
+  "key_override": 0,
+  "alt_repeat_key": 0,
+  "feature_bits": 0,
+  "settings": null,
+  "sources": {
+    "firmware": "Vile-owned variant of crkbd-vial: the same build with TAP_DANCE_ENABLE = no and KEY_OVERRIDE_ENABLE = no added to rules.mk, so combos, tap dance, key overrides, alt repeat and settings are all disabled. Such a build is possible (build_vial.mk lines 5-13 use ?=) but was not built.",
+    "definition": "crkbd-vial/vial.json.",
+    "dynamic_entries": "A disabled feature reports 0 entries (vial.h lines 102-105, 136-139, 182-185, 219-222) and compiles out its getter (vial.c lines 247-322).",
+    "other": "As crkbd-vial."
+  }
+}

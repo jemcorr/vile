@@ -1,0 +1,690 @@
+//! `SimKeyboard`: an in-memory Vial keyboard for tests (layer 1 of the
+//! device test plan in docs/vial-replacement-roadmap.md).
+//!
+//! It answers raw 32-byte VIA/Vial packets from its own state with a handler
+//! that mirrors the firmware dispatch at the pinned vial-qmk revision
+//! (`via.c` 211-467, `vial.c` 86-328). It accepts only the read commands that
+//! `vile_device::protocol::is_read_payload` allows and panics on any other
+//! packet, so a test that sends a write, unlock, lock, reset, save or
+//! bootloader command fails immediately. It never implements those commands.
+//!
+//! This crate is a development dependency. Neither the app nor a release
+//! build of the CLI depends on it.
+use std::collections::BTreeMap;
+use std::io::Write;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use serde::Deserialize;
+use vile_core::{Document, Slot};
+use vile_device::protocol::{self, ReadRequest, VIAL_PREFIX};
+use vile_device::{ReadTransport, TransportError};
+
+/// Firmware capacities and build flags of a profile, with a citation for each.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Capacity {
+    pub name: String,
+    /// Directory name of the profile whose `vial.json` this profile uses.
+    pub definition: String,
+    pub uid: u64,
+    pub vial_protocol: u32,
+    pub via_protocol: u16,
+    pub vialrgb: bool,
+    pub layers: u8,
+    pub encoders: u8,
+    /// `ENCODER_MAP_ENABLE`; without it `vial_get_encoder` is compiled out.
+    pub encoder_map: bool,
+    pub macro_count: u8,
+    pub macro_buffer_size: u16,
+    pub tap_dance: u8,
+    pub combo: u8,
+    pub key_override: u8,
+    pub alt_repeat_key: u8,
+    pub feature_bits: u8,
+    /// Supported QSIDs, or None when `QMK_SETTINGS` is off.
+    pub settings: Option<Vec<u16>>,
+    pub sources: BTreeMap<String, String>,
+}
+
+/// A simulated firmware build: its definition and its capacities.
+#[derive(Clone, Debug)]
+pub struct Profile {
+    pub capacity: Capacity,
+    /// The `vial.json` bytes the firmware would embed, before compression.
+    pub definition: Vec<u8>,
+    pub rows: usize,
+    pub cols: usize,
+}
+
+const PROFILES: &[(&str, &str)] = &[
+    (
+        "corne-owner",
+        include_str!("../profiles/corne-owner/capacity.json"),
+    ),
+    (
+        "crkbd-vial",
+        include_str!("../profiles/crkbd-vial/capacity.json"),
+    ),
+    (
+        "crkbd-vial-reduced",
+        include_str!("../profiles/crkbd-vial-reduced/capacity.json"),
+    ),
+];
+
+const DEFINITIONS: &[(&str, &str)] = &[
+    (
+        "corne-owner",
+        include_str!("../profiles/corne-owner/vial.json"),
+    ),
+    (
+        "crkbd-vial",
+        include_str!("../profiles/crkbd-vial/vial.json"),
+    ),
+];
+
+impl Profile {
+    /// Names of the bundled profiles.
+    pub fn names() -> Vec<&'static str> {
+        PROFILES.iter().map(|(name, _)| *name).collect()
+    }
+
+    /// A bundled profile. Panics on an unknown name.
+    pub fn named(name: &str) -> Profile {
+        let (_, capacity) = PROFILES
+            .iter()
+            .find(|(n, _)| *n == name)
+            .unwrap_or_else(|| panic!("unknown simulator profile {name}"));
+        let capacity: Capacity = serde_json::from_str(capacity).expect("bundled capacity file");
+        let (_, definition) = DEFINITIONS
+            .iter()
+            .find(|(n, _)| *n == capacity.definition)
+            .expect("bundled definition");
+        Profile::new(capacity, definition.as_bytes().to_vec()).expect("bundled profile")
+    }
+
+    pub fn new(capacity: Capacity, definition: Vec<u8>) -> Result<Profile, String> {
+        let value: serde_json::Value =
+            serde_json::from_slice(&definition).map_err(|e| e.to_string())?;
+        let dim = |key: &str| {
+            value
+                .pointer(&format!("/matrix/{key}"))
+                .and_then(serde_json::Value::as_u64)
+                .map(|n| n as usize)
+                .ok_or(format!("definition has no matrix {key}"))
+        };
+        Ok(Profile {
+            rows: dim("rows")?,
+            cols: dim("cols")?,
+            capacity,
+            definition,
+        })
+    }
+}
+
+/// Everything the firmware stores and reports.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SimState {
+    /// layers × rows × cols big-endian keycodes (nvm_dynamic_keymap.c 125-133).
+    pub keymap: Vec<u8>,
+    /// Index `layer * encoders + index`: [direction 0, direction 1].
+    pub encoders: Vec<[u16; 2]>,
+    pub layout_options: u32,
+    /// The whole macro buffer, `macro_buffer_size` bytes.
+    pub macros: Vec<u8>,
+    pub tap_dance: Vec<[u8; 10]>,
+    pub combo: Vec<[u8; 10]>,
+    pub key_override: Vec<[u8; 10]>,
+    pub alt_repeat_key: Vec<[u8; 6]>,
+    /// Setting value bytes, little-endian, keyed by QSID.
+    pub settings: BTreeMap<u16, Vec<u8>>,
+    pub unlocked: bool,
+    pub unlock_in_progress: bool,
+}
+
+/// A state change made by another program between two requests.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Change {
+    Keycode {
+        layer: usize,
+        row: usize,
+        col: usize,
+        code: u16,
+    },
+    MacroByte {
+        offset: usize,
+        value: u8,
+    },
+    LayoutOptions(u32),
+}
+
+/// An injected fault. `at` and `from` count requests from 1, including
+/// requests that were already answered.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Fault {
+    /// No reply: the transport reports a timeout.
+    DropReply { at: usize },
+    /// The reply is replaced with pseudo-random bytes.
+    Garble { at: usize, seed: u64 },
+    /// Byte 0 of the reply names another command.
+    WrongCommandEcho { at: usize },
+    /// Only `len` bytes arrive.
+    ShortRead { at: usize, len: usize },
+    /// The device disconnects before answering this request and stays gone.
+    DisconnectAt { at: usize },
+    /// The request is echoed unchanged and state is untouched, as when the
+    /// firmware skips a command. For writes (M2) this is echo-without-write.
+    EchoWithoutEffect { at: usize },
+    /// Another writer changes the state just before this request.
+    ConcurrentWrite { at: usize, change: Change },
+    /// The previous reply is delivered again.
+    RepeatPrevious { at: usize },
+    /// From this request on, every request waits `delay` and then times out.
+    Stall { from: usize, delay: Duration },
+}
+
+pub struct SimKeyboard {
+    profile: Profile,
+    compressed: Vec<u8>,
+    state: SimState,
+    faults: Vec<Fault>,
+    log: Vec<[u8; 32]>,
+    last_reply: Option<[u8; 32]>,
+    disconnected: bool,
+}
+
+fn compress(bytes: &[u8]) -> Vec<u8> {
+    let mut encoder = xz2::write::XzEncoder::new(Vec::new(), 6);
+    encoder.write_all(bytes).expect("in-memory compression");
+    encoder.finish().expect("in-memory compression")
+}
+
+impl SimKeyboard {
+    /// A keyboard with every keycode KC_NO and every other value zero.
+    pub fn blank(profile: Profile) -> SimKeyboard {
+        let c = &profile.capacity;
+        let layers = usize::from(c.layers);
+        let state = SimState {
+            keymap: vec![0; layers * profile.rows * profile.cols * 2],
+            encoders: vec![[0, 0]; layers * usize::from(c.encoders)],
+            layout_options: 0,
+            macros: vec![0; usize::from(c.macro_buffer_size)],
+            tap_dance: vec![[0; 10]; usize::from(c.tap_dance)],
+            combo: vec![[0; 10]; usize::from(c.combo)],
+            key_override: vec![[0; 10]; usize::from(c.key_override)],
+            alt_repeat_key: vec![[0; 6]; usize::from(c.alt_repeat_key)],
+            settings: c
+                .settings
+                .iter()
+                .flatten()
+                .map(|qsid| {
+                    let width = protocol::setting_width(*qsid).unwrap_or(2);
+                    (*qsid, vec![0; width])
+                })
+                .collect(),
+            unlocked: false,
+            unlock_in_progress: false,
+        };
+        SimKeyboard {
+            compressed: compress(&profile.definition),
+            profile,
+            state,
+            faults: Vec::new(),
+            log: Vec::new(),
+            last_reply: None,
+            disconnected: false,
+        }
+    }
+
+    /// A keyboard whose stored configuration is `doc`. The document must
+    /// have the profile's shape and capacities.
+    pub fn from_document(profile: Profile, doc: &Document) -> Result<SimKeyboard, String> {
+        let mut kb = SimKeyboard::blank(profile);
+        let c = kb.profile.capacity.clone();
+        let (rows, cols) = (kb.profile.rows, kb.profile.cols);
+        if doc.layer_count() != usize::from(c.layers) || doc.rows() != rows || doc.cols() != cols {
+            return Err(format!(
+                "document is {}×{}×{}, profile {} is {}×{rows}×{cols}",
+                doc.layer_count(),
+                doc.rows(),
+                doc.cols(),
+                c.name,
+                c.layers
+            ));
+        }
+        for (l, layer) in doc.layout.iter().enumerate() {
+            for (r, row) in layer.iter().enumerate() {
+                for (col, slot) in row.iter().enumerate() {
+                    if let Slot::Key(kc) = slot {
+                        kb.set_keycode(l, r, col, kc.code());
+                    }
+                }
+            }
+        }
+        let encoders = usize::from(c.encoders);
+        if let Some(layout) = &doc.encoder_layout {
+            for (l, layer) in layout.iter().enumerate() {
+                if layer.len() != encoders {
+                    return Err(format!(
+                        "document has {} encoders, profile has {encoders}",
+                        layer.len()
+                    ));
+                }
+                for (e, pair) in layer.iter().enumerate() {
+                    let code = |slot: Slot| match slot {
+                        Slot::Key(kc) => kc.code(),
+                        Slot::Absent => 0,
+                    };
+                    kb.state.encoders[l * encoders + e] = [code(pair[0]), code(pair[1])];
+                }
+            }
+        } else if encoders != 0 {
+            return Err("document has no encoder_layout".into());
+        }
+        kb.state.layout_options = u32::try_from(doc.layout_options.max(0))
+            .map_err(|_| "layout_options does not fit 32 bits".to_string())?;
+        if doc.macros.len() != usize::from(c.macro_count) {
+            return Err(format!(
+                "document has {} macros, profile has {}",
+                doc.macros.len(),
+                c.macro_count
+            ));
+        }
+        let mut buffer = Vec::new();
+        for m in &doc.macros {
+            buffer.extend(protocol::encode_macro(&m.actions));
+            buffer.push(0);
+        }
+        if buffer.len() > kb.state.macros.len() {
+            return Err("macros exceed the macro buffer".into());
+        }
+        kb.state.macros[..buffer.len()].copy_from_slice(&buffer);
+        let count = |n: Option<usize>, cap: u8, what: &str| {
+            if n.unwrap_or(0) == usize::from(cap) {
+                Ok(())
+            } else {
+                Err(format!(
+                    "document has {} {what}, profile has {cap}",
+                    n.unwrap_or(0)
+                ))
+            }
+        };
+        count(
+            doc.tap_dance.as_ref().map(Vec::len),
+            c.tap_dance,
+            "tap dances",
+        )?;
+        count(doc.combo.as_ref().map(Vec::len), c.combo, "combos")?;
+        count(
+            doc.key_override.as_ref().map(Vec::len),
+            c.key_override,
+            "key overrides",
+        )?;
+        count(
+            doc.alt_repeat_key.as_ref().map(Vec::len),
+            c.alt_repeat_key,
+            "alt repeat keys",
+        )?;
+        for (i, td) in doc.tap_dance.iter().flatten().enumerate() {
+            kb.state.tap_dance[i] = le_words([
+                td.on_tap.code(),
+                td.on_hold.code(),
+                td.on_double_tap.code(),
+                td.on_tap_hold.code(),
+                td.tapping_term,
+            ]);
+        }
+        for (i, combo) in doc.combo.iter().flatten().enumerate() {
+            kb.state.combo[i] = le_words([
+                combo.keys[0].code(),
+                combo.keys[1].code(),
+                combo.keys[2].code(),
+                combo.keys[3].code(),
+                combo.output.code(),
+            ]);
+        }
+        for (i, ko) in doc.key_override.iter().flatten().enumerate() {
+            let mut e = [0; 10];
+            e[0..2].copy_from_slice(&ko.trigger.code().to_le_bytes());
+            e[2..4].copy_from_slice(&ko.replacement.code().to_le_bytes());
+            e[4..6].copy_from_slice(&ko.layers.to_le_bytes());
+            e[6] = ko.trigger_mods;
+            e[7] = ko.negative_mod_mask;
+            e[8] = ko.suppressed_mods;
+            e[9] = ko.options;
+            kb.state.key_override[i] = e;
+        }
+        for (i, ar) in doc.alt_repeat_key.iter().flatten().enumerate() {
+            let mut e = [0; 6];
+            e[0..2].copy_from_slice(&ar.keycode.code().to_le_bytes());
+            e[2..4].copy_from_slice(&ar.alt_keycode.code().to_le_bytes());
+            e[4] = ar.allowed_mods;
+            e[5] = ar.options;
+            kb.state.alt_repeat_key[i] = e;
+        }
+        for setting in doc.settings.iter().flatten() {
+            let qsid: u16 = setting
+                .qsid
+                .parse()
+                .map_err(|_| format!("setting {} is not a QSID", setting.qsid))?;
+            let Some(stored) = kb.state.settings.get_mut(&qsid) else {
+                return Err(format!("profile does not support setting {qsid}"));
+            };
+            let width = stored.len();
+            stored.copy_from_slice(&setting.value.to_le_bytes()[..width]);
+        }
+        Ok(kb)
+    }
+
+    pub fn with_fault(mut self, fault: Fault) -> SimKeyboard {
+        self.faults.push(fault);
+        self
+    }
+
+    pub fn add_fault(&mut self, fault: Fault) {
+        self.faults.push(fault);
+    }
+
+    pub fn clear_faults(&mut self) {
+        self.faults.clear();
+        self.disconnected = false;
+    }
+
+    pub fn profile(&self) -> &Profile {
+        &self.profile
+    }
+
+    pub fn state(&self) -> &SimState {
+        &self.state
+    }
+
+    pub fn state_mut(&mut self) -> &mut SimState {
+        &mut self.state
+    }
+
+    /// Replaces the compressed definition the firmware serves.
+    pub fn set_compressed_definition(&mut self, bytes: Vec<u8>) {
+        self.compressed = bytes;
+    }
+
+    /// Every payload received, in order, including unanswered ones.
+    pub fn log(&self) -> &[[u8; 32]] {
+        &self.log
+    }
+
+    pub fn set_keycode(&mut self, layer: usize, row: usize, col: usize, code: u16) {
+        let at = ((layer * self.profile.rows + row) * self.profile.cols + col) * 2;
+        self.state.keymap[at..at + 2].copy_from_slice(&code.to_be_bytes());
+    }
+
+    fn apply(&mut self, change: Change) {
+        match change {
+            Change::Keycode {
+                layer,
+                row,
+                col,
+                code,
+            } => self.set_keycode(layer, row, col, code),
+            Change::MacroByte { offset, value } => self.state.macros[offset] = value,
+            Change::LayoutOptions(value) => self.state.layout_options = value,
+        }
+    }
+
+    /// One exchange with faults applied, as a HID transport would see it.
+    pub fn exchange(&mut self, payload: [u8; 32]) -> Result<[u8; 32], TransportError> {
+        self.log.push(payload);
+        assert!(
+            protocol::is_read_payload(&payload),
+            "SimKeyboard received a command outside the read set: {payload:02x?}"
+        );
+        let n = self.log.len();
+        if self.disconnected {
+            return Err(TransportError::Disconnected);
+        }
+        let mut echo = false;
+        for fault in self.faults.clone() {
+            match fault {
+                Fault::DisconnectAt { at } if n >= at => {
+                    self.disconnected = true;
+                    return Err(TransportError::Disconnected);
+                }
+                Fault::Stall { from, delay } if n >= from => {
+                    std::thread::sleep(delay);
+                    return Err(TransportError::Timeout);
+                }
+                Fault::ConcurrentWrite { at, change } if n == at => self.apply(change),
+                Fault::EchoWithoutEffect { at } if n == at => echo = true,
+                _ => {}
+            }
+        }
+        let mut reply = if echo { payload } else { self.handle(payload) };
+        for fault in &self.faults {
+            match *fault {
+                Fault::DropReply { at } if n == at => return Err(TransportError::Timeout),
+                Fault::ShortRead { at, len } if n == at => {
+                    return Err(TransportError::ShortRead(len));
+                }
+                Fault::Garble { at, seed } if n == at => {
+                    let mut x = seed | 1;
+                    for b in &mut reply {
+                        x ^= x << 13;
+                        x ^= x >> 7;
+                        x ^= x << 17;
+                        *b = x as u8;
+                    }
+                }
+                Fault::WrongCommandEcho { at } if n == at => {
+                    reply[0] = if payload[0] == 0x11 { 0x12 } else { 0x11 };
+                }
+                Fault::RepeatPrevious { at } if n == at => {
+                    if let Some(previous) = self.last_reply {
+                        reply = previous;
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.last_reply = Some(reply);
+        Ok(reply)
+    }
+
+    /// The firmware's reply to one packet, without faults.
+    pub fn handle(&mut self, mut msg: [u8; 32]) -> [u8; 32] {
+        assert!(
+            protocol::is_read_payload(&msg),
+            "SimKeyboard received a command outside the read set: {msg:02x?}"
+        );
+        let c = &self.profile.capacity;
+        // via.c 215-223: during an unlock only identity, definition and
+        // unlock commands run; everything else is echoed.
+        if self.state.unlock_in_progress
+            && (msg[0] != VIAL_PREFIX || !matches!(msg[1], 0x00 | 0x01 | 0x02 | 0x05))
+        {
+            return msg;
+        }
+        match msg[0] {
+            0x01 => msg[1..3].copy_from_slice(&c.via_protocol.to_be_bytes()),
+            0x02 => msg[2..6].copy_from_slice(&self.state.layout_options.to_be_bytes()),
+            0x0c => msg[1] = c.macro_count,
+            0x0d => msg[1..3].copy_from_slice(&c.macro_buffer_size.to_be_bytes()),
+            0x0e => read_buffer(&self.state.macros, &mut msg),
+            0x11 => msg[1] = c.layers,
+            0x12 => read_buffer(&self.state.keymap, &mut msg),
+            VIAL_PREFIX => self.vial(&mut msg),
+            other => unreachable!("read set admitted 0x{other:02x}"),
+        }
+        msg
+    }
+
+    fn vial(&mut self, msg: &mut [u8; 32]) {
+        let c = &self.profile.capacity;
+        match msg[1] {
+            0x00 => {
+                *msg = [0; 32];
+                msg[0..4].copy_from_slice(&c.vial_protocol.to_le_bytes());
+                msg[4..12].copy_from_slice(&c.uid.to_le_bytes());
+                if c.vialrgb {
+                    msg[12] = 1;
+                }
+            }
+            0x01 => {
+                let size = u32::try_from(self.compressed.len()).unwrap_or(u32::MAX);
+                msg[0..4].copy_from_slice(&size.to_le_bytes());
+            }
+            0x02 => {
+                let start = (usize::from(msg[2]) + (usize::from(msg[3]) << 8)) * 32;
+                if start < self.compressed.len() {
+                    let end = (start + 32).min(self.compressed.len());
+                    msg[..end - start].copy_from_slice(&self.compressed[start..end]);
+                }
+            }
+            0x03 if c.encoder_map => {
+                let (layer, index) = (usize::from(msg[2]), usize::from(msg[3]));
+                let encoders = usize::from(c.encoders);
+                let pair = if layer < usize::from(c.layers) && index < encoders {
+                    self.state.encoders[layer * encoders + index]
+                } else {
+                    [0, 0]
+                };
+                msg[0..2].copy_from_slice(&pair[0].to_be_bytes());
+                msg[2..4].copy_from_slice(&pair[1].to_be_bytes());
+            }
+            0x03 => {}
+            0x05 => {
+                *msg = [0xff; 32];
+                msg[0] = u8::from(self.state.unlocked);
+                msg[1] = u8::from(self.state.unlock_in_progress);
+            }
+            0x09 => {
+                // vial.c 200-208, qmk_settings.c 230-247: IDs above `gt` in
+                // table order (ascending), 16 per reply, the rest 0xFF.
+                let after = u16::from_le_bytes([msg[2], msg[3]]);
+                *msg = [0xff; 32];
+                let ids = c.settings.iter().flatten().filter(|qsid| **qsid > after);
+                for (slot, qsid) in msg.as_chunks_mut::<2>().0.iter_mut().zip(ids) {
+                    *slot = qsid.to_le_bytes();
+                }
+            }
+            0x0a if c.settings.is_some() => {
+                let qsid = u16::from_le_bytes([msg[2], msg[3]]);
+                match self.state.settings.get(&qsid) {
+                    Some(value) => {
+                        msg[0] = 0;
+                        msg[1..1 + value.len()].copy_from_slice(value);
+                    }
+                    None => msg[0] = 0xff,
+                }
+            }
+            0x0a => {}
+            0x0d => self.dynamic(msg),
+            other => unreachable!("read set admitted Vial 0x{other:02x}"),
+        }
+    }
+
+    fn dynamic(&mut self, msg: &mut [u8; 32]) {
+        let c = &self.profile.capacity;
+        let index = usize::from(msg[3]);
+        let entry = |msg: &mut [u8; 32], bytes: Option<&[u8]>, len: usize| match bytes {
+            Some(bytes) => {
+                msg[0] = 0;
+                msg[1..1 + len].copy_from_slice(bytes);
+            }
+            None => {
+                // nvm_dynamic_keymap.c 303-305: -1, with the zeroed entry copied.
+                msg[0] = 0xff;
+                msg[1..1 + len].fill(0);
+            }
+        };
+        match msg[2] {
+            0x00 => {
+                *msg = [0; 32];
+                msg[0] = c.tap_dance;
+                msg[1] = c.combo;
+                msg[2] = c.key_override;
+                msg[3] = c.alt_repeat_key;
+                msg[31] = c.feature_bits;
+            }
+            0x01 if c.tap_dance > 0 => {
+                let e = self.state.tap_dance.get(index).map(|e| &e[..]);
+                entry(msg, e, 10);
+            }
+            0x03 if c.combo > 0 => {
+                let e = self.state.combo.get(index).map(|e| &e[..]);
+                entry(msg, e, 10);
+            }
+            0x05 if c.key_override > 0 => {
+                let e = self.state.key_override.get(index).map(|e| &e[..]);
+                entry(msg, e, 10);
+            }
+            0x07 if c.alt_repeat_key > 0 => {
+                let e = self.state.alt_repeat_key.get(index).map(|e| &e[..]);
+                entry(msg, e, 6);
+            }
+            // A disabled feature's getter is compiled out: the packet is echoed.
+            0x01 | 0x03 | 0x05 | 0x07 => {}
+            other => unreachable!("read set admitted dynamic op 0x{other:02x}"),
+        }
+    }
+}
+
+fn le_words(words: [u16; 5]) -> [u8; 10] {
+    let mut out = [0; 10];
+    for (i, w) in words.iter().enumerate() {
+        out[i * 2..i * 2 + 2].copy_from_slice(&w.to_le_bytes());
+    }
+    out
+}
+
+/// via.c 393-399 and 420-426: offset big-endian, size at most 28, bytes past
+/// the end read as zero.
+fn read_buffer(source: &[u8], msg: &mut [u8; 32]) {
+    let offset = usize::from(u16::from_be_bytes([msg[1], msg[2]]));
+    let size = usize::from(msg[3]);
+    if size > usize::from(protocol::MAX_CHUNK) {
+        return;
+    }
+    for i in 0..size {
+        msg[4 + i] = source.get(offset + i).copied().unwrap_or(0);
+    }
+}
+
+/// A shared simulated keyboard, so tests can inspect it while a reader uses it.
+pub type SharedKeyboard = Arc<Mutex<SimKeyboard>>;
+
+pub fn shared(keyboard: SimKeyboard) -> SharedKeyboard {
+    Arc::new(Mutex::new(keyboard))
+}
+
+/// `ReadTransport` over a simulated keyboard. It encodes each request with
+/// `ReadRequest::payload`, so the encoder is exercised as well.
+pub struct SimTransport {
+    keyboard: SharedKeyboard,
+    requests: Vec<ReadRequest>,
+}
+
+impl SimTransport {
+    pub fn new(keyboard: SharedKeyboard) -> SimTransport {
+        SimTransport {
+            keyboard,
+            requests: Vec::new(),
+        }
+    }
+
+    pub fn requests(&self) -> &[ReadRequest] {
+        &self.requests
+    }
+
+    pub fn keyboard(&self) -> &SharedKeyboard {
+        &self.keyboard
+    }
+}
+
+impl ReadTransport for SimTransport {
+    fn exchange(&mut self, request: ReadRequest) -> Result<[u8; 32], TransportError> {
+        self.requests.push(request);
+        self.keyboard
+            .lock()
+            .expect("simulator lock")
+            .exchange(request.payload())
+    }
+}

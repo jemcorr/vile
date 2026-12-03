@@ -1,0 +1,18 @@
+[package]
+name = "vile-sim"
+description = "Simulated Vial keyboard for tests; never a dependency of a release build"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[dependencies]
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json = "=1.0.154"
+xz2 = { version = "=0.1.7", features = ["static"] }
+vile-core = { path = "../vile-core" }
+vile-device = { path = "../vile-device" }
