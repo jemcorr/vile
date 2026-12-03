@@ -11,12 +11,14 @@ use vile_core::metadata::fingerprint;
 use vile_core::{Board, Document};
 
 pub mod capability;
+pub mod compare;
 pub mod domains;
 pub mod protocol;
 pub mod reader;
 pub mod snapshot;
 pub mod transport;
 pub use capability::{Capability, CapabilityReport, Probe, probe};
+pub use compare::{CapacityMismatch, Comparison, DomainComparison, compare};
 pub use domains::{Decoded, Domain, DomainRead, DomainReads, DomainStatus, decode, read_domains};
 pub use protocol::ReadRequest;
 use reader::Reader;
