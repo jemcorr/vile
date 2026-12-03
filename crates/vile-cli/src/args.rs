@@ -60,6 +60,40 @@ pub enum Command {
         #[command(subcommand)]
         op: LayerCommand,
     },
+    /// Read-only commands for a connected Vial keyboard; none writes to it
+    Device {
+        #[command(subcommand)]
+        op: DeviceCommand,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum DeviceCommand {
+    /// List connected Vial keyboards; sends only the keyboard-id request
+    List {
+        /// Print JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Read the keyboard twice; write snapshot.json and layout.vil to DIR
+    Read {
+        /// The interface to read, as `vile device list` prints it
+        #[arg(long)]
+        path: Option<String>,
+        /// Directory for snapshot.json and layout.vil; existing files are kept
+        #[arg(short = 'o', long, value_name = "DIR")]
+        output: PathBuf,
+    },
+    /// Read the keyboard and compare it with FILE, per domain
+    Compare {
+        file: PathBuf,
+        /// The interface to read, as `vile device list` prints it
+        #[arg(long)]
+        path: Option<String>,
+        /// Print JSON
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand)]

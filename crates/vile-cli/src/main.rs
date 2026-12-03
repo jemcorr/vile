@@ -1,6 +1,7 @@
 //! The vile command-line tool.
 
 mod args;
+mod device;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -68,6 +69,10 @@ fn run(cli: args::Cli) -> Result<()> {
             out,
         } => set_key(&file, layer, &key, &keycode, &out),
         args::Command::Layer { op } => run_layer(op),
+        args::Command::Device { op } => {
+            let mut backend = device::backend()?;
+            device::run(op, backend.as_mut(), &mut std::io::stdout().lock())
+        }
     }
 }
 

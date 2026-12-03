@@ -4424,6 +4424,8 @@ dependencies = [
  "serde_json",
  "tempfile",
  "vile-core",
+ "vile-device",
+ "vile-sim",
 ]
 
 [[package]]
