@@ -432,6 +432,9 @@ pub struct DefinitionShape {
     pub keys: BTreeSet<(usize, usize)>,
     /// One more than the highest encoder index, or 0.
     pub encoders: usize,
+    /// The encoder indices the definition declares. The GUI reads only these
+    /// (`keyboard_comm.py` 175, 217-222); the firmware does not bound-check.
+    pub encoder_indices: BTreeSet<usize>,
     /// The definition has non-empty `layouts.labels`, so the GUI reads and
     /// exports `layout_options`; otherwise it exports -1.
     pub layout_labels: bool,
@@ -452,7 +455,7 @@ pub fn definition_shape(definition: &Value) -> Result<DefinitionShape, String> {
         .and_then(Value::as_array)
         .ok_or("Definition has no KLE keymap")?;
     let mut keys = BTreeSet::new();
-    let mut encoders = 0;
+    let mut encoder_indices = BTreeSet::new();
     let mut align = 4usize;
     for row in keymap {
         let Some(items) = row.as_array() else {
@@ -488,7 +491,7 @@ pub fn definition_shape(definition: &Value) -> Result<DefinitionShape, String> {
             }
             if normalized[4] == "e" {
                 let (index, _) = encoder_legend(normalized[0])?;
-                encoders = encoders.max(index + 1);
+                encoder_indices.insert(index);
             } else if decal || normalized[0].contains(',') {
                 let position = if normalized[0].contains(',') {
                     pair(normalized[0])?
@@ -503,6 +506,7 @@ pub fn definition_shape(definition: &Value) -> Result<DefinitionShape, String> {
             decal = false;
         }
     }
+    let encoders = encoder_indices.last().map_or(0, |last| last + 1);
     if keys.len() > 4096 || encoders > 255 {
         return Err("Definition has too many keys or encoders".into());
     }
@@ -515,6 +519,7 @@ pub fn definition_shape(definition: &Value) -> Result<DefinitionShape, String> {
         cols,
         keys,
         encoders,
+        encoder_indices,
         layout_labels,
     })
 }
