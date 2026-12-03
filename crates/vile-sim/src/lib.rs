@@ -17,8 +17,9 @@ use std::time::Duration;
 
 use serde::Deserialize;
 use vile_core::{Document, Slot};
+use vile_device::backend::identify_into;
 use vile_device::protocol::{self, ReadRequest, VIAL_PREFIX};
-use vile_device::{ReadTransport, TransportError};
+use vile_device::{DeviceBackend, DeviceDescriptor, ReadTransport, TransportError};
 
 /// Firmware capacities and build flags of a profile, with a citation for each.
 #[derive(Clone, Debug, Deserialize)]
@@ -692,5 +693,76 @@ impl ReadTransport for SimTransport {
             .lock()
             .expect("simulator lock")
             .exchange(request.payload())
+    }
+}
+
+/// A [`DeviceBackend`] over simulated keyboards, with paths `sim:0`,
+/// `sim:1`, and so on in the order they were added.
+#[derive(Default)]
+pub struct SimBackend {
+    keyboards: Vec<SharedKeyboard>,
+}
+
+impl SimBackend {
+    pub fn new() -> SimBackend {
+        SimBackend::default()
+    }
+
+    /// Adds a keyboard and returns its path.
+    pub fn add(&mut self, keyboard: SharedKeyboard) -> String {
+        self.keyboards.push(keyboard);
+        format!("sim:{}", self.keyboards.len() - 1)
+    }
+
+    pub fn keyboard(&self, path: &str) -> Option<&SharedKeyboard> {
+        let index: usize = path.strip_prefix("sim:")?.parse().ok()?;
+        self.keyboards.get(index)
+    }
+}
+
+fn hex_id(definition: &serde_json::Value, key: &str) -> u16 {
+    definition
+        .get(key)
+        .and_then(serde_json::Value::as_str)
+        .and_then(|s| u16::from_str_radix(s.trim_start_matches("0x"), 16).ok())
+        .unwrap_or(0)
+}
+
+impl DeviceBackend for SimBackend {
+    fn name(&self) -> &'static str {
+        "sim"
+    }
+
+    fn list(&mut self) -> Result<Vec<DeviceDescriptor>, String> {
+        let mut out = Vec::new();
+        for (index, keyboard) in self.keyboards.iter().enumerate() {
+            let definition: serde_json::Value = {
+                let kb = keyboard.lock().expect("simulator lock");
+                serde_json::from_slice(&kb.profile().definition).unwrap_or_default()
+            };
+            let mut descriptor = DeviceDescriptor {
+                path: format!("sim:{index}"),
+                vendor_id: hex_id(&definition, "vendorId"),
+                product_id: hex_id(&definition, "productId"),
+                product: definition
+                    .get("name")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_string),
+                serial: Some(format!("{}{index}", vile_device::backend::SERIAL_MARKER)),
+                uid: None,
+                vial_protocol: None,
+                error: None,
+            };
+            identify_into(&mut SimTransport::new(keyboard.clone()), &mut descriptor);
+            out.push(descriptor);
+        }
+        Ok(out)
+    }
+
+    fn open(&mut self, path: &str) -> Result<Box<dyn ReadTransport>, String> {
+        let keyboard = self
+            .keyboard(path)
+            .ok_or_else(|| format!("{path} is not a connected Vial interface"))?;
+        Ok(Box::new(SimTransport::new(keyboard.clone())))
     }
 }
