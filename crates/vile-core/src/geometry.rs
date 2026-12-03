@@ -419,3 +419,102 @@ pub fn from_vial_definition(definition: &Value, doc: &Document) -> Result<Board,
     }
     Ok(board)
 }
+
+/// What a Vial definition says about the device, independent of any file:
+/// the matrix, the matrix positions that hold keys, the encoder count and
+/// whether layout options exist. Follows vial-gui `keyboard_comm.py`
+/// 155-194 and 225 at aef8222a2d0429a183b2ed692d5f9efcfd383f08.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DefinitionShape {
+    pub rows: usize,
+    pub cols: usize,
+    /// Matrix positions of every key, in every layout alternative.
+    pub keys: BTreeSet<(usize, usize)>,
+    /// One more than the highest encoder index, or 0.
+    pub encoders: usize,
+    /// The definition has non-empty `layouts.labels`, so the GUI reads and
+    /// exports `layout_options`; otherwise it exports -1.
+    pub layout_labels: bool,
+}
+
+pub fn definition_shape(definition: &Value) -> Result<DefinitionShape, String> {
+    let dim = |key: &str| {
+        definition
+            .pointer(&format!("/matrix/{key}"))
+            .and_then(Value::as_u64)
+            .and_then(|n| usize::try_from(n).ok())
+            .filter(|n| (1..=255).contains(n))
+            .ok_or_else(|| format!("Definition matrix {key} is missing or out of range"))
+    };
+    let (rows, cols) = (dim("rows")?, dim("cols")?);
+    let keymap = definition
+        .pointer("/layouts/keymap")
+        .and_then(Value::as_array)
+        .ok_or("Definition has no KLE keymap")?;
+    let mut keys = BTreeSet::new();
+    let mut encoders = 0;
+    let mut align = 4usize;
+    for row in keymap {
+        let Some(items) = row.as_array() else {
+            if row.is_object() {
+                continue;
+            }
+            return Err("Invalid KLE row".into());
+        };
+        let mut decal = false;
+        for item in items {
+            if item.is_object() {
+                if let Some(a) = item.get("a") {
+                    align = a
+                        .as_u64()
+                        .filter(|n| *n < 8)
+                        .ok_or("Invalid KLE alignment")? as usize;
+                }
+                if let Some(d) = item.get("d") {
+                    decal = d.as_bool().ok_or("Invalid KLE decal")?;
+                }
+                continue;
+            }
+            let label = item.as_str().ok_or("Invalid KLE key")?;
+            let mut normalized = [""; 12];
+            for (i, text) in label.split('\n').enumerate() {
+                if i >= 12 {
+                    return Err("Too many KLE labels".into());
+                }
+                let position = LABELS[align][i];
+                if position >= 0 {
+                    normalized[position as usize] = text;
+                }
+            }
+            if normalized[4] == "e" {
+                let (index, _) = encoder_legend(normalized[0])?;
+                encoders = encoders.max(index + 1);
+            } else if decal || normalized[0].contains(',') {
+                let position = if normalized[0].contains(',') {
+                    pair(normalized[0])?
+                } else {
+                    (0, 0)
+                };
+                if position.0 >= rows || position.1 >= cols {
+                    return Err("KLE key is outside the matrix".into());
+                }
+                keys.insert(position);
+            }
+            decal = false;
+        }
+    }
+    if keys.len() > 4096 || encoders > 255 {
+        return Err("Definition has too many keys or encoders".into());
+    }
+    let layout_labels = definition
+        .pointer("/layouts/labels")
+        .and_then(Value::as_array)
+        .is_some_and(|labels| !labels.is_empty());
+    Ok(DefinitionShape {
+        rows,
+        cols,
+        keys,
+        encoders,
+        layout_labels,
+    })
+}
