@@ -79,6 +79,20 @@ cargo run -q -p vile-cli -- show path/to/layout.vil --layer 0
 File-changing commands print a diff and leave the input unchanged unless you
 pass `--write` or `--output PATH`.
 
+The `device` commands read a connected Vial keyboard. They send only read
+requests and print how many they sent. Close Vial first.
+
+```sh
+cargo run -q -p vile-cli -- device list
+cargo run -q -p vile-cli -- device read --output path/to/dir
+cargo run -q -p vile-cli -- device compare path/to/layout.vil
+```
+
+`device read` reads the keyboard twice and writes `snapshot.json`. It writes
+`layout.vil` only when both reads match and every part decodes. With more
+than one keyboard connected, choose one with `--path` as `device list` prints
+it.
+
 See [CHANGELOG.md](CHANGELOG.md) for release notes.
 
 ## License
