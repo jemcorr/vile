@@ -20,11 +20,3 @@ vile-core = { path = "../vile-core" }
 [dev-dependencies]
 tempfile = "=3.27.0"
 
-# Until M1a step 2 adds the codec, the packet vectors compile only with this
-# feature, and then fail. Step 2 removes the feature and the gate.
-[features]
-codec-vectors = []
-
-[[test]]
-name = "packet_vectors"
-required-features = ["codec-vectors"]

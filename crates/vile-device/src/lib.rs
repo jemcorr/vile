@@ -11,49 +11,20 @@ use vile_core::metadata::fingerprint;
 use vile_core::{Board, Document};
 
 pub mod protocol;
+pub use protocol::ReadRequest;
 
 pub const MAX_COMPRESSED: usize = 256 * 1024;
 pub const MAX_DEFINITION: usize = 4 * 1024 * 1024;
 const MAX_CACHE: u64 = (MAX_DEFINITION * 2) as u64;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ReadRequest {
-    Identify,
-    DefinitionSize,
-    DefinitionChunk(u32),
-    MacroCapacity,
-}
-impl ReadRequest {
-    fn packet(self) -> [u8; 33] {
-        let mut packet = [0; 33];
-        match self {
-            Self::Identify => {
-                packet[1] = 0xfe;
-                packet[2] = 0;
-            }
-            Self::DefinitionSize => {
-                packet[1] = 0xfe;
-                packet[2] = 1;
-            }
-            Self::DefinitionChunk(block) => {
-                packet[1] = 0xfe;
-                packet[2] = 2;
-                packet[3..7].copy_from_slice(&block.to_le_bytes());
-            }
-            Self::MacroCapacity => {
-                packet[1] = 0x0d;
-            }
-        }
-        packet
-    }
-}
 pub trait ReadTransport {
     fn exchange(&mut self, request: ReadRequest) -> Result<[u8; 32], String>;
 }
 struct HidTransport(hidapi::HidDevice);
 impl ReadTransport for HidTransport {
     fn exchange(&mut self, request: ReadRequest) -> Result<[u8; 32], String> {
-        let packet = request.packet();
+        let mut packet = [0; 33];
+        packet[1..].copy_from_slice(&request.payload());
         let written = self.0.write(&packet).map_err(|e| e.to_string())?;
         if written != packet.len() {
             return Err("Incomplete HID read-request packet".into());
@@ -173,8 +144,8 @@ pub fn fetch(
     let definition = decompress(&bytes)?;
     identity(transport.exchange(ReadRequest::Identify)?, doc.uid)?;
     let macro_capacity = match transport.exchange(ReadRequest::MacroCapacity) {
-        Ok(response) if response[0] == 0x0d => {
-            Some(u16::from_be_bytes([response[1], response[2]]) as usize)
+        Ok(response) if ReadRequest::MacroCapacity.validate_reply(&response).is_ok() => {
+            Some(protocol::decode_macro_capacity(&response) as usize)
         }
         _ => None,
     };
@@ -305,6 +276,7 @@ mod tests {
                     response[0] = 0x0d;
                     response[1..3].copy_from_slice(&1024u16.to_be_bytes());
                 }
+                other => return Err(format!("unexpected request {other:?}")),
             }
             Ok(response)
         }
@@ -351,20 +323,6 @@ mod tests {
             compressed: encoder.finish().unwrap(),
             requests: Vec::new(),
             disconnected: false,
-        }
-    }
-    #[test]
-    fn requests_are_only_allowlisted_reads() {
-        for request in [
-            ReadRequest::Identify,
-            ReadRequest::DefinitionSize,
-            ReadRequest::DefinitionChunk(9),
-            ReadRequest::MacroCapacity,
-        ] {
-            let p = request.packet();
-            assert_eq!(p[0], 0);
-            assert!(p[1] == 0x0d || p[1] == 0xfe && p[2] <= 2);
-            assert!(p[7..].iter().all(|b| *b == 0));
         }
     }
     #[test]
