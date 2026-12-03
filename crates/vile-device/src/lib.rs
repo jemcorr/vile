@@ -5,14 +5,19 @@ use std::{
     io::Read,
     path::Path,
     sync::{OnceLock, mpsc},
-    time::{Duration, Instant},
+    time::Duration,
 };
 use vile_core::metadata::fingerprint;
 use vile_core::{Board, Document};
 
+pub mod capability;
 pub mod protocol;
+pub mod reader;
 pub mod transport;
+pub use capability::{Capability, CapabilityReport, Probe, probe};
 pub use protocol::ReadRequest;
+use reader::Reader;
+pub use reader::{ReadError, ReadLimits};
 use transport::HidTransport;
 pub use transport::{ReadTransport, TransportError};
 
@@ -70,17 +75,6 @@ impl DefinitionCache {
         Ok(Some(cache))
     }
 }
-fn identity(response: [u8; 32], uid: u64) -> Result<(), String> {
-    let protocol = u32::from_le_bytes(response[0..4].try_into().unwrap());
-    let actual = u64::from_le_bytes(response[4..12].try_into().unwrap());
-    if protocol != 6 {
-        return Err(format!("Unsupported Vial protocol {protocol}; expected 6"));
-    }
-    if actual != uid {
-        return Err("Connected keyboard UID does not match the file".into());
-    }
-    Ok(())
-}
 fn decompress(bytes: &[u8]) -> Result<serde_json::Value, String> {
     let stream =
         xz2::stream::Stream::new_stream_decoder(64 * 1024 * 1024, 0).map_err(|e| e.to_string())?;
@@ -98,32 +92,58 @@ fn decompress(bytes: &[u8]) -> Result<serde_json::Value, String> {
     }
     serde_json::from_slice(&data).map_err(|e| format!("Invalid definition JSON: {e}"))
 }
+/// Reads the compressed definition page by page and decompresses it.
+/// Returns the definition and its compressed size.
+pub(crate) fn read_definition<T: ReadTransport + ?Sized>(
+    reader: &mut Reader<'_, T>,
+) -> Result<(serde_json::Value, usize), ReadError> {
+    let response = reader.ask_valid(ReadRequest::DefinitionSize)?;
+    let size = protocol::decode_definition_size(&response) as usize;
+    if size == 0 || size > MAX_COMPRESSED {
+        return Err(ReadError::refused(
+            "Compressed definition size is outside supported bounds",
+        ));
+    }
+    let mut bytes = Vec::with_capacity(size);
+    for block in 0..size.div_ceil(32) {
+        let response = reader.ask_valid(ReadRequest::DefinitionChunk(block as u32))?;
+        bytes.extend_from_slice(&response[..(size - bytes.len()).min(32)]);
+    }
+    Ok((decompress(&bytes).map_err(ReadError::refused)?, size))
+}
+
+fn identity(response: [u8; 32], uid: u64) -> Result<(), String> {
+    let id = protocol::decode_identity(&response);
+    if id.vial_protocol != 6 {
+        return Err(format!(
+            "Unsupported Vial protocol {}; expected 6",
+            id.vial_protocol
+        ));
+    }
+    if id.uid != uid {
+        return Err("Connected keyboard UID does not match the file".into());
+    }
+    Ok(())
+}
+
 /// Reads information only after validating identity. The deadline bounds multi-packet transfers.
 pub fn fetch(
-    transport: &mut impl ReadTransport,
+    transport: &mut (impl ReadTransport + ?Sized),
     doc: &Document,
 ) -> Result<DefinitionCache, String> {
     if doc.vial_protocol != 6 {
         return Err("Only Vial protocol 6 definitions are supported".into());
     }
-    let deadline = Instant::now() + Duration::from_secs(15);
-    identity(transport.exchange(ReadRequest::Identify)?, doc.uid)?;
-    let response = transport.exchange(ReadRequest::DefinitionSize)?;
-    let size = u32::from_le_bytes(response[..4].try_into().unwrap()) as usize;
-    if size == 0 || size > MAX_COMPRESSED {
-        return Err("Compressed definition size is outside supported bounds".into());
-    }
-    let mut bytes = Vec::with_capacity(size);
-    for block in 0..size.div_ceil(32) {
-        if Instant::now() > deadline {
-            return Err("Definition read exceeded its time limit".into());
-        }
-        let response = transport.exchange(ReadRequest::DefinitionChunk(block as u32))?;
-        bytes.extend_from_slice(&response[..(size - bytes.len()).min(32)]);
-    }
-    let definition = decompress(&bytes)?;
-    identity(transport.exchange(ReadRequest::Identify)?, doc.uid)?;
-    let macro_capacity = match transport.exchange(ReadRequest::MacroCapacity) {
+    let mut reader = Reader::new(
+        transport,
+        ReadLimits {
+            deadline: Duration::from_secs(15),
+        },
+    );
+    identity(reader.ask(ReadRequest::Identify)?, doc.uid)?;
+    let (definition, _) = read_definition(&mut reader)?;
+    identity(reader.ask(ReadRequest::Identify)?, doc.uid)?;
+    let macro_capacity = match reader.ask(ReadRequest::MacroCapacity) {
         Ok(response) if ReadRequest::MacroCapacity.validate_reply(&response).is_ok() => {
             Some(protocol::decode_macro_capacity(&response) as usize)
         }

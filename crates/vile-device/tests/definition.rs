@@ -56,7 +56,7 @@ fn corrupt_cache_and_disconnect_fail_without_mutation() {
     let mut t = transport(keyboard.with_fault(Fault::DisconnectAt { at: 3 }));
     assert_eq!(
         fetch(&mut t, &doc).unwrap_err(),
-        "the keyboard disconnected"
+        "the keyboard disconnected (request DefinitionChunk(0))"
     );
     assert_eq!(*t.keyboard().lock().unwrap().state(), before);
     let mut t = transport(owner(&doc));
