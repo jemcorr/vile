@@ -85,6 +85,48 @@ impl Snapshot {
         self.consistent && self.decoded.complete()
     }
 
+    /// The configuration as Vial would export it. Refused unless the
+    /// snapshot is a baseline: consistent, every domain decoded or
+    /// unsupported.
+    pub fn export(&self) -> Result<Vec<u8>, String> {
+        if !self.consistent {
+            return Err(format!(
+                "The keyboard changed between the two passes ({}); read it again",
+                self.changed_between_passes
+                    .iter()
+                    .map(|d| format!("{d:?}"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
+        }
+        if !self.decoded.complete() {
+            let problems: Vec<String> = self
+                .decoded
+                .status
+                .iter()
+                .filter_map(|(domain, status)| match status {
+                    DomainStatus::Unreadable(reason) | DomainStatus::Undecodable(reason) => {
+                        Some(format!("{domain:?}: {reason}"))
+                    }
+                    _ => None,
+                })
+                .collect();
+            return Err(format!(
+                "Some of the configuration could not be decoded: {}",
+                if problems.is_empty() {
+                    "the VIA protocol is unknown".to_string()
+                } else {
+                    problems.join("; ")
+                }
+            ));
+        }
+        // Vial would write "macro": [], which vile refuses to load.
+        if self.decoded.document.macros.is_empty() {
+            return Err("The keyboard has no macro slots; vile cannot load such a file".into());
+        }
+        Ok(self.decoded.document.to_vil_bytes())
+    }
+
     pub fn to_json(&self) -> Vec<u8> {
         let mut out = serde_json::to_vec_pretty(self).expect("snapshot serializes");
         out.push(b'\n');
