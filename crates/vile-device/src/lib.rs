@@ -10,6 +10,7 @@ use std::{
 use vile_core::metadata::fingerprint;
 use vile_core::{Board, Document};
 
+pub mod backend;
 pub mod capability;
 pub mod compare;
 pub mod domains;
@@ -17,6 +18,7 @@ pub mod protocol;
 pub mod reader;
 pub mod snapshot;
 pub mod transport;
+pub use backend::{DeviceBackend, DeviceDescriptor, HidBackend, select};
 pub use capability::{Capability, CapabilityReport, Probe, probe};
 pub use compare::{CapacityMismatch, Comparison, DomainComparison, compare};
 pub use domains::{Decoded, Domain, DomainRead, DomainReads, DomainStatus, decode, read_domains};
@@ -24,7 +26,6 @@ pub use protocol::ReadRequest;
 use reader::Reader;
 pub use reader::{ReadError, ReadLimits};
 pub use snapshot::{Connection, Snapshot, read_snapshot};
-use transport::HidTransport;
 pub use transport::{ReadTransport, TransportError};
 
 pub const MAX_COMPRESSED: usize = 256 * 1024;
@@ -206,50 +207,19 @@ pub fn read_matching_definition(doc: &Document) -> Result<DefinitionCache, Strin
 }
 
 fn read_on_device_thread(doc: &Document) -> Result<DefinitionCache, String> {
-    let api = hidapi::HidApi::new().map_err(|e| e.to_string())?;
-    let mut last = "No matching Vial keyboard is connected".to_string();
-    let mut found = None;
-    for info in api
-        .device_list()
-        .filter(|info| {
-            info.usage_page() == 0xff60
-                && info.usage() == 0x61
-                && info
-                    .serial_number()
-                    .is_some_and(|s| s.contains("vial:f64c2b3c"))
-        })
-        .take(8)
-    {
-        let device = match info.open_device(&api) {
-            Ok(device) => device,
-            Err(e) => {
-                last = e.to_string();
-                continue;
-            }
-        };
-        let mut transport = HidTransport {
-            device,
-            timeout: transport::REQUEST_TIMEOUT,
-        };
-        // Identify before fetching the definition so other keyboards are never queried for their configuration.
-        match transport
-            .exchange(ReadRequest::Identify)
-            .map_err(String::from)
-            .and_then(|data| identity(data, doc.uid))
-        {
-            Ok(()) => {
-                if found.is_some() {
-                    return Err(
-                        "Multiple keyboards have this UID; connect only the target keyboard".into(),
-                    );
-                }
-                found = Some(transport);
-            }
-            Err(e) => last = e,
-        }
-    }
-    let mut transport = found.ok_or(last)?;
-    fetch(&mut transport, doc)
+    read_matching_with(&mut backend::HidBackend::new()?, doc)
+}
+
+/// Lists the backend's keyboards, selects the one with the file's UID and
+/// reads its definition. Other keyboards receive only the keyboard-id request.
+pub fn read_matching_with(
+    backend: &mut dyn DeviceBackend,
+    doc: &Document,
+) -> Result<DefinitionCache, String> {
+    let devices = backend.list()?;
+    let device = backend::select_by_uid(&devices, doc.uid)?;
+    let mut transport = backend.open(&device.path)?;
+    fetch(&mut *transport, doc)
 }
 
 #[cfg(test)]
