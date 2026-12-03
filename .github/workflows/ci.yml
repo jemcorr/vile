@@ -72,3 +72,22 @@ jobs:
         working-directory: app
       - run: npm run tauri -- build --bundles ${{ matrix.bundle }} --no-sign
         working-directory: app
+
+  uhid:
+    # Reads a simulated keyboard through a real uhid device, hidraw and
+    # hidapi. Written on macOS and not yet run; see tools/uhid-ci.sh.
+    name: Device reads through uhid (Linux)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - name: Install Linux dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libudev-dev "linux-modules-extra-$(uname -r)" || sudo apt-get install -y libudev-dev
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: swatinem/rust-cache@v2.9.3
+
+      - run: bash tools/uhid-ci.sh
