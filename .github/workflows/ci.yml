@@ -57,6 +57,7 @@ jobs:
       - uses: swatinem/rust-cache@v2.9.3
 
       - run: cargo test --workspace
+      - run: cargo test -p vile-cli --features sim --test device
       - run: cargo clippy --workspace --all-targets -- -D warnings
 
       - run: npm ci
