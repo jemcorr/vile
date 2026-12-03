@@ -11,35 +11,15 @@ use vile_core::metadata::fingerprint;
 use vile_core::{Board, Document};
 
 pub mod protocol;
+pub mod transport;
 pub use protocol::ReadRequest;
+use transport::HidTransport;
+pub use transport::{ReadTransport, TransportError};
 
 pub const MAX_COMPRESSED: usize = 256 * 1024;
 pub const MAX_DEFINITION: usize = 4 * 1024 * 1024;
 const MAX_CACHE: u64 = (MAX_DEFINITION * 2) as u64;
 
-pub trait ReadTransport {
-    fn exchange(&mut self, request: ReadRequest) -> Result<[u8; 32], String>;
-}
-struct HidTransport(hidapi::HidDevice);
-impl ReadTransport for HidTransport {
-    fn exchange(&mut self, request: ReadRequest) -> Result<[u8; 32], String> {
-        let mut packet = [0; 33];
-        packet[1..].copy_from_slice(&request.payload());
-        let written = self.0.write(&packet).map_err(|e| e.to_string())?;
-        if written != packet.len() {
-            return Err("Incomplete HID read-request packet".into());
-        }
-        let mut response = [0; 32];
-        let count = self
-            .0
-            .read_timeout(&mut response, 500)
-            .map_err(|e| e.to_string())?;
-        if count != response.len() {
-            return Err(format!("Expected 32 response bytes, received {count}"));
-        }
-        Ok(response)
-    }
-}
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DefinitionCache {
@@ -221,10 +201,14 @@ fn read_on_device_thread(doc: &Document) -> Result<DefinitionCache, String> {
                 continue;
             }
         };
-        let mut transport = HidTransport(device);
+        let mut transport = HidTransport {
+            device,
+            timeout: transport::REQUEST_TIMEOUT,
+        };
         // Identify before fetching the definition so other keyboards are never queried for their configuration.
         match transport
             .exchange(ReadRequest::Identify)
+            .map_err(String::from)
             .and_then(|data| identity(data, doc.uid))
         {
             Ok(()) => {
@@ -253,10 +237,10 @@ mod tests {
         disconnected: bool,
     }
     impl ReadTransport for Mock {
-        fn exchange(&mut self, request: ReadRequest) -> Result<[u8; 32], String> {
+        fn exchange(&mut self, request: ReadRequest) -> Result<[u8; 32], TransportError> {
             self.requests.push(request);
             if self.disconnected {
-                return Err("disconnected".into());
+                return Err(TransportError::Disconnected);
             }
             let mut response = [0; 32];
             match request {
@@ -276,7 +260,7 @@ mod tests {
                     response[0] = 0x0d;
                     response[1..3].copy_from_slice(&1024u16.to_be_bytes());
                 }
-                other => return Err(format!("unexpected request {other:?}")),
+                other => panic!("unexpected request {other:?}"),
             }
             Ok(response)
         }
