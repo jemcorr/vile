@@ -10,6 +10,8 @@
 //!
 //! This crate is a development dependency. Neither the app nor a release
 //! build of the CLI depends on it.
+pub mod uhid;
+
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::sync::{Arc, Mutex};
