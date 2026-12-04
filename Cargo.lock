@@ -4465,6 +4465,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "vile-plan"
+version = "0.4.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tempfile",
+ "vile-core",
+ "vile-device",
+ "vile-sim",
+]
+
+[[package]]
 name = "vile-session"
 version = "0.4.0"
 dependencies = [
