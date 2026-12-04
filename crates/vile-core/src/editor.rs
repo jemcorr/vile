@@ -35,6 +35,8 @@ pub use crate::slots::{FeatureSlotKind, FeatureSlotValue};
 pub enum DiffBase {
     Disk,
     GitHead,
+    /// The configuration last read from the keyboard.
+    Device,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -66,6 +68,7 @@ pub struct Editor {
     board: Option<Board>,
     base: DiffBase,
     git_doc: Option<Document>,
+    device_doc: Option<Document>,
     undo: Vec<(Document, Names)>,
     redo: Vec<(Document, Names)>,
     names: Names,
@@ -87,6 +90,7 @@ impl Editor {
             board,
             base: DiffBase::Disk,
             git_doc: None,
+            device_doc: None,
             undo: Vec::new(),
             redo: Vec::new(),
             clipboard: None,
@@ -113,6 +117,7 @@ impl Editor {
             path: Some(path.to_path_buf()),
             base: DiffBase::Disk,
             git_doc: None,
+            device_doc: None,
             undo: Vec::new(),
             redo: Vec::new(),
             clipboard: None,
@@ -494,11 +499,35 @@ impl Editor {
         Ok(())
     }
 
-    /// disk, or the git HEAD document when base is GitHead.
+    /// Makes `doc`, read from the keyboard, the diff base. The caller checks
+    /// that it belongs to the same keyboard. The previous keyboard read is
+    /// replaced.
+    pub fn set_diff_base_device(&mut self, doc: Document) {
+        self.device_doc = Some(doc);
+        self.base = DiffBase::Device;
+    }
+
+    /// Makes the last keyboard read the diff base again. False when there is
+    /// none.
+    pub fn use_device_base(&mut self) -> bool {
+        if self.device_doc.is_some() {
+            self.base = DiffBase::Device;
+        }
+        self.device_doc.is_some()
+    }
+
+    /// The configuration last read from the keyboard, if any.
+    pub fn device_doc(&self) -> Option<&Document> {
+        self.device_doc.as_ref()
+    }
+
+    /// disk, the git HEAD document when base is GitHead, or the keyboard
+    /// read when base is Device.
     pub fn base_doc(&self) -> &Document {
         match self.base {
             DiffBase::Disk => &self.disk,
             DiffBase::GitHead => self.git_doc.as_ref().unwrap_or(&self.disk),
+            DiffBase::Device => self.device_doc.as_ref().unwrap_or(&self.disk),
         }
     }
 

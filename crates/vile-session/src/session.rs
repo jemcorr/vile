@@ -485,6 +485,7 @@ fn build_view(
         diff_base: match editor.diff_base() {
             DiffBase::Disk => "disk".to_string(),
             DiffBase::GitHead => "git".to_string(),
+            DiffBase::Device => "device".to_string(),
         },
         baseline: baseline_dto(editor.base_doc(), editor.disk_names(), doc, editor.names()),
         story: story_dto(editor),
@@ -742,7 +743,8 @@ fn diff_lines(editor: &Editor, pending: bool) -> Vec<DiffLineDto> {
     } else {
         editor.base_doc()
     };
-    let old_names = if !pending && editor.diff_base() == DiffBase::GitHead {
+    // Names live beside the file; a commit or a keyboard read has none.
+    let old_names = if !pending && editor.diff_base() != DiffBase::Disk {
         None
     } else {
         Some(editor.disk_names())
