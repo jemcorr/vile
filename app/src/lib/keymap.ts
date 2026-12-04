@@ -1,6 +1,7 @@
 import type { Dir } from "./grid";
 import type { Mode } from "./modes";
 import type { Names } from "./types";
+import { isMacPlatform, matchShortcut, platformOf } from "./shortcuts";
 
 /** The short label of a layer tab: its name, or `L<n>`. */
 export function layerTabName(names: Names | undefined, layer: number): string {
@@ -15,9 +16,7 @@ export interface KeyLike {
   altKey: boolean;
 }
 
-export function isMacPlatform(platform: string): boolean {
-  return /Mac|iPhone|iPad|iPod/i.test(platform);
-}
+export { isMacPlatform };
 
 export function primaryModifierDown(e: KeyLike, platform: string): boolean {
   return isMacPlatform(platform)
@@ -42,10 +41,27 @@ export type Action =
   | { kind: "redo" }
   | { kind: "palette" }
   | { kind: "save" }
+  | { kind: "saveAs" }
   | { kind: "open" }
   | { kind: "zoomIn" }
   | { kind: "zoomOut" }
   | { kind: "zoomFit" };
+
+/** Shortcut id (from lib/shortcuts.ts) to the action it runs. */
+const PRIMARY_ACTIONS: Record<string, Action> = {
+  open: { kind: "open" },
+  save: { kind: "save" },
+  saveAs: { kind: "saveAs" },
+  undo: { kind: "undo" },
+  redo: { kind: "redo" },
+  palette: { kind: "palette" },
+  zoomIn: { kind: "zoomIn" },
+  zoomOut: { kind: "zoomOut" },
+  zoomFit: { kind: "zoomFit" },
+  copyKeys: { kind: "copy" },
+  cutKeys: { kind: "cut" },
+  pasteKeys: { kind: "paste" },
+};
 
 /**
  * The action for a key press in the given mode, or null when the key does nothing.
@@ -57,34 +73,8 @@ export function actionFor(
   platform = typeof navigator === "undefined" ? "" : navigator.platform,
 ): Action | null {
   if (mode !== "normal") return null;
-  if (primaryModifierDown(e, platform)) {
-    switch (e.key.toLowerCase()) {
-      case "c":
-        return { kind: "copy" };
-      case "v":
-        return { kind: "paste" };
-      case "x":
-        return { kind: "cut" };
-      case "s":
-        return { kind: "save" };
-      case "o":
-        return { kind: "open" };
-      case "k":
-        return { kind: "palette" };
-      case "z":
-        return e.shiftKey ? { kind: "redo" } : { kind: "undo" };
-      case "=":
-      case "+":
-        return { kind: "zoomIn" };
-      case "-":
-      case "_":
-        return { kind: "zoomOut" };
-      case "0":
-        return { kind: "zoomFit" };
-      default:
-        return null;
-    }
-  }
+  const id = matchShortcut(e, Object.keys(PRIMARY_ACTIONS), platformOf(platform));
+  if (id !== null) return { ...PRIMARY_ACTIONS[id]! };
   if (e.ctrlKey || e.metaKey || e.altKey) return null;
   if (/^[0-9]$/.test(e.key)) return { kind: "layer", layer: Number(e.key) };
   const directions: Record<string, Dir> = {

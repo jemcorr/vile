@@ -7,7 +7,8 @@
   import { effectiveTheme, nextThemeMode, readThemeMode, writeThemeMode, type ThemeMode } from "./lib/theme";
   import { neighbor } from "./lib/grid";
   import { emptyMatrixCells, matrixGeometry, readBoardView, writeBoardView, type BoardView } from "./lib/matrix";
-  import { actionFor, isMacPlatform, layerTabName, primaryModifierDown, primaryModifierLabel, type Action } from "./lib/keymap";
+  import { actionFor, isMacPlatform, layerTabName, primaryModifierDown, type Action } from "./lib/keymap";
+  import { formatShortcut, matchShortcut, platformOf } from "./lib/shortcuts";
   import { nextStep, readZoom, writeZoom, type ZoomSetting } from "./lib/zoom";
   import { keyboardRange, matrixRange } from "./lib/range";
   import { COMMANDS, commandReason } from "./lib/palette";
@@ -955,7 +956,7 @@
       e.preventDefault();
       return;
     }
-    if (review && primaryModifierDown(e, navigator.platform) && e.key.toLowerCase() === "s") {
+    if (review && matchShortcut(e, ["save"], platformOf(navigator.platform)) === "save") {
       e.preventDefault();
       void confirmSave();
       return;
@@ -1014,6 +1015,7 @@
     const map: Partial<Record<Action["kind"], string>> = {
       open: "open",
       save: "save",
+      saveAs: "saveAs",
       undo: "undo",
       redo: "redo",
       insert: "editKey",
@@ -1137,19 +1139,19 @@
     <strong class="brand">vile<span class="brand-dot">.</span></strong>
     <div class="document-title" title={keyboardTitle}><Icon name="file"/><span>{ui.view?.path?.split(/[\\/]/).pop() || (ui.view?.keyboard ? keyboardName : 'No layout open')}</span><span class="document-type">{ui.view && !ui.view.path && ui.view.keyboard ? 'Read from keyboard' : 'Vial layout'}</span></div>
     <div class="history-actions">
-      <button class="icon-button" aria-label="Undo" title={`Undo · ${primaryModifierLabel(navigator.platform)}Z`} disabled={!!reason('undo')} onclick={() => void command('undo')}><Icon name="undo"/></button>
-      <button class="icon-button" aria-label="Redo" title={`Redo · ${primaryModifierLabel(navigator.platform)}${primaryModifierLabel(navigator.platform) === '⌘' ? '⇧' : 'Shift+'}Z`} disabled={!!reason('redo')} onclick={() => void command('redo')}><Icon name="redo"/></button>
+      <button class="icon-button" aria-label="Undo" title={`Undo · ${formatShortcut("undo", navigator.platform)}`} disabled={!!reason('undo')} onclick={() => void command('undo')}><Icon name="undo"/></button>
+      <button class="icon-button" aria-label="Redo" title={`Redo · ${formatShortcut("redo", navigator.platform)}`} disabled={!!reason('redo')} onclick={() => void command('redo')}><Icon name="redo"/></button>
     </div>
     {#if drafts}<button class="draft-indicator" onclick={() => { switchPanel('macros'); ui.sideVisible = true; ui.revealMacro = ui.draftMacro; }}>Macro draft M{ui.draftMacro}</button>{/if}
     <span class="spacer"></span>
-    <button class="command-button" onclick={() => (ui.mode = 'palette')}><Icon name="command"/>Commands<kbd>{primaryModifierLabel(navigator.platform)}K</kbd></button>
+    <button class="command-button" onclick={() => (ui.mode = 'palette')}><Icon name="command"/>Commands<kbd>{formatShortcut("palette", navigator.platform)}</kbd></button>
     <nav class="board-view-switch" aria-label="Board view">
       <button class:active={boardView === "keyboard"} aria-pressed={boardView === "keyboard"} title="Physical layout from the definition" onclick={() => setBoardView("keyboard")}>Keyboard</button>
       <button class:active={boardView === "matrix"} aria-pressed={boardView === "matrix"} title="Electrical rows and columns, as stored in the .vil file" onclick={() => setBoardView("matrix")}>Matrix</button>
     </nav>
     <button class="icon-button theme-button" aria-label={themeLabel} title={themeLabel} onclick={cycleTheme}><Icon name={themeIcon}/></button>
     <button class="pending-button" title={countTitle} aria-label={countText} onclick={openChanges}><span class:has-changes={ui.view?.dirty} class="status-dot"></span><span class="count-wide">{countText}</span><span class="count-narrow" aria-hidden="true">{total}</span></button>
-    <button class="save-button" title={reason('save') || `Review the changes, then save · ${primaryModifierLabel(navigator.platform)}S`} disabled={!!reason('save')} onclick={() => void command('save')}><span class="save-wide">Review &amp; save</span><span class="save-narrow">Save</span><kbd>{primaryModifierLabel(navigator.platform)}S</kbd></button>
+    <button class="save-button" title={reason('save') || `Review the changes, then save · ${formatShortcut("save", navigator.platform)}`} disabled={!!reason('save')} onclick={() => void command('save')}><span class="save-wide">Review &amp; save</span><span class="save-narrow">Save</span><kbd>{formatShortcut("save", navigator.platform)}</kbd></button>
   </header>
   {#if ui.view && ui.view.board}
     <div class="canvas-context">
@@ -1232,9 +1234,9 @@
           <span title={legendTitle}><i class="legend-dot"></i>{device ? "Differs from keyboard" : git ? "Changed since commit" : "Changed since save"}</span>
           <span class="board-hints">{`Shift- or ${isMacPlatform(navigator.platform) ? "⌘" : "Ctrl"}-click to add or remove`} <span class="hint-separator">·</span> Double-click to type a keycode</span>
           <div class="zoom-controls" role="group" aria-label="Zoom">
-            <button class="icon-button" aria-label="Zoom out" title={`Zoom out · ${primaryModifierLabel(navigator.platform)}−`} disabled={boardScale <= 0.25 + 0.001} onclick={() => setZoom(nextStep(boardScale, -1))}><Icon name="minus" size={14} /></button>
-            <button class="zoom-level" aria-pressed={boardZoom === "fit"} aria-label={`Zoom ${Math.round(boardScale * 100)}%. Fit to window`} title={`Fit to window · ${primaryModifierLabel(navigator.platform)}0`} onclick={() => setZoom("fit")}>{boardZoom === "fit" ? "Fit" : `${Math.round(boardScale * 100)}%`}</button>
-            <button class="icon-button" aria-label="Zoom in" title={`Zoom in · ${primaryModifierLabel(navigator.platform)}=`} disabled={boardScale >= 4 - 0.001} onclick={() => setZoom(nextStep(boardScale, 1))}><Icon name="plus" size={14} /></button>
+            <button class="icon-button" aria-label="Zoom out" title={`Zoom out · ${formatShortcut("zoomOut", navigator.platform)}`} disabled={boardScale <= 0.25 + 0.001} onclick={() => setZoom(nextStep(boardScale, -1))}><Icon name="minus" size={14} /></button>
+            <button class="zoom-level" aria-pressed={boardZoom === "fit"} aria-label={`Zoom ${Math.round(boardScale * 100)}%. Fit to window`} title={`Fit to window · ${formatShortcut("zoomFit", navigator.platform)}`} onclick={() => setZoom("fit")}>{boardZoom === "fit" ? "Fit" : `${Math.round(boardScale * 100)}%`}</button>
+            <button class="icon-button" aria-label="Zoom in" title={`Zoom in · ${formatShortcut("zoomIn", navigator.platform)}`} disabled={boardScale >= 4 - 0.001} onclick={() => setZoom(nextStep(boardScale, 1))}><Icon name="plus" size={14} /></button>
           </div>
         </div>
         {#if visibleEncoderPaths.length}<details
@@ -1319,7 +1321,7 @@
   {:else}<main class="empty">
       <h1>Edit your keyboard visually.</h1>
       <div class="empty-actions">
-        <button onclick={() => void command("open")}>Open a Vial layout <kbd>{primaryModifierLabel(navigator.platform)}O</kbd></button>
+        <button onclick={() => void command("open")}>Open a Vial layout <kbd>{formatShortcut("open", navigator.platform)}</kbd></button>
         <button onclick={() => void command("openKeyboard")}>Read a keyboard</button>
       </div>
     </main>{/if}

@@ -1,0 +1,65 @@
+import { describe, expect, it } from "vitest";
+import type { KeyLike } from "./keymap";
+import {
+  SHORTCUT_LIST,
+  formatShortcut,
+  matchShortcut,
+  type Combo,
+  type Platform,
+} from "./shortcuts";
+
+const PLATFORMS: [string, Platform][] = [
+  ["MacIntel", "mac"],
+  ["Linux x86_64", "other"],
+];
+
+/** The key event that a combo produces on the platform, with only its own modifiers down. */
+function eventFor(combo: Combo, platform: Platform): KeyLike {
+  const mac = platform === "mac";
+  return {
+    key: combo.key,
+    metaKey: !!combo.primary && mac,
+    ctrlKey: (!!combo.primary && !mac) || !!combo.ctrl,
+    shiftKey: !!combo.shift,
+    altKey: !!combo.alt,
+  };
+}
+
+const ids = SHORTCUT_LIST.map((entry) => entry.id);
+
+describe("shortcut registry", () => {
+  for (const [platform, p] of PLATFORMS) {
+    it(`matches every combo to its own shortcut on ${platform}`, () => {
+      for (const entry of SHORTCUT_LIST) {
+        for (const combo of p === "mac" ? entry.mac : entry.other) {
+          expect(matchShortcut(eventFor(combo, p), ids, p)).toBe(entry.id);
+        }
+      }
+    });
+
+    it(`has no combo shared by two shortcuts on ${platform}`, () => {
+      const keys = SHORTCUT_LIST.flatMap((entry) =>
+        (p === "mac" ? entry.mac : entry.other).map(
+          (combo) => `${combo.key}|${!!combo.primary}|${!!combo.shift}|${!!combo.alt}|${!!combo.ctrl}`,
+        ),
+      );
+      expect(new Set(keys).size).toBe(keys.length);
+    });
+  }
+
+  it("labels shortcuts with the platform's glyphs or names", () => {
+    expect(formatShortcut("save", "MacIntel")).toBe("⌘S");
+    expect(formatShortcut("save", "Linux x86_64")).toBe("Ctrl+S");
+    expect(formatShortcut("saveAs", "MacIntel")).toBe("⇧⌘S");
+    expect(formatShortcut("saveAs", "Win32")).toBe("Ctrl+Shift+S");
+    expect(formatShortcut("redo", "MacIntel")).toBe("⇧⌘Z");
+    expect(formatShortcut("redo", "Win32")).toBe("Ctrl+Shift+Z");
+    expect(formatShortcut("zoomOut", "MacIntel")).toBe("⌘−");
+    expect(formatShortcut("clearKeys", "MacIntel")).toBe("Delete");
+  });
+
+  it("matches nothing for Ctrl+Alt+S on Linux", () => {
+    const e: KeyLike = { key: "s", ctrlKey: true, metaKey: false, shiftKey: false, altKey: true };
+    expect(matchShortcut(e, ids, "other")).toBeNull();
+  });
+});

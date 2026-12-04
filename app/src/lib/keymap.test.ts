@@ -135,3 +135,32 @@ describe("zoom shortcuts", () => {
     expect(actionFor("normal", key("0"))).toEqual({ kind: "layer", layer: 0 });
   });
 });
+
+describe("save as and redo", () => {
+  it("maps Shift+Cmd+S to Save as and Cmd+S to Save", () => {
+    expect(resolveAction("normal", key("s", { metaKey: true, shiftKey: true }), "MacIntel")).toEqual({
+      kind: "saveAs",
+    });
+    expect(resolveAction("normal", key("s", { metaKey: true }), "MacIntel")).toEqual({ kind: "save" });
+  });
+
+  it("maps Ctrl+Shift+S to Save as on Windows", () => {
+    expect(resolveAction("normal", key("s", { ctrlKey: true, shiftKey: true }), "Win32")).toEqual({
+      kind: "saveAs",
+    });
+  });
+
+  it("ignores Cmd+Y on macOS and maps Ctrl+Y to redo on Windows and Linux", () => {
+    expect(resolveAction("normal", key("y", { metaKey: true }), "MacIntel")).toBeNull();
+    expect(resolveAction("normal", key("y", { ctrlKey: true }), "Win32")).toEqual({ kind: "redo" });
+    expect(resolveAction("normal", key("y", { ctrlKey: true }), "Linux x86_64")).toEqual({
+      kind: "redo",
+    });
+  });
+
+  it("ignores Ctrl+Alt+Z on Linux", () => {
+    expect(
+      resolveAction("normal", key("z", { ctrlKey: true, altKey: true }), "Linux x86_64"),
+    ).toBeNull();
+  });
+});

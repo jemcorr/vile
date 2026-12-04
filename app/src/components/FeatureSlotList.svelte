@@ -58,7 +58,6 @@
     /** Starts the family's first step in an empty slot. It never writes to the document. */
     onnew?: (index: number) => void;
   } = $props();
-  const shortcutModifier = /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘" : "Ctrl+";
   const KEY_ACTIONS: Record<string, SlotMenuId> = { x: "cut", c: "copy", v: "paste", d: "duplicate" };
   /** The menu's position, or null when it is closed. */
   let menu = $state<{ x: number; y: number } | null>(null);
@@ -114,7 +113,7 @@
       cells: cells(),
       clipboard: ui.view?.clipboard ?? null,
       draft: kind === "macro" && dirty,
-      modifier: shortcutModifier,
+      platform: navigator.platform,
     });
   }
   const menuList: SlotMenuItem[] = $derived(menu ? menuItems() : []);

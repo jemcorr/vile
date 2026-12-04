@@ -1,6 +1,7 @@
 // Rules for the feature slot menu: which items a family has, their labels, and why an item is off.
 // Rust decides what an operation really does; this only decides what the menu shows.
 import type { ClipboardDto, SlotKind } from "./types";
+import { formatShortcut } from "./shortcuts";
 
 /** Singular and plural names, as the menu and the toasts write them. */
 export const NOUNS: Record<SlotKind, [string, string]> = {
@@ -26,8 +27,8 @@ export interface SlotMenuContext {
   clipboard: ClipboardDto | null;
   /** A macro draft is open and not applied, so every item waits. */
   draft: boolean;
-  /** "⌘" on macOS, "Ctrl+" elsewhere. */
-  modifier: string;
+  /** navigator.platform, for the shortcut labels. */
+  platform: string;
 }
 
 export type SlotMenuId = "cut" | "copy" | "paste" | "duplicate" | "rename" | "toggle" | "clear";
@@ -94,7 +95,7 @@ export function duplicateTargets(cells: SlotCell[], targets: number[]): number[]
 
 /** The menu for the current targets. Items a family cannot have are absent. */
 export function slotMenu(ctx: SlotMenuContext): SlotMenuItem[] {
-  const { kind, targets, cells, clipboard, draft, modifier } = ctx;
+  const { kind, targets, cells, clipboard, draft, platform } = ctx;
   const [, plural] = NOUNS[kind];
   const n = targets.length;
   const setTargets = targets.filter((index) => cells.some((cell) => cell.index === index && cell.set));
@@ -135,28 +136,28 @@ export function slotMenu(ctx: SlotMenuContext): SlotMenuItem[] {
         label: withCount("Cut"),
         title: "Copy, then empty. Keys that use it keep their number",
         reason: off(emptyReason),
-        shortcut: `${modifier}X`,
+        shortcut: formatShortcut("cutKeys", platform),
       },
       {
         id: "copy",
         label: withCount("Copy"),
         title: "Copy to paste into another slot",
         reason: off(""),
-        shortcut: `${modifier}C`,
+        shortcut: formatShortcut("copyKeys", platform),
       },
       {
         id: "paste",
         label: "Paste",
         title: "Replace with the copied slots",
         reason: off(pasteReason),
-        shortcut: `${modifier}V`,
+        shortcut: formatShortcut("pasteKeys", platform),
       },
       {
         id: "duplicate",
         label: withCount("Duplicate"),
         title: "Copy into the next empty slot",
         reason: off(duplicateReason),
-        shortcut: `${modifier}D`,
+        shortcut: formatShortcut("duplicateSlots", platform),
       },
     ],
   ];

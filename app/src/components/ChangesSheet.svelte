@@ -1,6 +1,6 @@
 <script lang="ts">
   import { focusScope } from "../lib/focus";
-  import { primaryModifierLabel } from "../lib/keymap";
+  import { formatShortcut } from "../lib/shortcuts";
   import type { ChangeGroup, ChangeJump } from "../lib/changes";
   import type { DiffBase, ViewModel } from "../lib/types";
 
@@ -150,8 +150,8 @@
         class="sheet-primary"
         data-autofocus={review.focusSave ? "" : undefined}
         disabled={!!disabledReason}
-        title={disabledReason || `${primary} · ${primaryModifierLabel(navigator.platform)}S`}
-        onclick={onsave}>{primary}<kbd>{primaryModifierLabel(navigator.platform)}S</kbd></button
+        title={disabledReason || `${primary} · ${formatShortcut("save", navigator.platform)}`}
+        onclick={onsave}>{primary}<kbd>{formatShortcut("save", navigator.platform)}</kbd></button
       >
     </div>
   </footer>

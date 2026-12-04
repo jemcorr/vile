@@ -1,4 +1,4 @@
-import { primaryModifierLabel } from "./keymap";
+import { formatShortcut, SHORTCUT_LIST } from "./shortcuts";
 
 export interface PaletteCommand {
   id: string;
@@ -55,21 +55,6 @@ const UPDATE_COMMANDS = new Set([
   "autoUpdatesOn",
 ]);
 
-const SHORTCUTS: Record<string, string | ((modifier: string) => string)> = {
-  open: (modifier) => `${modifier}O`,
-  save: (modifier) => `${modifier}S`,
-  undo: (modifier) => `${modifier}Z`,
-  redo: (modifier) => (isMacModifier(modifier) ? `⇧${modifier}Z` : `${modifier}Shift+Z`),
-  copyKeys: (modifier) => `${modifier}C`,
-  pasteKeys: (modifier) => `${modifier}V`,
-  cutKeys: (modifier) => `${modifier}X`,
-  clearKeys: "Delete",
-  editKey: "Enter",
-  palette: (modifier) => `${modifier}K`,
-  zoomIn: (modifier) => `${modifier}=`,
-  zoomOut: (modifier) => `${modifier}−`,
-  zoomFit: (modifier) => `${modifier}0`,
-};
 COMMANDS.push(
   { id: "clearKeys", title: "Clear selected keys", arg: "none" },
   { id: "transparentKeys", title: "Make selected keys transparent", arg: "none" },
@@ -79,15 +64,11 @@ COMMANDS.push(
   { id: "swapKeys", title: "Swap selected keys with…", arg: "none" },
   { id: "editKey", title: "Type keycode", arg: "none" },
 );
-function isMacModifier(modifier: string): boolean {
-  return modifier === "⌘";
-}
+const SHORTCUT_IDS = new Set(SHORTCUT_LIST.map((entry) => entry.id));
 
 export function updateShortcutLabels(platform: string): void {
-  const modifier = primaryModifierLabel(platform);
   for (const command of COMMANDS) {
-    const shortcut = SHORTCUTS[command.id];
-    command.shortcut = typeof shortcut === "function" ? shortcut(modifier) : (shortcut ?? "");
+    command.shortcut = SHORTCUT_IDS.has(command.id) ? formatShortcut(command.id, platform) : "";
   }
 }
 

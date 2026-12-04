@@ -22,7 +22,7 @@ function context(over: Partial<SlotMenuContext>): SlotMenuContext {
     cells: cells([0, 2, 3], 16),
     clipboard: null,
     draft: false,
-    modifier: "⌘",
+    platform: "MacIntel",
     ...over,
   };
 }
@@ -103,8 +103,8 @@ describe("slot menu items", () => {
     expect(item(all, "toggle").label).toBe("Disable 2");
   });
 
-  it("uses the modifier in shortcuts and none for rename and toggle", () => {
-    const items = slotMenu(context({ kind: "combo", targets: [0], cells: cells([0], 8), modifier: "Ctrl+" }));
+  it("uses the platform's shortcuts and none for rename and toggle", () => {
+    const items = slotMenu(context({ kind: "combo", targets: [0], cells: cells([0], 8), platform: "Win32" }));
     expect(item(items, "cut").shortcut).toBe("Ctrl+X");
     expect(item(items, "copy").shortcut).toBe("Ctrl+C");
     expect(item(items, "paste").shortcut).toBe("Ctrl+V");

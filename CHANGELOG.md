@@ -11,6 +11,9 @@
 - Enter on the "Swap with…" target swaps without opening "Type a keycode"
   (`a85d029`).
 - A hidden toast's buttons are out of the Tab order (`e1f79c9`).
+- ⇧⌘S (Ctrl+Shift+S) opens Save as instead of Save. On Windows and Linux,
+  Ctrl+Y also redoes. Shortcuts with an extra Shift no longer run the plain
+  action.
 
 ## [0.5.0] - 2026-12-04
 
