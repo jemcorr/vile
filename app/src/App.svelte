@@ -51,6 +51,7 @@
   import KeycodeInput from "./components/KeycodeInput.svelte";
   import ChangesSheet from "./components/ChangesSheet.svelte";
   import JournalsSheet from "./components/JournalsSheet.svelte";
+  import ShortcutsSheet from "./components/ShortcutsSheet.svelte";
   import Palette from "./components/Palette.svelte";
   import ComboEditor from "./components/ComboEditor.svelte";
   import MacroEditor from "./components/MacroEditor.svelte";
@@ -271,6 +272,8 @@
   let applying: { path: string; name: string } | null = $state(null);
   /** The journal clean-up sheet is open. */
   let cleaningJournals = $state(false);
+  /** The keyboard shortcuts sheet is open. */
+  let showingShortcuts = $state(false);
   let rename: { kind: "layer" | "macro" | "combo"; index: number; name: string } | null =
     $state(null);
   // Whether the pointer went down on the rename scrim, so a drag out of the name field does not cancel.
@@ -935,7 +938,7 @@
       return;
     }
     if (id === "shortcuts") {
-      notify("Keyboard shortcuts arrive in the next step");
+      showingShortcuts = true;
       return;
     }
     if (id === "exportPng" && ui.view) {
@@ -1057,7 +1060,7 @@
     }
   }
   function modalOpen(): boolean {
-    return Boolean(menu || layerAction || review || unsaved || rename || picker || applying || cleaningJournals)
+    return Boolean(menu || layerAction || review || unsaved || rename || picker || applying || cleaningJournals || showingShortcuts)
       || ui.mode === "insert" || ui.mode === "palette"
       || document.querySelector('[aria-modal="true"]') !== null;
   }
@@ -1080,6 +1083,12 @@
     if (ui.view && matchShortcut(e, ["findKeycode"], p) === "findKeycode") {
       e.preventDefault();
       void command("findKeycode");
+      return;
+    }
+    // Works without a layout. The sheet's own handler closes it on the same key.
+    if (matchShortcut(e, ["shortcuts"], p) === "shortcuts") {
+      e.preventDefault();
+      showingShortcuts = true;
       return;
     }
     const regionKey = matchShortcut(
@@ -1592,6 +1601,7 @@
     onwrite={() => { review = null; afterSave = null; void command("writeKeyboard"); }}
     oncancel={() => { review = null; afterSave = null; }} />{/if}
 {#if cleaningJournals}<JournalsSheet oncancel={() => (cleaningJournals = false)} />{/if}
+{#if showingShortcuts}<ShortcutsSheet oncancel={() => (showingShortcuts = false)} />{/if}
 {#if applying}<ApplySheet
     path={applying.path}
     keyboardName={applying.name}

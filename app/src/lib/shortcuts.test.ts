@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { KeyLike } from "./keymap";
 import {
+  KEY_HINTS,
   SHORTCUT_LIST,
   formatShortcut,
   matchShortcut,
@@ -92,5 +93,15 @@ describe("shortcut registry", () => {
   it("matches nothing for Ctrl+Alt+S on Linux", () => {
     const e: KeyLike = { key: "s", ctrlKey: true, metaKey: false, shiftKey: false, altKey: true };
     expect(matchShortcut(e, ids, "other")).toBeNull();
+  });
+});
+
+describe("key hints", () => {
+  it("lists no F-key text", () => {
+    for (const hint of KEY_HINTS) {
+      for (const text of [hint.label, hint.keys.mac, hint.keys.other]) {
+        expect(text).not.toMatch(/\bF\d+\b/);
+      }
+    }
   });
 });

@@ -1945,3 +1945,27 @@ describe("palette view, theme and layer commands", () => {
     dispatch.mockRestore();
   });
 });
+
+describe("keyboard shortcuts sheet", () => {
+  it("opens with Ctrl+/ on the board and closes with Escape, returning focus to the board key", async () => {
+    app = mount(App, { target: document.body });
+    await settle();
+    const boardKey = document.querySelector<HTMLElement>('.board [data-key-id="r0c0"]')!;
+    boardKey.focus();
+    expect(document.activeElement).toBe(boardKey);
+    boardKey.dispatchEvent(new KeyboardEvent("keydown", { key: "/", ctrlKey: true, bubbles: true }));
+    await settle();
+    expect(document.querySelector(".shortcuts-sheet")).not.toBeNull();
+    document.querySelector(".shortcuts-sheet")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    await settle();
+    expect(document.querySelector(".shortcuts-sheet")).toBeNull();
+    expect(document.activeElement).toBe(boardKey);
+  });
+
+  it("opens from the palette command Help: keyboard shortcuts", async () => {
+    app = mount(App, { target: document.body });
+    await settle();
+    await runCommand("Help: keyboard shortcuts");
+    expect(document.querySelector(".shortcuts-sheet")).not.toBeNull();
+  });
+});

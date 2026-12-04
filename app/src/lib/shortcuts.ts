@@ -333,3 +333,31 @@ export function formatShortcut(id: string, platform: string): string {
   const first = (p === "mac" ? entry.mac : entry.other)[0];
   return first ? formatCombo(first, p) : "";
 }
+
+/** A key handled outside the registry, listed in the shortcuts sheet for documentation only. */
+export interface KeyHint {
+  label: string;
+  scope: Scope;
+  keys: { mac: string; other: string };
+}
+
+export const KEY_HINTS: KeyHint[] = [
+  { scope: "board", label: "Move the cursor", keys: { mac: "← → ↑ ↓", other: "← → ↑ ↓" } },
+  { scope: "board", label: "Grow the selection", keys: { mac: "⇧ arrows", other: "Shift+arrows" } },
+  { scope: "board", label: "Select or deselect a key", keys: { mac: "Space", other: "Space" } },
+  { scope: "board", label: "Choose layer 0–9 (Keymap)", keys: { mac: "0–9", other: "0–9" } },
+  { scope: "board", label: "Clear selection or close", keys: { mac: "Escape", other: "Escape" } },
+  { scope: "ribbon", label: "Next or previous layer", keys: { mac: "← →", other: "← →" } },
+  { scope: "slots", label: "Move between slots", keys: { mac: "← → ↑ ↓", other: "← → ↑ ↓" } },
+  { scope: "slots", label: "Edit the active slot", keys: { mac: "Enter", other: "Enter" } },
+  { scope: "picker", label: "Move the highlight", keys: { mac: "↑ ↓", other: "↑ ↓" } },
+  { scope: "picker", label: "Pick the highlighted keycode", keys: { mac: "Enter", other: "Enter" } },
+  { scope: "picker", label: "Back to the search field", keys: { mac: "Escape", other: "Escape" } },
+  {
+    scope: "dialog",
+    label: "Next or previous control",
+    keys: { mac: "Tab / ⇧Tab", other: "Tab / Shift+Tab" },
+  },
+  { scope: "dialog", label: "Close", keys: { mac: "Escape", other: "Escape" } },
+  { scope: "global", label: "Move inside a group", keys: { mac: "Arrows, Home, End", other: "Arrows, Home, End" } },
+];

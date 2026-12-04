@@ -28,6 +28,9 @@
   were. The command palette gains commands for the Keymap panel, theme, board
   view, the inspector and going to a layer. It scrolls to the highlighted
   command, and a command that cannot run says why instead of closing.
+- ⌘/ (Ctrl+/) or "Help: keyboard shortcuts" in the palette opens a sheet
+  listing every shortcut for your platform, with a filter field. The palette
+  footer shows how to open it.
 
 ### Fixed
 
