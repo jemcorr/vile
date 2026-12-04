@@ -91,3 +91,35 @@ jobs:
       - uses: swatinem/rust-cache@v2.9.3
 
       - run: bash tools/uhid-ci.sh
+
+  firmware:
+    # vial-qmk's protocol code built on the host and read through Vile's
+    # reader (crates/vile-fw). The sources are fetched into .cache/, never
+    # committed.
+    name: Firmware harness (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-latest]
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - name: Read the pinned vial-qmk commit
+        id: vial-qmk
+        run: echo "commit=$(sed -n 's/^COMMIT=//p' tools/fetch-vial-qmk.sh)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/cache@v6.1.0
+        with:
+          path: .cache/vial-qmk
+          key: vial-qmk-${{ runner.os }}-${{ steps.vial-qmk.outputs.commit }}
+
+      - run: tools/fetch-vial-qmk.sh
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: swatinem/rust-cache@v2.9.3
+
+      - run: cargo test -p vile-fw
+        env:
+          VILE_FW_REQUIRED: "1"
