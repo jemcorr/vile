@@ -238,6 +238,19 @@ impl Image {
         Image::raw(snapshot)
     }
 
+    /// The stored values of a consistent read, decodable or not. For
+    /// classifying fields after a fault, where a partial macro write can
+    /// leave bytes no decoder accepts. Planning needs [`Image::from_snapshot`].
+    pub fn from_consistent_read(snapshot: &Snapshot) -> Result<Image, Refusal> {
+        if !snapshot.consistent {
+            return Err(Refusal::new(
+                "snapshot",
+                "the keyboard changed between the two passes",
+            ));
+        }
+        Image::raw(snapshot)
+    }
+
     fn raw(snapshot: &Snapshot) -> Result<Image, Refusal> {
         let report = &snapshot.capabilities;
         let s = &snapshot.shape;

@@ -9,10 +9,12 @@
 //!
 //! `-1` in a `.vil` means "no key here"; see [`Image::with_document`] for
 //! how a plan keeps the stored value there.
+pub mod execute;
 pub mod image;
 pub mod journal;
 pub mod plan;
 
+pub use execute::{FieldState, Outcome, Reconciliation, StepTarget, Stop, execute, reconcile};
 pub use image::{Field, Identity, Image, Refusal, Shape, Value};
 pub use journal::{Event, Header, Journal, Record, load};
 pub use plan::{
