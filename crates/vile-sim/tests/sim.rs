@@ -312,7 +312,7 @@ fn key(kb: &mut SimKeyboard, layer: u8, row: u8, col: u8) -> u16 {
 
 fn f24() -> WriteRequest {
     // Layer 5 r0c1 holds KC_TRNS in corne.vil.
-    WriteRequest::set_basic_key(5, 0, 1, 0x0073).unwrap()
+    WriteRequest::set_key(5, 0, 1, 0x0073).unwrap()
 }
 
 #[test]
@@ -341,7 +341,7 @@ fn an_out_of_range_write_is_echoed_and_stores_nothing() {
     for (layer, row, col) in [(10, 0, 0), (0, 8, 0), (0, 0, 7)] {
         let mut kb = owner();
         let before = kb.state().clone();
-        let w = WriteRequest::set_basic_key(layer, row, col, 0x0073).unwrap();
+        let w = WriteRequest::set_key(layer, row, col, 0x0073).unwrap();
         assert_eq!(kb.exchange(w.payload()).unwrap(), w.payload());
         assert_eq!(*kb.state(), before);
     }
