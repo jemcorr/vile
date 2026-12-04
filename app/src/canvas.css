@@ -1774,6 +1774,15 @@ kbd {
 .canvas-feature-editor .slot-cell.picked {
   border-color: var(--cursor);
 }
+/* "Swap with…": a dashed ring marks the source and the cell under focus or the pointer. */
+.canvas-feature-editor .slot-cell.swap-source {
+  outline: 2px dashed var(--cursor);
+  outline-offset: 1px;
+}
+.canvas-feature-editor [data-swapping] .slot-cell:not(.swap-source):is(:hover, :focus-visible) {
+  outline: 2px dashed var(--cursor);
+  outline-offset: 1px;
+}
 .slot-uses {
   display: flex;
   flex-wrap: wrap;
