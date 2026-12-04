@@ -382,6 +382,35 @@ impl Verdict {
     }
 }
 
+/// Why a layout options write stopped, when the keyboard kept only the
+/// low bytes of the value: the firmware stores
+/// `VIA_EEPROM_LAYOUT_OPTIONS_SIZE` bytes (1 unless the keymap sets it), and
+/// the protocol does not report that size, so vile learns it only from the
+/// read-back. Some definitions use more bits than their firmware stores.
+fn options_truncated(
+    field: Field,
+    from: &Value,
+    to: &Value,
+    stop: &vile_plan::Stop,
+) -> Option<String> {
+    let (Field::LayoutOptions, Value::Options(to)) = (field, to) else {
+        return None;
+    };
+    let got = match stop {
+        vile_plan::Stop::EchoWithoutWrite => match from {
+            Value::Options(v) => *v,
+            _ => return None,
+        },
+        vile_plan::Stop::Divergent(Value::Options(v)) => *v,
+        _ => return None,
+    };
+    let bytes = (1..4u32).find(|n| to & ((1u32 << (8 * n)) - 1) == got && to >> (8 * n) != 0)?;
+    Some(format!(
+        "The keyboard stored only the low {bytes} byte(s) of the layout options (0x{got:x} of 0x{to:x}): its firmware cannot keep options above bit {}. Keeping them needs firmware built with a larger VIA_EEPROM_LAYOUT_OPTIONS_SIZE.",
+        8 * bytes - 1
+    ))
+}
+
 /// Counts what goes through the writer.
 struct Counted<T> {
     inner: T,
@@ -982,6 +1011,15 @@ impl Reviewed {
             ],
             (Outcome::Stopped { step, stop }, synchronized) => {
                 let mut lines = vec![format!("Write: stopped at step {}: {stop:?}", step + 1)];
+                if let Some(line) = record
+                    .header
+                    .plan
+                    .steps
+                    .get(*step)
+                    .and_then(|s| options_truncated(s.op.field, &s.op.from, &s.op.to, stop))
+                {
+                    lines.push(line);
+                }
                 if synchronized {
                     lines.push(
                         "The run stopped, but the full read after it shows every planned value."

@@ -805,3 +805,80 @@ fn every_board_profile_has_its_suites() {
         );
     }
 }
+
+/// A definition can use more layout option bits than its firmware stores
+/// (southpaw-fullsize: 11 bits, `VIA_EEPROM_LAYOUT_OPTIONS_SIZE` 1). An
+/// option above the stored bytes stops the apply after one write, leaves
+/// the store as it was, and the verdict says why, on the harness and the
+/// simulator alike. The protocol does not report the size, so the test
+/// takes it from `capacity.json`.
+#[test]
+fn a_layout_option_the_firmware_cannot_store_is_explained() {
+    if harness_missing() {
+        return;
+    }
+    #[cfg(not(vile_fw_unavailable))]
+    {
+        use run::*;
+        use std::cell::RefCell;
+        use std::rc::Rc;
+        let mut checked = 0;
+        for name in vile_fw::BOARDS {
+            let kb = keyboard(name);
+            let shape = shape(kb.profile());
+            let stored = 8 * u32::from(kb.profile().capacity.layout_options_size);
+            if !shape.layout_labels || shape.layout_option_bits <= stored {
+                continue;
+            }
+            checked += 1;
+            let dir = tempfile::tempdir().unwrap();
+            let fw = Rc::new(RefCell::new(firmware(&kb, false)));
+            let snap = snapshot(&mut *fw.borrow_mut());
+            let mut doc = vile_core::Document::from_vil_bytes(&snap.export().unwrap())
+                .unwrap()
+                .0;
+            doc.layout_options ^= 1 << stored;
+            let eeprom = fw.borrow().firmware.eeprom();
+            let sim = simulator(&kb, false);
+            for (who, backend) in [
+                (
+                    "harness",
+                    &mut FirmwareBackend(fw.clone()) as &mut dyn vile_device::DeviceBackend,
+                ),
+                ("simulator", &mut sim_backend(&sim)),
+            ] {
+                use vile_apply::{Request, Section, Target, UnlockMode, review};
+                let req = Request {
+                    path: None,
+                    target: Target::Document {
+                        doc: Box::new(doc.clone()),
+                        label: "the open layout".into(),
+                        sections: vec![Section::LayoutOptions],
+                    },
+                    unlock: UnlockMode::Never,
+                };
+                let reviewed = review(backend, &req, &mut |_| {}).unwrap();
+                let digest = reviewed.review().digest.clone();
+                let verdict = reviewed
+                    .approve(&digest, &dir.path().join(who), &mut |_| {})
+                    .unwrap();
+                assert!(!verdict.synchronized, "{name} {who}");
+                assert_eq!(verdict.counts.writes, 1, "{name} {who}");
+                let why = format!(
+                    "stored only the low {} byte(s) of the layout options",
+                    stored / 8
+                );
+                assert!(
+                    verdict.write.iter().any(|l| l.contains(&why)),
+                    "{name} {who}: {:?}",
+                    verdict.write
+                );
+            }
+            assert_eq!(fw.borrow().firmware.eeprom(), eeprom, "{name}");
+        }
+        assert!(
+            checked > 0,
+            "no profile stores fewer layout option bits than it uses"
+        );
+    }
+}
