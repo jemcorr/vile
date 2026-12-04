@@ -628,7 +628,7 @@ fn apply_unlock_writes_qk_boot_and_locks_again() {
         .assert()
         .success()
         .stdout(contains(
-            "Unlock: 1 step(s) write the macro buffer or write or overwrite",
+            "Unlock: 1 field(s) write the macro buffer or write or overwrite",
         ))
         .stdout(contains(
             "hold r0c0 (KC_NO on layer 0) and r0c1 (KC_B on layer 0)",
@@ -752,6 +752,8 @@ fn apply_writes_encoders_layout_options_and_macros_then_restores_them() {
         .arg("--unlock")
         .assert()
         .success()
+        .stdout(contains("Restoring the fields the journal"))
+        .stdout(contains("Change: layer 1 encoder 0 cw: KC_F21 -> KC_TRNS"))
         .stdout(contains(", 0 write(s)."));
     let d = digest(&review.get_output().stdout);
     restore(&sim, &journal, &dir.path().join("r"))

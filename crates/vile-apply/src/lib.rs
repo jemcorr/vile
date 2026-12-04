@@ -294,7 +294,7 @@ pub struct SectionChanges {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UnlockNote {
-    /// The fields of the steps that need it.
+    /// The fields of the steps that need it, each once.
     pub steps: Vec<String>,
     pub keys: Vec<UnlockKey>,
     /// The keys as one phrase: `r0c0 (...) and r0c1 (...)`.
@@ -686,12 +686,14 @@ pub fn review(
         .shape;
     // The writer's refusals, before anything is approved, journaled or sent.
     // With an unlock, steps that need it are checked for everything else.
-    let gated: Vec<String> = planned
-        .steps
-        .iter()
-        .filter(|s| op_needs_unlock(&s.op))
-        .map(|s| s.op.field.name())
-        .collect();
+    // One name per field: the macro buffer is several steps.
+    let mut gated: Vec<String> = Vec::new();
+    for step in planned.steps.iter().filter(|s| op_needs_unlock(&s.op)) {
+        let name = step.op.field.name();
+        if !gated.contains(&name) {
+            gated.push(name);
+        }
+    }
     let unlock = match req.unlock {
         UnlockMode::Never => false,
         UnlockMode::Required => true,

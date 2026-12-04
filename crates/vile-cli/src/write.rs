@@ -133,6 +133,13 @@ pub fn run(backend: &mut dyn DeviceBackend, req: &Request, out: &mut dyn Write) 
             req.journal.display()
         );
     }
+    if let Target::Journal { from } = &req.target {
+        writeln!(
+            out,
+            "Restoring the fields the journal {} planned to its backup: every other field keeps what the keyboard holds.",
+            from.display()
+        )?;
+    }
     let (target, file) = match &req.target {
         Target::Key {
             layer,
@@ -190,7 +197,7 @@ pub fn run(backend: &mut dyn DeviceBackend, req: &Request, out: &mut dyn Write) 
     if let Some(unlock) = &review.unlock {
         writeln!(
             out,
-            "Unlock: {} step(s) write the macro buffer or write or overwrite a firmware or reset keycode ({}), which vile does only on a keyboard it unlocked. With --approve, vile asks you to hold {} until the keyboard unlocks (about {} s), writes, then locks it again.",
+            "Unlock: {} field(s) write the macro buffer or write or overwrite a firmware or reset keycode ({}), which vile does only on a keyboard it unlocked. With --approve, vile asks you to hold {} until the keyboard unlocks (about {} s), writes, then locks it again.",
             unlock.steps.len(),
             unlock.steps.join(", "),
             unlock.keys_text,
