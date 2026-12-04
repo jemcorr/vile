@@ -93,7 +93,7 @@ mod harness {
     use vile_device::{ReadTransport, TransportError};
     use vile_fw::{Firmware, FirmwareTransport};
     use vile_plan::{
-        FieldState, Journal, KeyWriter, Outcome, Stop, execute, load, plan, reconcile,
+        DeviceWriter, FieldState, Journal, Outcome, Stop, execute, load, plan, reconcile,
     };
 
     pub fn read(t: &mut dyn ReadTransport) -> Snapshot {
@@ -105,7 +105,7 @@ mod harness {
     }
 
     /// Plans, journals and executes `staged` against a fresh read through
-    /// a `KeyWriter`; returns the outcome, the reconciliation's planned
+    /// a `DeviceWriter`; returns the outcome, the reconciliation's planned
     /// states and the transport.
     pub fn apply<T: ReadTransport + WriteTransport>(
         mut t: T,
@@ -116,7 +116,7 @@ mod harness {
         let fresh = read(&mut t);
         let approved = approve(plan(baseline, staged, &fresh, &BTreeMap::new()).unwrap());
         let mut journal = Journal::create(journal_dir, &approved, &fresh).unwrap();
-        let mut w = KeyWriter::new(t, &approved, &image(&fresh).shape).unwrap();
+        let mut w = DeviceWriter::new(t, &approved, &image(&fresh).shape).unwrap();
         let outcome = execute(&approved, &mut journal, &mut w).unwrap();
         let mut t = w.into_io();
         let after = Image::from_consistent_read(&read(&mut t)).unwrap();

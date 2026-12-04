@@ -11,7 +11,7 @@
 //! print the review and the plan digest, and send no write. With
 //! `--approve DIGEST` they read again, refuse unless the new plan has that
 //! digest, write the recovery journal, send one write per key through
-//! `KeyWriter`, read each key back, read the whole keyboard and reconcile it
+//! `DeviceWriter`, read each key back, read the whole keyboard and reconcile it
 //! with the journal. They never retry.
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -25,7 +25,7 @@ use vile_device::{
     read_snapshot, select,
 };
 use vile_plan::{
-    Approved, Image, Journal, KeyWriter, Outcome, Plan, Staged, execute, load, plan, reconcile,
+    Approved, DeviceWriter, Image, Journal, Outcome, Plan, Staged, execute, load, plan, reconcile,
     show,
 };
 
@@ -295,7 +295,7 @@ pub fn run(backend: &mut dyn DeviceBackend, req: &Request, out: &mut dyn Write) 
         .shape;
     // The writer's refusals, before anything is approved, journaled or sent.
     let check = approve_own(planned.clone())?;
-    if let Err(refusals) = KeyWriter::new(&mut io, &check, &shape) {
+    if let Err(refusals) = DeviceWriter::new(&mut io, &check, &shape) {
         let list: Vec<String> = refusals.iter().map(ToString::to_string).collect();
         bail!("this plan cannot be written: {}", list.join("; "));
     }
@@ -312,7 +312,7 @@ pub fn run(backend: &mut dyn DeviceBackend, req: &Request, out: &mut dyn Write) 
         anyhow!("{e}; the keyboard or the plan changed since the review, so nothing was written")
     })?;
 
-    let mut writer = KeyWriter::new(&mut io, &approved, &shape)
+    let mut writer = DeviceWriter::new(&mut io, &approved, &shape)
         .map_err(|_| anyhow!("the plan cannot be written"))?;
     let mut journal = Journal::create(&req.journal, &approved, &fresh)
         .with_context(|| format!("cannot create the journal in {}", req.journal.display()))?;

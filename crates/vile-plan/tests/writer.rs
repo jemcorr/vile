@@ -1,4 +1,4 @@
-//! `KeyWriter` on `SimKeyboard`: one allowlisted key write per plan, its
+//! `DeviceWriter` on `SimKeyboard`: one allowlisted key write per plan, its
 //! refusals before anything is sent, and every write fault classified.
 mod support;
 use std::collections::BTreeMap;
@@ -8,7 +8,7 @@ use vile_device::protocol;
 use vile_device::write::WriteRequest;
 use vile_device::{ReadLimits, Snapshot, read_snapshot};
 use vile_plan::{
-    Approved, Field, FieldState, Image, Journal, KeyWriter, Outcome, Plan, Staged, Stop, Value,
+    Approved, DeviceWriter, Field, FieldState, Image, Journal, Outcome, Plan, Staged, Stop, Value,
     execute, load, plan, reconcile,
 };
 use vile_sim::{Change, Fault, SharedKeyboard, SimTransport, shared};
@@ -67,7 +67,7 @@ fn run_with(
     fault: impl FnOnce(usize) -> Vec<Fault>,
 ) -> (Outcome, FieldState, SharedKeyboard, Vec<WriteRequest>) {
     let (kb, base, approved) = f24_plan();
-    // KeyWriter sends: unlock status, the write, unlock status, read-back,
+    // DeviceWriter sends: unlock status, the write, unlock status, read-back,
     // unlock status.
     let write_at = kb.lock().unwrap().log().len() + 2;
     for f in fault(write_at) {
@@ -76,7 +76,7 @@ fn run_with(
     let dir = tempfile::tempdir().unwrap();
     let mut journal = Journal::create(&dir.path().join("j"), &approved, &base).unwrap();
     let shape = Image::from_snapshot(&base).unwrap().shape;
-    let mut w = KeyWriter::new(SimTransport::new(kb.clone()), &approved, &shape).unwrap();
+    let mut w = DeviceWriter::new(SimTransport::new(kb.clone()), &approved, &shape).unwrap();
     let outcome = execute(&approved, &mut journal, &mut w).unwrap();
     {
         // Reconnect after the other client is done.
@@ -167,6 +167,28 @@ fn an_unlock_in_progress_sends_no_write() {
 }
 
 #[test]
+fn an_unlocked_keyboard_gets_no_write() {
+    // Vial leaves a keyboard unlocked; the writer refuses it on its own,
+    // not only through the CLI's check.
+    let (kb, base, approved) = f24_plan();
+    kb.lock().unwrap().state_mut().unlocked = true;
+    let dir = tempfile::tempdir().unwrap();
+    let mut journal = Journal::create(&dir.path().join("j"), &approved, &base).unwrap();
+    let shape = Image::from_snapshot(&base).unwrap().shape;
+    let mut w = DeviceWriter::new(SimTransport::new(kb.clone()), &approved, &shape).unwrap();
+    let outcome = execute(&approved, &mut journal, &mut w).unwrap();
+    let Outcome::Stopped {
+        stop: Stop::SendFailed(reason),
+        ..
+    } = outcome
+    else {
+        panic!("{outcome:?}");
+    };
+    assert!(reason.contains("unlocked"), "{reason}");
+    assert_eq!(writes(&kb), 0);
+}
+
+#[test]
 fn a_lost_acknowledgement_reconciles_as_verified() {
     let (outcome, state, _, _) = run_with(|at| vec![Fault::DropReply { at }]);
     assert!(matches!(
@@ -239,7 +261,7 @@ fn a_no_op_plan_sends_no_write() {
     let mut journal = Journal::create(&dir.path().join("j"), &approved, &base).unwrap();
     let shape = Image::from_snapshot(&base).unwrap().shape;
     let before = kb.lock().unwrap().log().len();
-    let mut w = KeyWriter::new(SimTransport::new(kb.clone()), &approved, &shape).unwrap();
+    let mut w = DeviceWriter::new(SimTransport::new(kb.clone()), &approved, &shape).unwrap();
     assert_eq!(
         execute(&approved, &mut journal, &mut w).unwrap(),
         Outcome::Finished
@@ -256,7 +278,7 @@ fn refusals(edit: impl FnOnce(&mut Image)) -> Vec<String> {
     edit(&mut want);
     let approved = approve(plan(&base, Staged::Image(&want), &base, &BTreeMap::new()).unwrap());
     let before = kb.lock().unwrap().log().len();
-    let refused = KeyWriter::new(
+    let refused = DeviceWriter::new(
         SimTransport::new(kb.clone()),
         &approved,
         &Image::from_snapshot(&base).unwrap().shape,
@@ -296,7 +318,20 @@ fn writes_outside_the_allowlist_are_refused_before_anything_is_sent() {
             Value::Keycode(KC_F24),
         );
     });
-    assert!(r[0].contains("only single keys"), "{r:?}");
+    assert!(r[0].contains("does not write encoders"), "{r:?}");
+    // The macro buffer needs an unlocked keyboard.
+    let r = refusals(|i| {
+        i.values.insert(Field::Macros, Value::Bytes(vec![0; 1583]));
+    });
+    assert!(r[0].contains("needs unlock (M4)"), "{r:?}");
+    // A firmware keycode in any keycode of an entry.
+    let mut combo = vec![0; 10];
+    combo[8..10].copy_from_slice(&0x7c00u16.to_le_bytes());
+    let r = refusals(|i| {
+        i.values
+            .insert(Field::Combo { index: 9 }, Value::Bytes(combo));
+    });
+    assert!(r[0].contains("needs unlock (M4)"), "{r:?}");
     // One refused step refuses the whole plan.
     let r = refusals(|i| {
         i.values.insert(target(), Value::Keycode(KC_F24));
@@ -330,7 +365,7 @@ fn an_unlock_during_the_read_back_cannot_verify_a_kc_no_write() {
     let dir = tempfile::tempdir().unwrap();
     let mut journal = Journal::create(&dir.path().join("j"), &approved, &base).unwrap();
     let shape = Image::from_snapshot(&base).unwrap().shape;
-    let mut w = KeyWriter::new(SimTransport::new(kb.clone()), &approved, &shape).unwrap();
+    let mut w = DeviceWriter::new(SimTransport::new(kb.clone()), &approved, &shape).unwrap();
     let outcome = execute(&approved, &mut journal, &mut w).unwrap();
     assert!(
         matches!(
@@ -364,7 +399,7 @@ fn a_key_holding_qk_boot_is_never_written_over() {
     let approved = approve(plan(&base, Staged::Image(&want), &base, &BTreeMap::new()).unwrap());
     assert_eq!(approved.plan().steps[0].op.from, Value::Keycode(0x7c00));
     let before = kb.lock().unwrap().log().len();
-    let refused = KeyWriter::new(
+    let refused = DeviceWriter::new(
         SimTransport::new(kb.clone()),
         &approved,
         &Image::from_snapshot(&base).unwrap().shape,
@@ -403,7 +438,7 @@ fn a_batch_of_any_keycodes_is_written_key_by_key_and_verified() {
     let dir = tempfile::tempdir().unwrap();
     let mut journal = Journal::create(&dir.path().join("j"), &approved, &base).unwrap();
     let shape = Image::from_snapshot(&base).unwrap().shape;
-    let mut w = KeyWriter::new(SimTransport::new(kb.clone()), &approved, &shape).unwrap();
+    let mut w = DeviceWriter::new(SimTransport::new(kb.clone()), &approved, &shape).unwrap();
     assert_eq!(
         execute(&approved, &mut journal, &mut w).unwrap(),
         Outcome::Finished

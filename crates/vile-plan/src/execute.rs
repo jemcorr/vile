@@ -2,7 +2,7 @@
 //! keyboard holds afterwards.
 //!
 //! [`StepTarget`] is the seam a device writer implements. Its one device
-//! implementation is [`crate::KeyWriter`], over transports the caller owns;
+//! implementation is [`crate::DeviceWriter`], over transports the caller owns;
 //! the real HID transport has no write method.
 use crate::image::{Field, Image, Value};
 use crate::journal::{Event, Journal, Record};

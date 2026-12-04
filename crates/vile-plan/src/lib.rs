@@ -3,7 +3,7 @@
 //! A plan turns a baseline snapshot and a staged document (or a raw image,
 //! for a byte-exact restore) into bounded, typed operations on stored
 //! values, after a three-way merge with a fresh read. A plan is a value.
-//! This crate builds no packet bytes: [`KeyWriter`] maps each operation to an
+//! This crate builds no packet bytes: [`DeviceWriter`] maps each operation to an
 //! allowlisted `vile_device::write::WriteRequest` and sends it over a
 //! transport the caller owns.
 //!
@@ -12,14 +12,14 @@
 pub mod execute;
 pub mod image;
 pub mod journal;
-pub mod key_writer;
 pub mod plan;
+pub mod writer;
 
 pub use execute::{FieldState, Outcome, Reconciliation, StepTarget, Stop, execute, reconcile};
 pub use image::{Field, Identity, Image, Refusal, Shape, Value};
 pub use journal::{Event, Header, Journal, Record, load};
-pub use key_writer::{DeviceIo, KeyWriter, write_request};
 pub use plan::{
     Approved, Conflict, MixedState, Operation, Plan, PlanError, Resolution, Staged, Step, plan,
     show,
 };
+pub use writer::{DeviceIo, DeviceWriter, write_request};
