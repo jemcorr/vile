@@ -1,6 +1,7 @@
 // Typed wrappers around the Tauri commands in app/src-tauri/src/main.rs.
 import { invoke } from "@tauri-apps/api/core";
 import type {
+  DeviceDto,
   DiffBase,
   OpDto,
   SearchHitDto,
@@ -48,6 +49,11 @@ export const api = {
   composeKeycode: (parts: KeyParts): Promise<KeycodeView> => invoke("compose_keycode", { parts }),
   macroUsage: (actions: MacroActionDto[]): Promise<MacroUsage> =>
     invoke("macro_usage", { actions }),
+  listDevices: (): Promise<DeviceDto[]> => invoke<DeviceDto[]>("list_devices"),
+  openDevice: (path: string, discard = false): Promise<ViewModel> =>
+    mutation<ViewModel>("open_device", { path, discard }),
+  compareDevice: (path: string): Promise<ViewModel> =>
+    mutation<ViewModel>("compare_device", { path }),
   refreshDefinition: (): Promise<ViewModel> =>
     invoke<ViewModel>("refresh_definition", { revision }).then(observe),
   closeWindow: (): Promise<void> => invoke("close_window", { revision }),

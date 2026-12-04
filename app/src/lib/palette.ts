@@ -9,6 +9,8 @@ export interface PaletteCommand {
 
 export const COMMANDS: PaletteCommand[] = [
   { id: "open", title: "Open file…", arg: "none" },
+  { id: "openKeyboard", title: "Open from keyboard…", arg: "none" },
+  { id: "compareKeyboard", title: "Compare with keyboard…", arg: "none" },
   { id: "save", title: "Save", arg: "none" },
   { id: "saveAs", title: "Save as…", arg: "none" },
   { id: "exportPng", title: "Export PNG…", arg: "none" },
@@ -26,6 +28,7 @@ export const COMMANDS: PaletteCommand[] = [
   { id: "mirrorSwap", title: "Layer: swap halves", arg: "none" },
   { id: "diffDisk", title: "Compare with the last save", arg: "none" },
   { id: "diffGit", title: "Compare with the last Git commit", arg: "none" },
+  { id: "diffDevice", title: "Compare with the last keyboard read", arg: "none" },
   { id: "panelDiff", title: "Review changes", arg: "none" },
   { id: "panelCombos", title: "Panel: combos", arg: "none" },
   { id: "panelMacros", title: "Panel: macros", arg: "none" },
@@ -89,11 +92,17 @@ export function updateShortcutLabels(platform: string): void {
 updateShortcutLabels(typeof navigator === "undefined" ? "" : navigator.platform);
 export function commandReason(
   id: string,
-  view: { canUndo: boolean; canRedo: boolean; board: { canMirror?: boolean } | null } | null,
+  view: {
+    canUndo: boolean;
+    canRedo: boolean;
+    board: { canMirror?: boolean } | null;
+    keyboard?: unknown;
+  } | null,
   hasSelection: boolean,
 ): string {
-  if (id === "open" || UPDATE_COMMANDS.has(id)) return "";
+  if (id === "open" || id === "openKeyboard" || UPDATE_COMMANDS.has(id)) return "";
   if (!view) return "Open a layout first";
+  if (id === "diffDevice" && !view.keyboard) return "Read the keyboard first";
   if (id === "undo" && !view.canUndo) return "Nothing to undo";
   if (id === "redo" && !view.canRedo) return "Nothing to redo";
   if (id.startsWith("mirror") && !view.board?.canMirror)

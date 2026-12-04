@@ -11,6 +11,7 @@
   import { nextStep, readZoom, writeZoom, type ZoomSetting } from "./lib/zoom";
   import { keyboardRange, matrixRange } from "./lib/range";
   import { COMMANDS, commandReason } from "./lib/palette";
+  import KeyboardPicker from "./components/KeyboardPicker.svelte";
   import { PANELS, type Panel } from "./lib/modes";
   import { comboOverlays } from "./lib/combos";
   import { changeCount, changeGroups, compareErrorText, type ChangeJump } from "./lib/changes";
@@ -27,6 +28,7 @@
   } from "./lib/updater.svelte";
   import type {
     OpDto,
+    DeviceDto,
     DiffBase,
     KeycodeView,
     KeyPartsPatch,
@@ -244,8 +246,10 @@
   let menu: { kind: "keys" | "layer"; x: number; y: number } | null = $state(null);
   let layerAction: string | null = $state(null);
   let review: { revision: number; saveAs: boolean; error: string; focusSave: boolean } | null = $state(null);
-  let unsaved: "open" | "close" | "restart" | null = $state(null);
-  let afterSave: "open" | "close" | "restart" | null = $state(null);
+  let unsaved: "open" | "openKeyboard" | "close" | "restart" | null = $state(null);
+  let afterSave: "open" | "openKeyboard" | "close" | "restart" | null = $state(null);
+  /** The keyboard picker: what a pick does, whether unsaved changes were discarded, and the last read error. */
+  let picker: { mode: "open" | "compare"; discard: boolean; error: string } | null = $state(null);
   let rename: { kind: "layer" | "macro" | "combo"; index: number; name: string } | null =
     $state(null);
   // Whether the pointer went down on the rename scrim, so a drag out of the name field does not cancel.
@@ -284,12 +288,20 @@
     openRestartDialog: () => (unsaved = "restart"),
   });
   $effect(() => (updater.autoChecks ? startAutoChecks() : undefined));
-  const fileName = $derived(ui.view?.path?.split(/[\\/]/).pop() || "this layout");
+  const keyboardName = $derived(ui.view?.keyboard?.product || "the keyboard");
+  const fileName = $derived(
+    ui.view?.path?.split(/[\\/]/).pop() || (ui.view?.keyboard ? keyboardName : "this layout"),
+  );
   const groups = $derived(ui.view ? changeGroups(ui.view) : []);
   const total = $derived(changeCount(groups));
   const git = $derived(ui.view?.diffBase === "git");
+  const device = $derived(ui.view?.diffBase === "device");
   const countText = $derived(
-    git
+    device
+      ? total
+        ? `${total} vs keyboard`
+        : "Matches keyboard"
+      : git
       ? total
         ? `${total} since commit`
         : "Matches commit"
@@ -298,7 +310,11 @@
         : "No changes",
   );
   const countTitle = $derived(
-    git
+    device
+      ? total
+        ? `Differences from ${keyboardName} as last read. ${ui.view?.dirty ? "Some edits are not saved yet." : ""} Click to review.`
+        : `Matches ${keyboardName} as last read.${ui.view?.dirty ? " Not saved yet." : ""}`
+      : git
       ? total
         ? `Changes since the last Git commit. ${ui.view?.dirty ? "Some are not saved yet." : "All of them are saved."} Click to review.`
         : `Matches the last Git commit.${ui.view?.dirty ? " Not saved yet." : ""}`
@@ -306,7 +322,17 @@
         ? "Changes since the last save. Click to review."
         : "Nothing changed since the last save.",
   );
-  const legendTitle = $derived(`A dot marks what differs from ${fileName} ${git ? "in the last Git commit" : "as last saved"}.`);
+  const legendTitle = $derived(
+    device
+      ? `A dot marks what differs from ${keyboardName} as last read.`
+      : `A dot marks what differs from ${fileName} ${git ? "in the last Git commit" : "as last saved"}.`,
+  );
+  const keyboardTitle = $derived.by(() => {
+    const k = ui.view?.keyboard;
+    if (!k) return undefined;
+    const at = new Date(k.readAtMs).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    return `Read from ${k.product || "keyboard"} (${k.path}) at ${at}: ${k.requests} read requests in ${(k.durationMs / 1000).toFixed(1)} s. Nothing was written to it.`;
+  });
   const cells = $derived(ui.view?.layers[ui.layer] ?? []);
   const encoderPaths = $derived.by(() =>
     Object.keys(ui.view?.keycodes ?? {}).filter((path) =>
@@ -586,6 +612,28 @@
       busy = false;
     }
   }
+  async function readKeyboard(device: DeviceDto): Promise<void> {
+    if (busy || !picker) return;
+    const { mode, discard } = picker;
+    const name = device.product || "the keyboard";
+    busy = true;
+    try {
+      if (mode === "open") {
+        const view = await api.openDevice(device.path, discard);
+        resetDocument();
+        setView(view);
+        notify(`Read ${name}. Nothing was written to it.`);
+      } else {
+        setView(await api.compareDevice(device.path));
+        notify(`Compared with ${name}. Nothing was written to it.`);
+      }
+      picker = null;
+    } catch (e) {
+      if (picker) picker = { ...picker, error: errorText(e) };
+    } finally {
+      busy = false;
+    }
+  }
   function beginSave(saveAs = false): void {
     if (drafts) {
       notify("Apply or revert the macro draft before saving");
@@ -672,6 +720,7 @@
       const action = afterSave;
       afterSave = null;
       if (action === "open") await open();
+      else if (action === "openKeyboard") picker = { mode: "open", discard: false, error: "" };
       else if (action === "restart") await restartToUpdate(false);
       else await api.closeWindow();
     }
@@ -705,6 +754,15 @@
     if (id === "open") {
       if (drafts || ui.view?.dirty) unsaved = "open";
       else await open();
+      return;
+    }
+    if (id === "openKeyboard") {
+      if (drafts || ui.view?.dirty) unsaved = "openKeyboard";
+      else picker = { mode: "open", discard: false, error: "" };
+      return;
+    }
+    if (id === "compareKeyboard") {
+      picker = { mode: "compare", discard: false, error: "" };
       return;
     }
     if (id === "save" || id === "saveAs") {
@@ -816,8 +874,8 @@
       });
       return;
     }
-    if (id === "diffDisk" || id === "diffGit") {
-      await compareWith(id === "diffGit" ? "git" : "disk");
+    if (id === "diffDisk" || id === "diffGit" || id === "diffDevice") {
+      await compareWith(id === "diffGit" ? "git" : id === "diffDevice" ? "device" : "disk");
       return;
     }
     if (id === "panelDiff") {
@@ -922,6 +980,7 @@
   }
   function dismissInteraction(clearSelection: boolean): boolean {
     const hadTransient = !!(
+      picker ||
       menu ||
       layerAction ||
       review ||
@@ -932,6 +991,7 @@
     );
     menu = null;
     layerAction = null;
+    picker = null;
     if (review) {
       review = null;
       afterSave = null;
@@ -1019,7 +1079,7 @@
 >
   <header class="toolbar canvas-toolbar">
     <strong class="brand">vile<span class="brand-dot">.</span></strong>
-    <div class="document-title"><Icon name="file"/><span>{ui.view?.path?.split(/[\\/]/).pop() || 'No layout open'}</span><span class="document-type">Vial layout</span></div>
+    <div class="document-title" title={keyboardTitle}><Icon name="file"/><span>{ui.view?.path?.split(/[\\/]/).pop() || (ui.view?.keyboard ? keyboardName : 'No layout open')}</span><span class="document-type">{ui.view && !ui.view.path && ui.view.keyboard ? 'Read from keyboard' : 'Vial layout'}</span></div>
     <div class="history-actions">
       <button class="icon-button" aria-label="Undo" title={`Undo · ${primaryModifierLabel(navigator.platform)}Z`} disabled={!!reason('undo')} onclick={() => void command('undo')}><Icon name="undo"/></button>
       <button class="icon-button" aria-label="Redo" title={`Redo · ${primaryModifierLabel(navigator.platform)}${primaryModifierLabel(navigator.platform) === '⌘' ? '⇧' : 'Shift+'}Z`} disabled={!!reason('redo')} onclick={() => void command('redo')}><Icon name="redo"/></button>
@@ -1113,7 +1173,7 @@
           />
         </div>
         <div class="board-caption">
-          <span title={legendTitle}><i class="legend-dot"></i>{git ? "Changed since commit" : "Changed since save"}</span>
+          <span title={legendTitle}><i class="legend-dot"></i>{device ? "Differs from keyboard" : git ? "Changed since commit" : "Changed since save"}</span>
           <span class="board-hints">{`Shift- or ${isMacPlatform(navigator.platform) ? "⌘" : "Ctrl"}-click to add or remove`} <span class="hint-separator">·</span> Double-click to type a keycode</span>
           <div class="zoom-controls" role="group" aria-label="Zoom">
             <button class="icon-button" aria-label="Zoom out" title={`Zoom out · ${primaryModifierLabel(navigator.platform)}−`} disabled={boardScale <= 0.25 + 0.001} onclick={() => setZoom(nextStep(boardScale, -1))}><Icon name="minus" size={14} /></button>
@@ -1202,7 +1262,10 @@
     </div>
   {:else}<main class="empty">
       <h1>Edit your keyboard visually.</h1>
-      <button onclick={() => void command("open")}>Open a Vial layout <kbd>{primaryModifierLabel(navigator.platform)}O</kbd></button>
+      <div class="empty-actions">
+        <button onclick={() => void command("open")}>Open a Vial layout <kbd>{primaryModifierLabel(navigator.platform)}O</kbd></button>
+        <button onclick={() => void command("openKeyboard")}>Read a keyboard</button>
+      </div>
     </main>{/if}
   {#if ui.mode === "insert"}<div class="overlay">
       <div
@@ -1272,6 +1335,14 @@
     oncompare={(base) => void compareWith(base)} onjump={jump} onsave={() => void confirmSave()}
     onsaveas={() => { if (review) review = { ...review, saveAs: true }; }}
     oncancel={() => { review = null; afterSave = null; }} />{/if}
+{#if picker}<KeyboardPicker
+    mode={picker.mode}
+    uid={picker.mode === "compare" ? ui.view?.uid : null}
+    {busy}
+    error={picker.error}
+    onpick={(device) => void readKeyboard(device)}
+    oncancel={() => (picker = null)}
+  />{/if}
 {#if unsaved}<div class="overlay">
     <div
       class="dialog"
@@ -1300,9 +1371,10 @@
             const action = unsaved;
             unsaved = null;
             if (action === "open") void open(true);
+            else if (action === "openKeyboard") picker = { mode: "open", discard: true, error: "" };
             else if (action === "restart") void restartToUpdate(true);
             else void api.closeWindow();
-          }}>Discard and {unsaved === "open" ? "open" : unsaved === "restart" ? "restart" : "close"}</button
+          }}>Discard and {unsaved === "open" || unsaved === "openKeyboard" ? "open" : unsaved === "restart" ? "restart" : "close"}</button
         ><button onclick={() => (unsaved = null)}>Cancel</button>
       </div>
     </div>
@@ -1441,6 +1513,12 @@
   .empty h1 {
     font-size: 24px;
     font-weight: 500;
+  }
+  .empty-actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: var(--space-2, 8px);
   }
   .warnings {
     padding: 6px 16px;

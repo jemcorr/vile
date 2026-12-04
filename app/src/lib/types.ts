@@ -1,6 +1,6 @@
 // Mirrors crates/vile-session/src/dto.rs. Keep the two files in sync.
 
-export type DiffBase = "disk" | "git";
+export type DiffBase = "disk" | "git" | "device";
 
 export type KeyKind =
   | "no"
@@ -243,6 +243,8 @@ export interface ViewModel {
   /** Every keycode that plays an existing macro or tap dance. */
   slotUses: SlotUseDto[];
   clipboard: ClipboardDto | null;
+  /** The last read of this document's keyboard, or null. */
+  keyboard: KeyboardDto | null;
 }
 
 export interface SearchHitDto {
@@ -320,3 +322,29 @@ export type OpDto =
       allowedMods: number;
       options: number;
     };
+
+/** One Vial interface, as `list_devices` reports it (`DeviceDto` in dto.rs). */
+export interface DeviceDto {
+  /** Pass back to read this keyboard. */
+  path: string;
+  vendorId: number;
+  productId: number;
+  product: string | null;
+  serial: string | null;
+  uid: string | null;
+  vialProtocol: number | null;
+  /** Why the interface cannot be read, or null. */
+  error: string | null;
+}
+
+/** What was read from the keyboard (`KeyboardDto` in dto.rs). */
+export interface KeyboardDto {
+  product: string | null;
+  path: string;
+  uid: string;
+  readAtMs: number;
+  durationMs: number;
+  /** Requests sent, the listing included; every one was a read. */
+  requests: number;
+  definitionDigest: string;
+}

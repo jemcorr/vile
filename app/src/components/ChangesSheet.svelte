@@ -23,8 +23,10 @@
   const ROW_LIMIT = 8;
   let expanded: Record<string, boolean> = $state({});
 
-  const file = $derived(view.path?.split(/[\\/]/).pop() || "this layout");
+  const keyboardName = $derived(view.keyboard?.product || "the keyboard");
+  const file = $derived(view.path?.split(/[\\/]/).pop() || (view.keyboard ? keyboardName : "this layout"));
   const git = $derived(view.diffBase === "git");
+  const device = $derived(view.diffBase === "device");
   const stale = $derived(review.revision < 0 || review.revision !== view.revision);
   const saveAs = $derived(review.saveAs || !view.path);
   const primary = $derived(
@@ -82,17 +84,22 @@
     <h2>{total ? `${total} ${total === 1 ? "change" : "changes"}` : "No changes"}</h2>
     <div class="compare" role="group" aria-label="Compared with">
       <span class="compare-label">Compared with</span>
-      <button aria-pressed={!git} title={`Compare with ${file} as last saved`} onclick={() => oncompare("disk")}>Last save</button>
-      <button
+      <button aria-pressed={!git && !device} title={`Compare with ${file} as last saved`} onclick={() => oncompare("disk")}>Last save</button>
+      {#if view.path}<button
         aria-pressed={git}
         title={`Compare with ${file} in the last Git commit. Names are always compared with the last save.`}
         onclick={() => oncompare("git")}>Last commit</button
-      >
+      >{/if}
+      {#if view.keyboard}<button
+        aria-pressed={device}
+        title={`Compare with ${keyboardName} as last read. Names are always compared with the last save.`}
+        onclick={() => oncompare("device")}>Keyboard</button
+      >{/if}
     </div>
   </header>
   {#if review.error}<p class="sheet-alert" role="alert">{review.error}</p>{/if}
   <div class="sheet-body">
-    {#if !groups.length}<p class="sheet-empty">{git ? "Everything matches the last commit." : "Everything matches the last save."}</p>{/if}
+    {#if !groups.length}<p class="sheet-empty">{device ? `Everything matches ${keyboardName} as last read.` : git ? "Everything matches the last commit." : "Everything matches the last save."}</p>{/if}
     {#each groups as group (group.id)}
       <section class="change-group" aria-labelledby={`changes-${group.id}`}>
         <h3 id={`changes-${group.id}`}>

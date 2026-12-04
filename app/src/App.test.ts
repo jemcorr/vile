@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mount, unmount, tick } from "svelte";
 import App from "./App.svelte";
 import { notify, ui } from "./lib/state.svelte";
-import type { ViewModel, KeycodeView, SearchHitDto } from "./lib/types";
+import type { ViewModel, KeycodeView, SearchHitDto, DeviceDto } from "./lib/types";
 const fake = vi.hoisted(() => ({
   getView: vi.fn(),
   applyOp: vi.fn(),
@@ -22,6 +22,9 @@ const fake = vi.hoisted(() => ({
   smokeReport: vi.fn(),
   closeWindow: vi.fn(),
   setDiffBase: vi.fn(),
+  listDevices: vi.fn(),
+  openDevice: vi.fn(),
+  compareDevice: vi.fn(),
 }));
 const renderSheet = vi.hoisted(() => vi.fn());
 // jsdom has no ResizeObserver. The floating picker observes board and workspace size.
@@ -133,6 +136,7 @@ function view(): ViewModel {
     macroBytes: 0,
     macroCapacity: null,
     geometrySource: "matrix",
+    keyboard: null,
   };
 }
 const primary = () => document.querySelector<HTMLButtonElement>(".changes-sheet .sheet-primary")!;
@@ -1350,5 +1354,147 @@ describe("definition refresh", () => {
     expect(ui.message).toBe("");
     expect(ui.messageError).toBe(false);
     expect(document.querySelector(".toast span")!.textContent).toBe("");
+  });
+});
+
+describe("keyboard reads", () => {
+  const corne = (path: string, serial: string): DeviceDto => ({
+    path,
+    vendorId: 0x4653,
+    productId: 0x0004,
+    product: "Corne v4",
+    serial,
+    uid: "9007199254740993",
+    vialProtocol: 6,
+    error: null,
+  });
+  const devices: DeviceDto[] = [
+    corne("hid:1", "vial:f64c2b3c-1"),
+    corne("hid:2", "vial:f64c2b3c-2"),
+    {
+      ...corne("hid:3", "vial:f64c2b3c-3"),
+      product: "Old board",
+      uid: null,
+      vialProtocol: 5,
+      error: "Unsupported Vial protocol 5; expected 6",
+    },
+  ];
+  const keyboard = {
+    product: "Corne v4",
+    path: "hid:2",
+    uid: "9007199254740993",
+    readAtMs: 0,
+    durationMs: 1250,
+    requests: 617,
+    definitionDigest: "abc",
+  };
+  function fromKeyboard(): ViewModel {
+    return { ...view(), path: null, dirty: false, diffBase: "device", keyboard, revision: 2 };
+  }
+  const rows = () => [...document.querySelectorAll(".devices li")];
+
+  it("opens a keyboard without a file after an explicit choice between same-UID units", async () => {
+    fake.getView.mockResolvedValue(null);
+    fake.listDevices.mockResolvedValue(devices);
+    fake.openDevice.mockResolvedValue(fromKeyboard());
+    app = mount(App, { target: document.body });
+    await settle();
+    button("Read a keyboard").click();
+    await settle();
+    expect(fake.listDevices).toHaveBeenCalledTimes(1);
+    expect(rows()).toHaveLength(3);
+    // Both units are listed, each marked, and nothing is read before a pick.
+    const notes = rows().map((r) => r.querySelector(".device-note")?.textContent ?? "");
+    expect(notes[0]).toContain("Another connected keyboard has this UID");
+    expect(notes[1]).toContain("Another connected keyboard has this UID");
+    expect(notes[2]).toContain("Can't read: Unsupported Vial protocol 5");
+    expect(rows()[2]!.querySelector("button")).toBeNull();
+    expect(fake.openDevice).not.toHaveBeenCalled();
+    rows()[1]!.querySelector<HTMLButtonElement>("button")!.click();
+    await settle();
+    expect(fake.openDevice).toHaveBeenCalledWith("hid:2", false);
+    expect(document.querySelector(".devices")).toBeNull();
+    const title = document.querySelector(".document-title")!;
+    expect(title.textContent).toContain("Corne v4");
+    expect(title.textContent).toContain("Read from keyboard");
+    expect(title.getAttribute("title")).toContain("617 read requests");
+    expect(title.getAttribute("title")).toContain("Nothing was written to it.");
+    expect(document.querySelector(".pending-button")?.textContent).toContain("Matches keyboard");
+    expect(document.body.textContent).toContain("Differs from keyboard");
+  });
+
+  it("keeps the picker open with the reason when a read fails", async () => {
+    fake.getView.mockResolvedValue(null);
+    fake.listDevices.mockResolvedValue([devices[0]]);
+    fake.openDevice.mockRejectedValue("Reading Corne v4 failed: the keyboard disconnected (request KeymapBuffer)");
+    app = mount(App, { target: document.body });
+    await settle();
+    button("Read a keyboard").click();
+    await settle();
+    rows()[0]!.querySelector<HTMLButtonElement>("button")!.click();
+    await settle();
+    expect(document.querySelector(".picker-dialog [role=alert]")?.textContent).toContain(
+      "the keyboard disconnected",
+    );
+    expect(rows()).toHaveLength(1);
+    expect(document.querySelector(".document-title")?.textContent).toContain("No layout open");
+  });
+
+  it("explains an empty list", async () => {
+    fake.getView.mockResolvedValue(null);
+    fake.listDevices.mockResolvedValue([]);
+    app = mount(App, { target: document.body });
+    await settle();
+    button("Read a keyboard").click();
+    await settle();
+    expect(document.querySelector(".picker-dialog")?.textContent).toContain("No Vial keyboard found.");
+    button("Cancel").click();
+    await settle();
+    expect(document.querySelector(".picker-dialog")).toBeNull();
+  });
+
+  it("compares the open file with its keyboard and offers it as a comparison", async () => {
+    const other = { ...corne("hid:9", "vial:f64c2b3c-9"), uid: "42", product: "Other board" };
+    fake.listDevices.mockResolvedValue([other, devices[0]]);
+    fake.compareDevice.mockResolvedValue({
+      ...view(),
+      dirty: false,
+      diffBase: "device",
+      keyboard: { ...keyboard, path: "hid:1" },
+      revision: 2,
+    });
+    app = mount(App, { target: document.body });
+    await settle();
+    await runCommand("Compare with keyboard…");
+    // Only the layout's own keyboard can be compared.
+    expect(rows()[0]!.querySelector("button")).toBeNull();
+    expect(rows()[0]!.textContent).toContain("Not this layout's keyboard (UID 42)");
+    rows()[1]!.querySelector<HTMLButtonElement>("button")!.click();
+    await settle();
+    expect(fake.compareDevice).toHaveBeenCalledWith("hid:1");
+    expect(document.body.textContent).toContain("Differs from keyboard");
+    document.querySelector<HTMLButtonElement>(".pending-button")!.click();
+    await settle();
+    const compare = [...document.querySelectorAll<HTMLButtonElement>(".compare button")];
+    expect(compare.map((b) => b.textContent?.trim())).toEqual(["Last save", "Last commit", "Keyboard"]);
+    expect(compare[2]!.getAttribute("aria-pressed")).toBe("true");
+    expect(document.querySelector(".sheet-empty")?.textContent).toBe(
+      "Everything matches Corne v4 as last read.",
+    );
+  });
+
+  it("asks before replacing unsaved changes with a keyboard read", async () => {
+    fake.listDevices.mockResolvedValue([devices[0]]);
+    fake.openDevice.mockResolvedValue(fromKeyboard());
+    app = mount(App, { target: document.body });
+    await settle();
+    await runCommand("Open from keyboard…");
+    expect(document.querySelector(".picker-dialog")).toBeNull();
+    expect(document.body.textContent).toContain("Keep the pending changes?");
+    button("Discard and open").click();
+    await settle();
+    rows()[0]!.querySelector<HTMLButtonElement>("button")!.click();
+    await settle();
+    expect(fake.openDevice).toHaveBeenCalledWith("hid:1", true);
   });
 });
