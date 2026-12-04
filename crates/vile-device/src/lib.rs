@@ -1,12 +1,7 @@
 //! Narrow read-only Vial protocol. HID output reports request information;
 //! this crate exposes no keyboard-state mutation, unlock or bootloader command.
 use serde::{Deserialize, Serialize};
-use std::{
-    io::Read,
-    path::Path,
-    sync::{OnceLock, mpsc},
-    time::Duration,
-};
+use std::{io::Read, path::Path, time::Duration};
 use vile_core::metadata::fingerprint;
 use vile_core::{Board, Document};
 
@@ -18,6 +13,7 @@ pub mod protocol;
 pub mod reader;
 pub mod snapshot;
 pub mod transport;
+pub mod worker;
 pub use backend::{DeviceBackend, DeviceDescriptor, HidBackend, select};
 pub use capability::{Capability, CapabilityReport, Probe, probe};
 pub use compare::{CapacityMismatch, Comparison, DomainComparison, compare};
@@ -168,46 +164,10 @@ pub fn fetch(
     cache.board(doc)?;
     Ok(cache)
 }
-struct ReadJob {
-    doc: Document,
-    reply: mpsc::SyncSender<Result<DefinitionCache, String>>,
-}
-
-/// Enumerate only Vial raw-HID interfaces. No keyboard configuration is written.
+/// Reads the definition of the one connected keyboard with the file's UID,
+/// on the device thread. No keyboard configuration is written.
 pub fn read_matching_definition(doc: &Document) -> Result<DefinitionCache, String> {
-    // The macOS HID manager keeps the run loop of its initialization thread.
-    // Tokio's temporary blocking workers can exit, leaving that manager with a
-    // dead run loop. Keep initialization, enumeration and reads on one living
-    // thread, and serialize requests so refreshes cannot race each other.
-    static WORKER: OnceLock<Result<mpsc::Sender<ReadJob>, String>> = OnceLock::new();
-    let worker = WORKER.get_or_init(|| {
-        let (sender, receiver) = mpsc::channel::<ReadJob>();
-        std::thread::Builder::new()
-            .name("vile-device-reads".into())
-            .spawn(move || {
-                for job in receiver {
-                    let result = read_on_device_thread(&job.doc);
-                    let _ = job.reply.send(result);
-                }
-            })
-            .map_err(|e| format!("Cannot start device read thread: {e}"))?;
-        Ok(sender)
-    });
-    let worker = worker.as_ref().map_err(Clone::clone)?;
-    let (reply, result) = mpsc::sync_channel(1);
-    worker
-        .send(ReadJob {
-            doc: doc.clone(),
-            reply,
-        })
-        .map_err(|_| "Device read thread stopped".to_string())?;
-    result
-        .recv()
-        .map_err(|_| "Device read thread stopped".to_string())?
-}
-
-fn read_on_device_thread(doc: &Document) -> Result<DefinitionCache, String> {
-    read_matching_with(&mut backend::HidBackend::new()?, doc)
+    worker::refresh_definition(doc.clone())
 }
 
 /// Lists the backend's keyboards, selects the one with the file's UID and

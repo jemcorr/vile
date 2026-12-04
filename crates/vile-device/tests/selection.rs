@@ -141,3 +141,41 @@ fn descriptors_serialize_the_uid_as_a_string() {
     assert_eq!(json[0]["uid"], "5010774632021243529");
     assert_eq!(json[0]["error"], serde_json::Value::Null);
 }
+
+#[test]
+fn the_device_thread_reads_only_the_selected_unit() {
+    use vile_device::worker::read_selected;
+    let (a, b) = (owner(), owner());
+    let mut backend = SimBackend::new();
+    backend.add(a.clone());
+    let path_b = backend.add(b.clone());
+    let read = read_selected(&mut backend, &path_b, ReadLimits::default()).unwrap();
+    assert_eq!(read.device.path, path_b);
+    assert!(read.snapshot.unwrap().is_baseline());
+    assert!(read.only_reads);
+    // One listing request per unit, then the read itself.
+    assert!(read.requests > 600, "{}", read.requests);
+    assert!(only_identified(&a));
+    assert!(
+        read_selected(&mut backend, "sim:9", ReadLimits::default())
+            .unwrap_err()
+            .contains("No Vial keyboard at sim:9")
+    );
+}
+
+#[test]
+fn a_disconnect_during_a_selected_read_yields_no_snapshot() {
+    use vile_device::worker::read_selected;
+    let keyboard = owner();
+    let mut backend = SimBackend::new();
+    let path = backend.add(keyboard.clone());
+    // The listing sends request 0; the read's 100th request disconnects.
+    keyboard
+        .lock()
+        .unwrap()
+        .add_fault(Fault::DisconnectAt { at: 100 });
+    let read = read_selected(&mut backend, &path, ReadLimits::default()).unwrap();
+    let error = read.snapshot.unwrap_err();
+    assert!(error.contains("disconnected"), "{error}");
+    assert!(read.only_reads);
+}
