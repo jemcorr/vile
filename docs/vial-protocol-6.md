@@ -168,15 +168,17 @@ macro; vile therefore refuses to export a keyboard with no macro slots.
 
 ## Excluded commands
 
-The reader never builds these IDs: `id_set_keyboard_value` (`03`),
+The reader never builds these IDs: `id_set_keyboard_value` (`03`; its
+`id_layout_options` form `03 02` is a write command),
 `id_dynamic_keymap_get_keycode` and `set_keycode` (`04`, `05`; `05` is the
 one write command, built only by `WriteRequest`, see below),
 `id_dynamic_keymap_reset` (`06`), the lighting commands (`07`-`09`),
 `id_eeprom_reset` (`0A`), `id_bootloader_jump` (`0B`),
-`id_dynamic_keymap_macro_set_buffer` (`0F`), `id_dynamic_keymap_macro_reset`
+`id_dynamic_keymap_macro_set_buffer` (`0F`, a write command),
+`id_dynamic_keymap_macro_reset`
 (`10`), `id_dynamic_keymap_set_buffer` (`13`), `id_get_keyboard_value` with
 `id_switch_matrix_state` (`02 03`), and the Vial sub-commands
-`vial_set_encoder` (`04`), `vial_unlock_start` (`06`), `vial_unlock_poll`
+`vial_set_encoder` (`04`, a write command), `vial_unlock_start` (`06`), `vial_unlock_poll`
 (`07`), `vial_lock` (`08`), `vial_qmk_settings_set` (`0B`),
 `vial_qmk_settings_reset` (`0C`) and the dynamic-entry setters (`02`, `04`,
 `06`, `08`). The unlock commands, the settings set and the entry setters
@@ -185,7 +187,8 @@ are write commands, built only by `WriteRequest` (below).
 ## Write commands
 
 M3 adds `set_keycode`; M4 adds the dynamic-entry set, the QMK settings
-set and the unlock commands. They live in `crates/vile-device/src/write.rs`,
+set, the unlock commands, the encoder set, the layout options set and the
+macro buffer set. They live in `crates/vile-device/src/write.rs`,
 behind its own request type (`WriteRequest`), allowlist (`WRITE_COMMANDS`)
 and transport trait (`WriteTransport`), apart from every read codec above.
 The real HID transport implements `WriteTransport` only behind
@@ -306,3 +309,65 @@ payloads, as the firmware does (`write::receive`).
 
 Vectors: `FE 06`, `FE 07`, `FE 08`, each then 30 zero bytes. Poll reply
 during an unlock with 49 counts left: `00 01 31`, then 29 zero bytes.
+
+### `vial_set_encoder` (`FE 04`)
+
+| Part | Layout | Source |
+| --- | --- | --- |
+| Command ID | `FE 04` | `vial.h` 41 |
+| Request | `FE 04 LL II DD KH KL`, rest zero. `LL` layer, `II` encoder index, `DD` direction (`00` counter-clockwise, `01` clockwise), `KH KL` the keycode, big-endian. | `vial.c` 141-143 |
+| Firewall | While locked, `vial_keycode_firewall` replaces `QK_BOOT` with 0 before storing. | `vial.c` 80-84, 142 |
+| Storage | `dynamic_keymap_set_encoder` ignores a layer or index out of range; it stores clockwise at offset 0 and counter-clockwise at offset 2 of the encoder's 4-byte cell. | `nvm_dynamic_keymap.c` 146-165 |
+| Reply | The request, unchanged. | `via.c` 466 |
+| While an unlock is in progress | Skipped and echoed. | `via.c` 215-223 |
+
+vile reads each direction back with `vial_get_encoder` (`FE 03`), whose reply
+holds counter-clockwise first. Unless vile unlocked the keyboard itself, it
+refuses the firmware and reset group `0x7C00`-`0x7C03` as a new value and as
+a value it would overwrite, as for keys.
+
+Vector: layer 2, encoder 3, clockwise, `KC_F24`: request and reply
+`FE 04 02 03 01 00 73`, then 25 zero bytes.
+
+### `id_set_keyboard_value` with `id_layout_options` (`03 02`)
+
+| Part | Layout | Source |
+| --- | --- | --- |
+| Command ID | `03`, value ID `02` | `via.h` 57, 83 |
+| Request | `03 02 V3 V2 V1 V0`, the 32-bit value big-endian, rest zero. | `via.c` 284-288 |
+| Storage | `via_set_layout_options` stores `VIA_EEPROM_LAYOUT_OPTIONS_SIZE` bytes (default 1; crkbd does not set it), one byte at a time, least significant first. Bits above that width are dropped and read back as 0. | `via.h` 24-26; `via.c` 171-180 |
+| Reply | The request, unchanged; `FF` in byte 0 (`id_unhandled`) for an unknown value ID. | `via.c` 466 |
+| While an unlock is in progress | Skipped and echoed. | `via.c` 215-223 |
+
+The store is not atomic: a reset between bytes of a multi-byte value leaves
+it mixed. vile reads the value back with `id_get_keyboard_value` (`02 02`)
+and refuses a value with bits beyond those the definition's layout labels
+use.
+
+Vector: `0x01020304`: request and reply `03 02 01 02 03 04`, then 26 zero
+bytes.
+
+### `id_dynamic_keymap_macro_set_buffer` (`0F`)
+
+| Part | Layout | Source |
+| --- | --- | --- |
+| Command ID | `0F` | `via.h` 72 |
+| Request | `0F OH OL NN` then `NN` bytes (at most 28), `OH OL` the offset, big-endian. | `via.c` 400-411 |
+| Lock gate | Skipped while `!vial_unlocked`: the packet is echoed and nothing is stored. | `via.c` 402-404 |
+| Storage | Bytes past the end of the buffer are dropped. | `nvm_dynamic_keymap.c` 259-268 |
+| Validity byte | The buffer's last byte. While it is nonzero, no macro plays. | `dynamic_keymap.c` 250-256 |
+| Reply | The request, unchanged. | `via.c` 466 |
+| While an unlock is in progress | Skipped and echoed. | `via.c` 215-223 |
+
+vile builds this command only with the proof of an unlock it made. A plan
+rewrites the whole buffer as one field in one-packet steps
+(`crates/vile-plan/src/macros.rs`): the validity byte to `FF` (unless it is
+nonzero already), then each changed 28-byte window, then the validity byte to
+its intended value. Every step is verified by a read of the whole buffer, so
+a run cut off between the first and last step leaves the macros disabled,
+and `vile device restore --from JOURNAL` writes the journal's backup back the
+same way. A document whose macros need more than `macro_buffer_size - 1`
+bytes is refused before any write.
+
+Vector: offset `0x062E`, 2 bytes `41 00`: request and reply
+`0F 06 2E 02 41 00`, then 26 zero bytes.
