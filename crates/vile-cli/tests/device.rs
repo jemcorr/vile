@@ -370,6 +370,7 @@ fn apply_reviews_then_writes_a_batch_and_restores_it() {
     let file = batch_file(dir.path());
     let journal = dir.path().join("journal");
     let review = apply(&owner(), &file, &journal)
+        .args(["--sections", "keymap"])
         .assert()
         .success()
         .stdout(contains("Applying the keymap of"))
@@ -381,6 +382,7 @@ fn apply_reviews_then_writes_a_batch_and_restores_it() {
     let batch_digest = digest(&review.get_output().stdout);
     assert!(!journal.exists());
     apply(&owner(), &file, &journal)
+        .args(["--sections", "keymap"])
         .args(["--approve", &batch_digest])
         .assert()
         .success()
@@ -395,11 +397,13 @@ fn apply_reviews_then_writes_a_batch_and_restores_it() {
     let sim = format!("corne-owner={}", file.display());
     let restore = dir.path().join("restore");
     let review = apply(&sim, &fixture("corne.vil"), &restore)
+        .args(["--sections", "keymap"])
         .assert()
         .success()
         .stdout(contains("Change: layer 3 r0c1: KC_F22 -> KC_TRNS"));
     let restore_digest = digest(&review.get_output().stdout);
     apply(&sim, &fixture("corne.vil"), &restore)
+        .args(["--sections", "keymap"])
         .args(["--approve", &restore_digest])
         .assert()
         .success()
@@ -416,6 +420,7 @@ fn apply_writes_only_the_keymap_of_the_file() {
         v["combo"][0] = serde_json::json!(["KC_A", "KC_B", "KC_NO", "KC_NO", "KC_C"]);
     });
     apply(&owner(), &file, &dir.path().join("j"))
+        .args(["--sections", "keymap"])
         .assert()
         .success()
         .stdout(contains("1 writes:"))
@@ -426,10 +431,22 @@ fn apply_writes_only_the_keymap_of_the_file() {
 fn apply_writes_nothing_for_the_keyboards_own_keymap() {
     let dir = tempfile::tempdir().unwrap();
     apply(&owner(), &fixture("corne.vil"), &dir.path().join("j"))
+        .args(["--sections", "keymap"])
         .assert()
         .success()
         .stdout(contains("Nothing to write"))
         .stdout(contains(", 0 write(s)."));
+}
+
+#[test]
+fn apply_requires_sections() {
+    let dir = tempfile::tempdir().unwrap();
+    let journal = dir.path().join("j");
+    apply(&owner(), &fixture("corne.vil"), &journal)
+        .assert()
+        .failure()
+        .stderr(contains("--sections"));
+    assert!(!journal.exists());
 }
 
 #[test]
@@ -441,12 +458,14 @@ fn apply_refuses_firmware_keycodes_unlocked_keyboards_and_other_shapes() {
         v["layout"][5][0][1] = "QK_BOOT".into();
     });
     apply(&owner(), &file, &j)
+        .args(["--sections", "keymap"])
         .assert()
         .failure()
         .stderr(contains("needs unlock"));
     // Overwriting QK_BOOT; a file that keeps it plans nothing for it.
     let sim = with_boot_key(dir.path(), |_| {});
     apply(&sim, &fixture("corne.vil"), &j)
+        .args(["--sections", "keymap"])
         .assert()
         .failure()
         .stderr(contains("needs unlock"));
@@ -455,11 +474,13 @@ fn apply_refuses_firmware_keycodes_unlocked_keyboards_and_other_shapes() {
         v["layout"][5][0][1] = "KC_F24".into();
     });
     apply(&sim, &keeps, &j)
+        .args(["--sections", "keymap"])
         .assert()
         .success()
         .stdout(contains("1 writes:"));
     // An unlocked keyboard.
     apply(&owner(), &batch_file(dir.path()), &j)
+        .args(["--sections", "keymap"])
         .env("VILE_SIM_UNLOCKED", "1")
         .assert()
         .failure()
@@ -470,6 +491,7 @@ fn apply_refuses_firmware_keycodes_unlocked_keyboards_and_other_shapes() {
         v["encoder_layout"].as_array_mut().unwrap().pop();
     });
     apply(&owner(), &fewer, &j)
+        .args(["--sections", "keymap"])
         .assert()
         .failure()
         .stderr(contains("layers"));
@@ -478,6 +500,7 @@ fn apply_refuses_firmware_keycodes_unlocked_keyboards_and_other_shapes() {
         v["uid"] = 1.into();
     });
     apply(&owner(), &other, &j)
+        .args(["--sections", "keymap"])
         .assert()
         .failure()
         .stderr(contains("not this keyboard"));
@@ -485,6 +508,7 @@ fn apply_refuses_firmware_keycodes_unlocked_keyboards_and_other_shapes() {
         v["via_protocol"] = 8.into();
     });
     apply(&owner(), &older, &j)
+        .args(["--sections", "keymap"])
         .assert()
         .failure()
         .stderr(contains("keycode numbers differ"));
@@ -624,6 +648,7 @@ fn apply_unlock_writes_qk_boot_and_locks_again() {
         v["layout"][6][0][0] = "QK_BOOT".into();
     });
     let review = apply(&owner(), &file, &dir.path().join("j"))
+        .args(["--sections", "keymap"])
         .arg("--unlock")
         .assert()
         .success()
@@ -637,6 +662,7 @@ fn apply_unlock_writes_qk_boot_and_locks_again() {
     let d = digest(&review.get_output().stdout);
     // Keys held: unlocked, written, read back, locked, synchronized.
     apply(&owner(), &file, &dir.path().join("j1"))
+        .args(["--sections", "keymap"])
         .env("VILE_SIM_HOLD_UNLOCK", "1")
         .args(["--unlock", "--approve", &d])
         .assert()
@@ -650,6 +676,7 @@ fn apply_unlock_writes_qk_boot_and_locks_again() {
         .stdout(contains("Synchronized"));
     // Keys never held: timeout, nothing written.
     apply(&owner(), &file, &dir.path().join("j2"))
+        .args(["--sections", "keymap"])
         .args(["--unlock", "--approve", &d])
         .assert()
         .failure()
@@ -665,11 +692,13 @@ fn apply_unlock_overwrites_qk_boot_and_refuses_misuse() {
     // Overwriting the board's QK_BOOT with the fixture's KC_TRNS.
     let sim = with_boot_key(dir.path(), |_| {});
     let review = apply(&sim, &fixture("corne.vil"), &dir.path().join("j"))
+        .args(["--sections", "keymap"])
         .arg("--unlock")
         .assert()
         .success();
     let d = digest(&review.get_output().stdout);
     apply(&sim, &fixture("corne.vil"), &dir.path().join("j1"))
+        .args(["--sections", "keymap"])
         .env("VILE_SIM_HOLD_UNLOCK", "1")
         .args(["--unlock", "--approve", &d])
         .assert()
@@ -679,6 +708,7 @@ fn apply_unlock_overwrites_qk_boot_and_refuses_misuse() {
     // --unlock on a plan without a firmware keycode.
     let batch = batch_file(dir.path());
     apply(&owner(), &batch, &dir.path().join("j2"))
+        .args(["--sections", "keymap"])
         .arg("--unlock")
         .assert()
         .failure()
@@ -690,6 +720,7 @@ fn apply_unlock_overwrites_qk_boot_and_refuses_misuse() {
         v["layout"][6][0][0] = "QK_BOOT".into();
     });
     apply(&owner(), &file, &dir.path().join("j3"))
+        .args(["--sections", "keymap"])
         .env("VILE_SIM_UNLOCKED", "1")
         .arg("--unlock")
         .assert()

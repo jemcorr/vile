@@ -124,8 +124,8 @@ pub enum DeviceCommand {
     /// prints the plan and its digest and sends no write
     Apply {
         file: PathBuf,
-        /// The sections of FILE to write, comma-separated
-        #[arg(long, value_delimiter = ',', default_value = "keymap")]
+        /// The sections of FILE to write, comma-separated; required
+        #[arg(long, value_delimiter = ',', required = true)]
         sections: Vec<Section>,
         /// The interface to write, as `vile device list` prints it
         #[arg(long)]
