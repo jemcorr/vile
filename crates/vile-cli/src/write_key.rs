@@ -1,6 +1,6 @@
 //! `vile device write-key`: the first command that writes to a keyboard.
 //!
-//! It writes one basic keycode to one key, and only on a test layer: a
+//! It writes one keycode to one key, and only on a test layer: a
 //! layer whose every other layout key holds `KC_TRNS` and that no keycode,
 //! dynamic entry or macro refers to, so nothing can switch to it. Without
 //! `--approve` it reads, plans and prints the review and the plan digest,
@@ -14,7 +14,7 @@ use std::path::PathBuf;
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use vile_core::{Document, Keycode, Slot};
-use vile_device::write::{QK_BOOT, WriteRequest, WriteTransport};
+use vile_device::write::{WriteRequest, WriteTransport, needs_unlock};
 use vile_device::{
     Connection, DeviceBackend, ReadLimits, ReadRequest, ReadTransport, Snapshot, TransportError,
     read_snapshot, select,
@@ -67,17 +67,18 @@ fn footer(out: &mut dyn Write, reads: usize, writes: usize) -> Result<()> {
 }
 
 /// Refuses unless `layer` is a test layer and `(row, col)` is a key of the
-/// layout on it. A key that holds `QK_BOOT`, the owner's way into BOOTSEL,
-/// is never written over; the rest of its layer is not `KC_TRNS`, so that
-/// layer is never a test layer either.
+/// layout on it. A key that holds a firmware or reset keycode is not
+/// written over (it needs an unlocked keyboard); the rest of its layer is
+/// not `KC_TRNS`, so that layer is never a test layer either.
 pub fn check_test_layer(doc: &Document, layer: usize, row: usize, col: usize) -> Result<()> {
     let grid = doc
         .layout
         .get(layer)
         .ok_or_else(|| anyhow!("the keyboard has no layer {layer}"))?;
     match grid.get(row).and_then(|r| r.get(col)) {
-        Some(Slot::Key(k)) if k.0 == QK_BOOT => bail!(
-            "layer {layer} r{row}c{col} holds QK_BOOT, the way into the bootloader; vile never writes over it"
+        Some(Slot::Key(k)) if needs_unlock(k.0) => bail!(
+            "needs unlock (M4): layer {layer} r{row}c{col} holds {}, a firmware or reset keycode",
+            doc.catalog().wire_name(*k)
         ),
         Some(Slot::Key(_)) => {}
         _ => bail!("r{row}c{col} is not a key of the layout"),

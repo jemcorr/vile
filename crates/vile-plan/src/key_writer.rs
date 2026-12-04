@@ -9,11 +9,7 @@ use crate::image::{Field, Refusal, Shape, Value};
 use crate::plan::{Approved, Operation};
 use vile_device::ReadTransport;
 use vile_device::protocol::{self, ReadRequest};
-use vile_device::write::{QK_BOOT, WriteRequest, WriteTransport};
-
-/// The most steps a plan may have in this phase: single-key writes come
-/// first on the Corne (roadmap, M3 row). Batches are a later M3 step.
-pub const MAX_STEPS: usize = 1;
+use vile_device::write::{WriteRequest, WriteTransport, needs_unlock};
 
 /// A transport that reads and writes.
 pub trait DeviceIo: ReadTransport + WriteTransport {}
@@ -35,16 +31,20 @@ pub fn write_request(op: &Operation, shape: &Shape) -> Result<WriteRequest, Refu
     if l >= shape.layers || r >= shape.rows || c >= shape.cols || !shape.keys.contains(&(r, c)) {
         return Err(Refusal::new(at, "the key is outside the keyboard's layout"));
     }
-    if op.from == Value::Keycode(QK_BOOT) {
+    if let Value::Keycode(held) = op.from
+        && needs_unlock(held)
+    {
         return Err(Refusal::new(
             at,
-            "the key holds QK_BOOT, the way into the bootloader; vile never writes over it",
+            format!(
+                "needs unlock (M4): the key holds firmware or reset keycode 0x{held:04x}, which is overwritten only on an unlocked keyboard"
+            ),
         ));
     }
     let Value::Keycode(code) = op.to else {
         return Err(Refusal::new(at, "the new value is not a keycode"));
     };
-    WriteRequest::set_basic_key(layer, row, col, code).map_err(|e| Refusal::new(at, e.to_string()))
+    WriteRequest::set_key(layer, row, col, code).map_err(|e| Refusal::new(at, e.to_string()))
 }
 
 impl<T: DeviceIo> KeyWriter<T> {
@@ -52,20 +52,12 @@ impl<T: DeviceIo> KeyWriter<T> {
     /// on a keyboard of `shape` (the plan's fresh read). Refuses the whole
     /// plan otherwise; nothing is sent.
     pub fn new(io: T, approved: &Approved, shape: &Shape) -> Result<KeyWriter<T>, Vec<Refusal>> {
-        let steps = &approved.plan().steps;
-        let mut refusals: Vec<Refusal> = steps
+        let refusals: Vec<Refusal> = approved
+            .plan()
+            .steps
             .iter()
             .filter_map(|s| write_request(&s.op, shape).err())
             .collect();
-        if steps.len() > MAX_STEPS {
-            refusals.push(Refusal::new(
-                "plan",
-                format!(
-                    "{} steps; at most {MAX_STEPS} can be written in this phase",
-                    steps.len()
-                ),
-            ));
-        }
         if refusals.is_empty() {
             Ok(KeyWriter {
                 io,

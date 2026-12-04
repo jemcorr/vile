@@ -212,8 +212,11 @@ What the reply does not prove:
 - No `QK_BOOT` firewall. `id_dynamic_keymap_set_buffer` (`13`) replaces
   `QK_BOOT` with `0xFFFF` while locked (`nvm_dynamic_keymap.c` 193-227), and
   the Vial encoder and tap-dance setters filter it (`vial.c` 80-84, 142,
-  259-261). `set_keycode` stores any value. vile therefore admits only
-  `QK_BASIC` values, `0x0000`-`0x00FF` (`keycodes.h` 37-38).
+  259-261). `set_keycode` stores any value. vile therefore refuses the
+  firmware and reset group `0x7C00`-`0x7C03` (`QK_BOOTLOADER`, `QK_REBOOT`,
+  `QK_DEBUG_TOGGLE`, `QK_CLEAR_EEPROM`, `keycodes.h` 700-703), as a new
+  value and as a value it would overwrite, until vile can unlock (M4).
+  Every other keycode is written as the number given.
 
 Vector: layer 5, row 0, column 1, `KC_F24` (`0x0073`, `keycodes.h` 218):
 request and reply `05 05 00 01 00 73`, then 26 zero bytes.

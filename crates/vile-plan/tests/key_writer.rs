@@ -96,10 +96,7 @@ fn one_key_is_written_once_and_verified() {
     let (outcome, state, kb, sent) = run_with(|_| vec![]);
     assert_eq!(outcome, Outcome::Finished);
     assert_eq!(state, FieldState::Verified);
-    assert_eq!(
-        sent,
-        vec![WriteRequest::set_basic_key(5, 0, 1, KC_F24).unwrap()]
-    );
+    assert_eq!(sent, vec![WriteRequest::set_key(5, 0, 1, KC_F24).unwrap()]);
     assert_eq!(writes(&kb), 1);
     // Only that key changed.
     let mut expected = with_trns(&fixture());
@@ -273,16 +270,13 @@ fn refusals(edit: impl FnOnce(&mut Image)) -> Vec<String> {
 #[test]
 fn writes_outside_the_allowlist_are_refused_before_anything_is_sent() {
     let key = |layer, row, col| Field::Key { layer, row, col };
-    // QK_BOOT: set_keycode has no firewall for it.
-    let r = refusals(|i| {
-        i.values.insert(target(), Value::Keycode(0x7c00));
-    });
-    assert!(r[0].contains("not a basic keycode"), "{r:?}");
-    // A layer-tap keycode is not basic either.
-    let r = refusals(|i| {
-        i.values.insert(target(), Value::Keycode(0x4104));
-    });
-    assert!(r[0].contains("not a basic keycode"), "{r:?}");
+    // The firmware and reset group: set_keycode has no firewall for it.
+    for code in 0x7c00..=0x7c03 {
+        let r = refusals(|i| {
+            i.values.insert(target(), Value::Keycode(code));
+        });
+        assert!(r[0].contains("needs unlock (M4)"), "{r:?}");
+    }
     // A matrix position outside the layout.
     let snap = read(&shared(with_trns(&fixture())));
     let (r0, c0) = outside(&snap)[0];
@@ -303,12 +297,13 @@ fn writes_outside_the_allowlist_are_refused_before_anything_is_sent() {
         );
     });
     assert!(r[0].contains("only single keys"), "{r:?}");
-    // Two keys.
+    // One refused step refuses the whole plan.
     let r = refusals(|i| {
         i.values.insert(target(), Value::Keycode(KC_F24));
-        i.values.insert(key(5, 0, 2), Value::Keycode(KC_F24));
+        i.values.insert(key(5, 0, 2), Value::Keycode(0x7c03));
     });
-    assert!(r.iter().any(|r| r.contains("at most 1")), "{r:?}");
+    assert_eq!(r.len(), 1, "{r:?}");
+    assert!(r[0].contains("layer 5 r0c2"), "{r:?}");
 }
 
 #[test]
@@ -377,8 +372,50 @@ fn a_key_holding_qk_boot_is_never_written_over() {
     .err()
     .expect("refused");
     assert!(
-        refused[0].to_string().contains("holds QK_BOOT"),
+        refused[0].to_string().contains("needs unlock (M4)"),
         "{refused:?}"
     );
     assert_eq!(kb.lock().unwrap().log().len(), before, "nothing was sent");
+}
+
+/// Keys on layer 5 and the keycodes written there: basic, layer-tap,
+/// modified, QK_MAKE (just past the firmware group) and a number vile has
+/// no name for.
+const BATCH: &[(u8, u8, u16)] = &[
+    (0, 1, KC_F24),
+    (0, 2, 0x4104),
+    (0, 3, 0x0270),
+    (0, 4, 0x7c04),
+    (1, 1, 0x7e40),
+];
+
+#[test]
+fn a_batch_of_any_keycodes_is_written_key_by_key_and_verified() {
+    let kb = shared(with_trns(&fixture()));
+    let base = read(&kb);
+    let mut want = Image::from_snapshot(&base).unwrap();
+    for &(row, col, code) in BATCH {
+        want.values
+            .insert(Field::Key { layer: 5, row, col }, Value::Keycode(code));
+    }
+    let approved = approve(plan(&base, Staged::Image(&want), &base, &BTreeMap::new()).unwrap());
+    assert_eq!(approved.plan().steps.len(), BATCH.len());
+    let dir = tempfile::tempdir().unwrap();
+    let mut journal = Journal::create(&dir.path().join("j"), &approved, &base).unwrap();
+    let shape = Image::from_snapshot(&base).unwrap().shape;
+    let mut w = KeyWriter::new(SimTransport::new(kb.clone()), &approved, &shape).unwrap();
+    assert_eq!(
+        execute(&approved, &mut journal, &mut w).unwrap(),
+        Outcome::Finished
+    );
+    assert_eq!(writes(&kb), BATCH.len(), "one packet per key");
+    let fresh = Image::from_consistent_read(&read(&kb)).unwrap();
+    let r = reconcile(&load(&dir.path().join("j")).unwrap(), Ok(&fresh));
+    assert!(r.synchronized);
+    assert!(r.planned.iter().all(|(_, s)| *s == FieldState::Verified));
+    let mut expected = with_trns(&fixture());
+    for &(row, col, code) in BATCH {
+        expected.set_keycode(5, usize::from(row), usize::from(col), code);
+    }
+    assert_eq!(kb.lock().unwrap().state(), expected.state());
 }

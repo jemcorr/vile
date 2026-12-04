@@ -94,7 +94,7 @@ pub enum DeviceCommand {
         #[arg(long)]
         json: bool,
     },
-    /// Write one basic keycode to one key on an unreachable, all-KC_TRNS
+    /// Write one keycode to one key on an unreachable, all-KC_TRNS
     /// test layer. Without --approve, prints the plan and its digest and
     /// sends no write
     WriteKey {
@@ -109,7 +109,7 @@ pub enum DeviceCommand {
         /// Matrix column
         #[arg(long)]
         col: u8,
-        /// A basic keycode as Vial writes it, such as KC_F24 or KC_TRNS
+        /// A keycode as Vial writes it, such as KC_F24, LSFT(KC_A) or 0x7e40
         #[arg(long)]
         code: String,
         /// New directory for the recovery journal; must not exist

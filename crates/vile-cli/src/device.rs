@@ -1,5 +1,5 @@
 //! `vile device`: list, read and compare connected Vial keyboards, and
-//! `write-key`, the one command that writes: one basic keycode to one key on
+//! `write-key`, the one command that writes: one keycode to one key on
 //! an unreachable, all-KC_TRNS test layer, after review and approval, with a
 //! recovery journal. vile-device cannot build an unlock, lock, reset, save or
 //! bootloader request.

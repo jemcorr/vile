@@ -204,8 +204,8 @@ fn write_key_refuses_everything_outside_a_test_layer_key() {
     run("0", "0", "1", "KC_F24").stderr(contains("not a test layer"));
     // Layer 1 is reachable through TO(1) on layer 0.
     run("1", "0", "1", "KC_F24").stderr(contains("not a test layer"));
-    // Not a basic keycode.
-    run("5", "0", "1", "MO(1)").stderr(contains("not a basic keycode"));
+    // A firmware keycode needs an unlocked keyboard.
+    run("5", "0", "1", "QK_BOOT").stderr(contains("needs unlock (M4)"));
     // A matrix position the layout does not use.
     let vil: serde_json::Value =
         serde_json::from_slice(&std::fs::read(fixture("corne.vil")).unwrap()).unwrap();
@@ -279,7 +279,7 @@ fn write_key_never_writes_over_or_beside_qk_boot() {
     write_at(&sim, ["4", "0", "1"], "KC_TRNS", &j)
         .assert()
         .failure()
-        .stderr(contains("vile never writes over it"));
+        .stderr(contains("needs unlock (M4)"));
     assert!(!j.exists(), "a refusal creates nothing");
 }
 

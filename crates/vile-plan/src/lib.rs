@@ -18,7 +18,7 @@ pub mod plan;
 pub use execute::{FieldState, Outcome, Reconciliation, StepTarget, Stop, execute, reconcile};
 pub use image::{Field, Identity, Image, Refusal, Shape, Value};
 pub use journal::{Event, Header, Journal, Record, load};
-pub use key_writer::{DeviceIo, KeyWriter, MAX_STEPS, write_request};
+pub use key_writer::{DeviceIo, KeyWriter, write_request};
 pub use plan::{
     Approved, Conflict, MixedState, Operation, Plan, PlanError, Resolution, Staged, Step, plan,
     show,

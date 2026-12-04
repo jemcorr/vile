@@ -3,8 +3,9 @@
 //! [`protocol::VIAL_QMK_REVISION`]; docs/vial-protocol-6.md ("Write
 //! commands") cites the source lines.
 //!
-//! One command exists: `id_dynamic_keymap_set_keycode` (`05`) with a
-//! `QK_BASIC` keycode. The real HID transport implements [`WriteTransport`]
+//! One command exists: `id_dynamic_keymap_set_keycode` (`05`), with any
+//! keycode but the firmware and reset group, which needs an unlocked
+//! keyboard. The real HID transport implements [`WriteTransport`]
 //! only behind [`crate::DeviceBackend::open_writer`], which only
 //! `vile device write-key` calls; the app never opens a writer.
 use crate::protocol;
@@ -13,12 +14,20 @@ use serde::Serialize;
 
 /// `id_dynamic_keymap_set_keycode` (via.h 59).
 pub const SET_KEYCODE: u8 = 0x05;
-/// The highest `QK_BASIC` keycode (keycodes.h 38). `set_keycode` has no
-/// `QK_BOOT` firewall, so vile admits nothing above this.
-pub const QK_BASIC_MAX: u16 = 0x00ff;
-/// `QK_BOOT`, the bootloader key (keycodes.h 700, 1389). The owner's way
-/// into BOOTSEL; vile never writes over a key that holds it.
+/// `QK_BOOT`, the bootloader key (keycodes.h 700, 1389).
 pub const QK_BOOT: u16 = 0x7c00;
+/// The firmware and reset keycodes: `QK_BOOTLOADER`, `QK_REBOOT`,
+/// `QK_DEBUG_TOGGLE`, `QK_CLEAR_EEPROM` (keycodes.h 700-703). Vial writes
+/// `QK_BOOT` only to an unlocked keyboard (vial.c 80-84,
+/// nvm_dynamic_keymap.c 193-227), but `set_keycode` has no such guard, so
+/// vile enforces it, for the whole group, and has no unlock yet (M4).
+pub const FIRMWARE_KEYCODES: std::ops::RangeInclusive<u16> = 0x7c00..=0x7c03;
+
+/// True when writing `code`, or overwriting a key that holds it, needs an
+/// unlocked keyboard.
+pub fn needs_unlock(code: u16) -> bool {
+    FIRMWARE_KEYCODES.contains(&code)
+}
 
 /// Every write command vile may send, in the shape of
 /// [`protocol::READ_COMMANDS`]. [`is_write_payload`] also checks the
@@ -43,16 +52,16 @@ pub struct WriteRequest(Command);
 /// Why a write was not built.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum WriteRefusal {
-    /// The keycode is outside `QK_BASIC`.
-    NotBasic(u16),
+    /// A firmware or reset keycode: writing it needs an unlocked keyboard.
+    NeedsUnlock(u16),
 }
 
 impl std::fmt::Display for WriteRefusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::NotBasic(code) => write!(
+            Self::NeedsUnlock(code) => write!(
                 f,
-                "keycode 0x{code:04x} is not a basic keycode (0x0000-0x{QK_BASIC_MAX:04x})"
+                "needs unlock (M4): keycode 0x{code:04x} is a firmware or reset keycode (0x7c00-0x7c03), which is written only to an unlocked keyboard"
             ),
         }
     }
@@ -82,14 +91,9 @@ impl WriteRequest {
     /// `id_dynamic_keymap_set_keycode` for one key. The firmware ignores a
     /// position outside its matrix or layer count (nvm_dynamic_keymap.c
     /// 138); callers check positions against the keyboard's shape.
-    pub fn set_basic_key(
-        layer: u8,
-        row: u8,
-        col: u8,
-        code: u16,
-    ) -> Result<WriteRequest, WriteRefusal> {
-        if code > QK_BASIC_MAX {
-            return Err(WriteRefusal::NotBasic(code));
+    pub fn set_key(layer: u8, row: u8, col: u8, code: u16) -> Result<WriteRequest, WriteRefusal> {
+        if needs_unlock(code) {
+            return Err(WriteRefusal::NeedsUnlock(code));
         }
         Ok(WriteRequest(Command::SetKeycode {
             layer,
@@ -144,13 +148,14 @@ impl WriteRequest {
 }
 
 /// The write a payload encodes, when it is exactly an allowlisted one:
-/// command `05`, a basic keycode, every byte after the keycode zero.
+/// command `05`, a keycode outside [`FIRMWARE_KEYCODES`], every byte after
+/// the keycode zero.
 pub fn decode(payload: &[u8; 32]) -> Option<WriteRequest> {
     if !protocol::matches_command(payload, WRITE_COMMANDS) || payload[6..].iter().any(|&b| b != 0) {
         return None;
     }
     let code = u16::from_be_bytes([payload[4], payload[5]]);
-    let request = WriteRequest::set_basic_key(payload[1], payload[2], payload[3], code).ok()?;
+    let request = WriteRequest::set_key(payload[1], payload[2], payload[3], code).ok()?;
     (request.payload() == *payload).then_some(request)
 }
 

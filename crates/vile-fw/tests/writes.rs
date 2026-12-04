@@ -53,7 +53,7 @@ fn keymap(t: &mut dyn ReadTransport, size: usize) -> Vec<u8> {
 
 /// Layer 5 r0c1: KC_TRNS in corne.vil, on a layer nothing switches to.
 fn f24() -> WriteRequest {
-    WriteRequest::set_basic_key(5, 0, 1, 0x0073).unwrap()
+    WriteRequest::set_key(5, 0, 1, 0x0073).unwrap()
 }
 
 #[test]
@@ -75,15 +75,21 @@ fn writes_store_and_answer_as_the_simulator_does() {
         let script = [
             f24(),
             // Overwrite the same key.
-            WriteRequest::set_basic_key(5, 0, 1, 0x0004).unwrap(),
-            WriteRequest::set_basic_key(0, 3, 3, 0x0000).unwrap(),
+            WriteRequest::set_key(5, 0, 1, 0x0004).unwrap(),
+            WriteRequest::set_key(0, 3, 3, 0x0000).unwrap(),
             // Out of range on each axis: echoed, nothing stored
             // (nvm_dynamic_keymap.c 138).
-            WriteRequest::set_basic_key(10, 0, 0, 0x0073).unwrap(),
-            WriteRequest::set_basic_key(0, 8, 0, 0x0073).unwrap(),
-            WriteRequest::set_basic_key(0, 0, 7, 0x0073).unwrap(),
-            WriteRequest::set_basic_key(5, 0, 1, 0x0001).unwrap(),
-            WriteRequest::set_basic_key(9, 7, 6, 0x00ff).unwrap(),
+            WriteRequest::set_key(10, 0, 0, 0x0073).unwrap(),
+            WriteRequest::set_key(0, 8, 0, 0x0073).unwrap(),
+            WriteRequest::set_key(0, 0, 7, 0x0073).unwrap(),
+            WriteRequest::set_key(5, 0, 1, 0x0001).unwrap(),
+            WriteRequest::set_key(9, 7, 6, 0x00ff).unwrap(),
+            // Keycodes past QK_BASIC: layer-tap, modified, QK_MAKE, the
+            // highest value.
+            WriteRequest::set_key(4, 0, 1, 0x4104).unwrap(),
+            WriteRequest::set_key(4, 0, 2, 0x0270).unwrap(),
+            WriteRequest::set_key(4, 0, 3, 0x7c04).unwrap(),
+            WriteRequest::set_key(4, 0, 4, 0xffff).unwrap(),
         ];
         for w in script {
             let (a, b) = (ft.write(w).unwrap(), st.write(w).unwrap());
