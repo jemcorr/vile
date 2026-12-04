@@ -1,13 +1,22 @@
 <script lang="ts">
-  // Read-only layer 0 board for the Combos editor. It renders the production Keyboard
-  // component, so geometry and keycap labels match the main board. The wrapper is
-  // inert, which removes pointer and keyboard interaction.
+  // Read-only board for feature editors: one layer, with some keys highlighted. It renders
+  // the production Keyboard component, so geometry and keycap labels match the main board.
+  // The keys are inert, which removes pointer and keyboard interaction. With more than one
+  // layer to offer, the head shows a layer switcher.
   import Keyboard from "./Keyboard.svelte";
   import { ui } from "../lib/state.svelte";
   import { rotate } from "../lib/interactions";
   import type { BoardKeyDto } from "../lib/types";
 
-  let { index }: { index: number } = $props();
+  interface Props {
+    layer: number;
+    highlight: string[];
+    note: string;
+    /** Layers to switch between; the switcher shows only with two or more. */
+    layers?: number[];
+    onlayer?: (layer: number) => void;
+  }
+  let { layer, highlight, note, layers = [], onlayer }: Props = $props();
 
   const view = $derived(ui.view);
   const rawKeys = $derived(view?.board?.keys ?? []);
@@ -39,40 +48,35 @@
       }),
     ),
   );
-  const base = $derived(view?.layers[0] ?? []);
-  const combo = $derived(view?.combos.find((c) => c.index === index));
-  const emptySlot = $derived(
-    !combo || (combo.keys.every((k) => k === "KC_NO") && combo.output === "KC_NO"),
-  );
-
-  // A trigger matches a layer 0 key when the keycode values are equal. KC_NO is skipped.
-  function codeAt(path: string): number | null {
-    const key = view?.keycodes[path];
-    return key && key.wire !== "KC_NO" && key.code !== 0 ? key.code : null;
+  const cells = $derived(view?.layers[layer] ?? []);
+  function layerName(n: number): string {
+    return view?.names.layers[String(n)] || (n === 0 ? "Base" : `L${n}`);
   }
-  const codes = $derived.by((): number[] => {
-    if (emptySlot) return [];
-    return Array.from({ length: 4 }, (_, i) => codeAt(`combo[${index}][${i}]`)).filter(
-      (code): code is number => code !== null,
-    );
-  });
-
-  const highlight = $derived(base.filter((cell) => codes.includes(cell.code)).map((cell) => cell.id));
-  const layerName = $derived(view?.names.layers[0] || "Base");
-  const note = $derived.by(() => {
-    if (emptySlot) return "Empty slot";
-    const count = highlight.length;
-    return count === 0 ? "No matching key on layer 0" : `${count} matching key${count === 1 ? "" : "s"} on layer 0`;
-  });
   const noop = (): void => {};
 </script>
 
-<div class="mini-board" role="group" aria-label="Layer 0 keyboard preview">
-  <div class="mini-board-head"><span>Layer 0 · {layerName}</span><span>{note}</span></div>
+<div class="mini-board" role="group" aria-label={`Layer ${layer} keyboard preview`}>
+  <div class="mini-board-head">
+    {#if layers.length > 1}
+      <span class="mini-board-layers" role="group" aria-label="Layers with this slot">
+        {#each layers as n (n)}<button
+            type="button"
+            class="use-chip"
+            class:active={n === layer}
+            aria-pressed={n === layer}
+            title={`Layer ${n} · ${layerName(n)}`}
+            onclick={() => onlayer?.(n)}>Layer {n}</button
+          >{/each}
+      </span>
+    {:else}
+      <span>Layer {layer} · {layerName(layer)}</span>
+    {/if}
+    <span>{note}</span>
+  </div>
   <div class="mini-board-keys" inert>
     <Keyboard
       {keys}
-      cells={base}
+      {cells}
       cursor=""
       selection={highlight}
       locked
@@ -101,10 +105,16 @@
     display: flex;
     flex-wrap: wrap;
     justify-content: space-between;
+    align-items: center;
     gap: var(--space-2);
     margin-bottom: var(--space-2);
     color: var(--muted);
     font-size: 12px;
+  }
+  .mini-board-layers {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-1);
   }
   .mini-board-keys {
     pointer-events: none;
