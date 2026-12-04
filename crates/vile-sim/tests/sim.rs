@@ -71,9 +71,15 @@ fn every_excluded_command_fails_immediately() {
     }
     for mut payload in payloads {
         // An excluded ID that happens to be an allowlisted write (set-keycode
-        // of KC_NO at 0/0/0) is made a QK_BOOT write, which must fail too.
+        // of KC_NO at 0/0/0, or an all-zero entry 0) is made a QK_BOOT
+        // write, which must fail too: big-endian for 05, little-endian in
+        // an entry's first keycode.
         if write::is_write_payload(&payload) {
-            payload[4] = 0x7c;
+            payload[if payload[0] == write::SET_KEYCODE {
+                4
+            } else {
+                5
+            }] = 0x7c;
         }
         let mut kb = owner();
         let before = kb.state().clone();

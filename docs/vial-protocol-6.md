@@ -183,11 +183,13 @@ one write command, built only by `WriteRequest`, see below),
 
 ## Write commands
 
-M3 adds one write command. It lives in `crates/vile-device/src/write.rs`,
+M3 adds `set_keycode`; M4 adds the dynamic-entry set and the QMK settings
+set. They live in `crates/vile-device/src/write.rs`,
 behind its own request type (`WriteRequest`), allowlist (`WRITE_COMMANDS`)
 and transport trait (`WriteTransport`), apart from every read codec above.
 The real HID transport implements `WriteTransport` only behind
-`DeviceBackend::open_writer`, which only `vile device write-key` calls; the
+`DeviceBackend::open_writer`, which only the CLI's writing commands
+(`vile device write-key` and `vile device apply`) call; the
 simulator and the test-only firmware harness implement it too. The packet vector tests in
 `crates/vile-device/tests/write_vectors.rs` encode the layouts below. Same
 pinned revision, `dd43959`.
@@ -220,3 +222,52 @@ What the reply does not prove:
 
 Vector: layer 5, row 0, column 1, `KC_F24` (`0x0073`, `keycodes.h` 218):
 request and reply `05 05 00 01 00 73`, then 26 zero bytes.
+
+### `vial_dynamic_entry_op` set (`FE 0D 02`, `04`, `06`, `08`)
+
+| Part | Layout | Source |
+| --- | --- | --- |
+| Command ID | `FE 0D`, then the sub-command: `02` tap dance, `04` combo, `06` key override, `08` alt repeat key | `vial.h` 50, 56-62 |
+| Request | `FE 0D OP II` then the entry as stored, rest zero. `II` the index. Entries are little-endian C structs: tap dance `on_tap, on_hold, on_double_tap, on_tap_hold, custom_tapping_term` (10 bytes); combo `input[4], output` (10); key override `trigger, replacement, layers` then `trigger_mods, negative_mod_mask, suppressed_mods, options` (10); alt repeat key `keycode, alt_keycode` then `allowed_mods, options` (6). | `vial.c` 255-321 (`memcpy(&entry, &msg[4], sizeof(entry))`); `vial.h` 93-210 with `_Static_assert` sizes |
+| Storage | `dynamic_keymap_set_*` returns -1 without storing for an index at or above the entry count, else writes the entry to its EEPROM block. | `nvm_dynamic_keymap.c` 313-384 |
+| Reply | Byte 0 is the status: `00` stored, `FF` (-1) refused. The rest is the request, unchanged. | `vial.c` 263, 281, 299, 318 |
+| Firewall | While locked, Vial replaces `QK_BOOT` with 0 in some fields only: every tap dance keycode, the combo output, the key override replacement, both alt repeat keycodes. | `vial.c` 80-84, 259-262, 280, 298, 316-317 |
+| Feature off | The case is compiled out: the packet comes back unchanged, byte 0 `FE`. | `vial.c` 247, 268, 286, 304 |
+| While an unlock is in progress | Skipped and echoed unchanged (byte 0 `FE`). | `via.c` 215-223 |
+
+vile checks byte 0 (`00`) and the echo of bytes 1-31, then reads the entry
+back with the matching get (`FE 0D 01/03/05/07`). It refuses the firmware
+and reset group `0x7C00`-`0x7C03` in every keycode word of an entry (not
+the tapping term or the layer mask), as a new value and as a value it would
+overwrite: Vial's firewall covers only `QK_BOOT` and only some fields.
+
+Vector: combo 4, `KC_F21 + KC_F22 -> KC_F23` (`keycodes.h` 215-217):
+request `FE 0D 04 04 70 00 71 00 00 00 00 00 72 00`, reply the same with
+byte 0 `00`.
+
+### `vial_qmk_settings_set` (`FE 0B`)
+
+| Part | Layout | Source |
+| --- | --- | --- |
+| Command ID | `FE 0B` | `vial.h` 48 |
+| Request | `FE 0B QL QH` then the value at msg[4], little-endian, at the setting's width; rest zero. | `vial.c` 216-218 |
+| Storage | The setting's `set` copies `sz` bytes into `QS` and saves it to EEPROM; a bit setting keeps bit 0 of the byte sent; the magic setting keeps bits 0-9 and calls `eeconfig_update_keymap`. An unknown QSID returns -1. | `qmk_settings.c` 112-175, 269-286 |
+| Reply | Byte 0 is the status, `00` or `FF`; the rest is the request. | `vial.c` 218 |
+| Without QMK settings | Compiled out: echoed unchanged, byte 0 `FE`. | `vial.c` 209 |
+
+Types, from `protos[]` (`qmk_settings.c` 46-73) and `qmk_settings_t`
+(`qmk_settings.h` 104-128). vile writes only these, and only values that
+read back unchanged:
+
+| QSID | Type | Values |
+| --- | --- | --- |
+| 1, 3, 5, 20 | `uint8_t` | 0-255 |
+| 2, 4, 6, 7, 9-19, 25, 27 | `uint16_t` | 0-65535 |
+| 22, 23, 24, 26 | one bit of `tapping_v2` | 0-1 |
+| 21 | magic keymap flags | 0-1023 (bits 0-9) |
+
+`vial_qmk_settings_reset` (`FE 0C`) stays excluded. vile reads each setting
+back with `vial_qmk_settings_get` (`FE 0A`).
+
+Vector: QSID 7 (tapping term) = 200: request `FE 0B 07 00 C8 00`, reply
+`00 0B 07 00 C8 00`, then zero bytes.

@@ -186,3 +186,148 @@ fn the_harness_refuses_a_write_outside_the_allowlist() {
         assert_eq!(fw.eeprom(), before);
     }
 }
+
+/// Every stored value, as a plan sees it, read with the reader's own
+/// requests.
+#[cfg(not(vile_fw_unavailable))]
+fn stored(
+    t: &mut dyn ReadTransport,
+) -> std::collections::BTreeMap<vile_plan::Field, vile_plan::Value> {
+    let s = vile_device::read_snapshot(
+        t,
+        vile_device::Connection::default(),
+        vile_device::ReadLimits::default(),
+    )
+    .unwrap();
+    vile_plan::Image::from_snapshot(&s).unwrap().values
+}
+
+/// Combo 4: KC_F21 + KC_F22 -> KC_F23.
+const COMBO_F21_F22: [u8; 10] = [0x70, 0, 0x71, 0, 0, 0, 0, 0, 0x72, 0];
+
+#[test]
+fn entry_and_setting_writes_store_and_answer_as_the_simulator_does() {
+    if harness_missing() {
+        return;
+    }
+    #[cfg(not(vile_fw_unavailable))]
+    {
+        use vile_device::write::EntryKind;
+        use vile_fw::{Firmware, FirmwareTransport};
+        let sim = vile_sim::shared(owner());
+        let mut st = vile_sim::SimTransport::new(sim.clone());
+        let state = sim.lock().unwrap().state().clone();
+        let mut ft = FirmwareTransport::new(
+            Firmware::seeded(&Profile::named("corne-owner"), &state).unwrap(),
+        );
+        assert_eq!(stored(&mut ft), stored(&mut st));
+        let entry = |k, i, b: &[u8]| WriteRequest::set_entry(k, i, b).unwrap();
+        let setting = |q, v| WriteRequest::set_setting(q, v).unwrap();
+        // (write, status byte the firmware returns)
+        let script = [
+            (entry(EntryKind::Combo, 4, &COMBO_F21_F22), 0x00),
+            // Overwrite combo 0, which corne.vil sets.
+            (
+                entry(
+                    EntryKind::Combo,
+                    0,
+                    &[0x16, 0x4b, 0x0b, 0x48, 0, 0, 0, 0, 0x73, 0],
+                ),
+                0x00,
+            ),
+            // Index 31 is the last; 32 is refused with -1, nothing stored
+            // (nvm_dynamic_keymap.c 335-337).
+            (entry(EntryKind::Combo, 31, &COMBO_F21_F22), 0x00),
+            (entry(EntryKind::Combo, 32, &COMBO_F21_F22), 0xff),
+            (
+                entry(
+                    EntryKind::TapDance,
+                    0,
+                    &[0x04, 0, 0x05, 0, 0x06, 0, 0x07, 0, 0x00, 0x7c],
+                ),
+                0x00,
+            ),
+            (
+                entry(
+                    EntryKind::KeyOverride,
+                    1,
+                    &[0x04, 0, 0x05, 0, 0x0f, 0x00, 0x02, 0x00, 0x00, 0x07],
+                ),
+                0x00,
+            ),
+            (
+                entry(EntryKind::AltRepeatKey, 2, &[0x04, 0, 0x05, 0, 0x02, 0x08]),
+                0x00,
+            ),
+            (entry(EntryKind::AltRepeatKey, 32, &[0; 6]), 0xff),
+            (setting(7, 200), 0x00),
+            (setting(20, 3), 0x00),
+            (setting(1, 0xff), 0x00),
+            (setting(22, 1), 0x00),
+            (setting(23, 1), 0x00),
+            (setting(22, 0), 0x00),
+            (setting(21, 0x3ff), 0x00),
+            (setting(21, 0x005), 0x00),
+            (setting(27, 0xffff), 0x00),
+        ];
+        for (w, status) in script {
+            let (a, b) = (ft.write(w).unwrap(), st.write(w).unwrap());
+            assert_eq!(a, b, "{w:?}");
+            let mut want = w.payload();
+            want[0] = status;
+            assert_eq!(a, want, "{w:?}");
+            assert_eq!(stored(&mut ft), stored(&mut st), "{w:?}");
+        }
+        // Persistent, and equal to the simulator after a reboot.
+        ft.firmware.reboot();
+        assert_eq!(stored(&mut ft), stored(&mut st));
+        assert_eq!(ft.firmware.side_effects(), (0, 0));
+
+        // During an unlock both skip the write and echo it (via.c 215-223).
+        let before = ft.firmware.eeprom();
+        ft.firmware.set_unlock_in_progress(true);
+        sim.lock().unwrap().state_mut().unlock_in_progress = true;
+        for w in [entry(EntryKind::Combo, 5, &COMBO_F21_F22), setting(7, 175)] {
+            let (a, b) = (ft.write(w).unwrap(), st.write(w).unwrap());
+            assert_eq!(a, w.payload(), "{w:?}");
+            assert_eq!(b, w.payload(), "{w:?}");
+        }
+        assert_eq!(ft.firmware.eeprom(), before);
+    }
+}
+
+#[test]
+fn a_firmware_without_the_feature_echoes_the_write_as_the_simulator_does() {
+    if harness_missing() {
+        return;
+    }
+    #[cfg(not(vile_fw_unavailable))]
+    {
+        use vile_device::write::EntryKind;
+        use vile_fw::{Firmware, FirmwareTransport};
+        // crkbd-vial-reduced: no combos, tap dance, key overrides, alt
+        // repeat keys or QMK settings; the handlers are compiled out.
+        let profile = Profile::named("crkbd-vial-reduced");
+        let sim = vile_sim::shared(SimKeyboard::factory(profile.clone()));
+        let mut st = vile_sim::SimTransport::new(sim.clone());
+        let mut ft = FirmwareTransport::new(Firmware::erased("crkbd-vial-reduced", 0xff));
+        ft.firmware.reboot();
+        let before = ft.firmware.eeprom();
+        for w in [
+            WriteRequest::set_entry(EntryKind::Combo, 0, &COMBO_F21_F22).unwrap(),
+            WriteRequest::set_entry(EntryKind::TapDance, 0, &[0; 10]).unwrap(),
+            WriteRequest::set_entry(EntryKind::KeyOverride, 0, &[0; 10]).unwrap(),
+            WriteRequest::set_entry(EntryKind::AltRepeatKey, 0, &[0; 6]).unwrap(),
+            WriteRequest::set_setting(7, 200).unwrap(),
+        ] {
+            let (a, b) = (ft.write(w).unwrap(), st.write(w).unwrap());
+            assert_eq!(a, w.payload(), "{w:?}");
+            assert_eq!(b, w.payload(), "{w:?}");
+            assert_eq!(
+                w.validate_reply(&a),
+                Err(vile_device::write::WriteReplyError::Status(0xfe))
+            );
+        }
+        assert_eq!(ft.firmware.eeprom(), before);
+    }
+}

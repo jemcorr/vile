@@ -22,7 +22,7 @@ use serde::Deserialize;
 use vile_core::{Document, Slot};
 use vile_device::backend::identify_into;
 use vile_device::protocol::{self, ReadRequest, VIAL_PREFIX};
-use vile_device::write::{self, WriteRequest, WriteTransport};
+use vile_device::write::{self, EntryKind, WriteRequest, WriteTransport};
 use vile_device::{DeviceBackend, DeviceDescriptor, ReadTransport, TransportError};
 
 /// Firmware capacities and build flags of a profile, with a citation for each.
@@ -575,8 +575,9 @@ impl SimKeyboard {
             // big-endian keycode unless the address is out of range; the
             // buffer is returned untouched.
             write::SET_KEYCODE => {
-                let (layer, row, col, code) =
-                    write::decode(&msg).expect("checked by allowed()").key();
+                let (layer, row, col, code) = write::decode(&msg)
+                    .and_then(WriteRequest::key)
+                    .expect("checked by allowed()");
                 let (layer, row, col) = (usize::from(layer), usize::from(row), usize::from(col));
                 if layer < usize::from(c.layers)
                     && row < self.profile.rows
@@ -660,6 +661,24 @@ impl SimKeyboard {
                 }
             }
             0x0a => {}
+            // vial.c 216-221, qmk_settings.c 269-286: store the value at
+            // the setting's width; status 0, or -1 for a QSID the firmware
+            // lacks. Compiled out without QMK settings: echoed.
+            write::SETTINGS_SET if c.settings.is_some() => {
+                let (qsid, value) = write::decode(msg)
+                    .and_then(WriteRequest::setting)
+                    .expect("checked by allowed()");
+                let listed = c.settings.iter().flatten().any(|q| *q == qsid);
+                match self.state.settings.get_mut(&qsid) {
+                    Some(stored) if listed => {
+                        let width = stored.len();
+                        stored.copy_from_slice(&value.to_le_bytes()[..width]);
+                        msg[0] = 0;
+                    }
+                    _ => msg[0] = 0xff,
+                }
+            }
+            write::SETTINGS_SET => {}
             0x0d => self.dynamic(msg),
             other => unreachable!("read set admitted Vial 0x{other:02x}"),
         }
@@ -706,6 +725,50 @@ impl SimKeyboard {
             }
             // A disabled feature's getter is compiled out: the packet is echoed.
             0x01 | 0x03 | 0x05 | 0x07 => {}
+            // vial.c 255-321, nvm_dynamic_keymap.c 313-384: store the
+            // entry, status 0; -1 and nothing stored for an index at or
+            // above the count. Compiled out when the feature is off.
+            0x02 | 0x04 | 0x06 | 0x08 => {
+                let (kind, _, bytes) = write::decode(msg)
+                    .and_then(WriteRequest::entry)
+                    .expect("checked by allowed()");
+                let state = &mut self.state;
+                let slot: Option<&mut [u8]> = match kind {
+                    EntryKind::TapDance if c.tap_dance > 0 => Some(
+                        state
+                            .tap_dance
+                            .get_mut(index)
+                            .map_or(&mut [][..], |e| &mut e[..]),
+                    ),
+                    EntryKind::Combo if c.combo > 0 => Some(
+                        state
+                            .combo
+                            .get_mut(index)
+                            .map_or(&mut [][..], |e| &mut e[..]),
+                    ),
+                    EntryKind::KeyOverride if c.key_override > 0 => Some(
+                        state
+                            .key_override
+                            .get_mut(index)
+                            .map_or(&mut [][..], |e| &mut e[..]),
+                    ),
+                    EntryKind::AltRepeatKey if c.alt_repeat_key > 0 => Some(
+                        state
+                            .alt_repeat_key
+                            .get_mut(index)
+                            .map_or(&mut [][..], |e| &mut e[..]),
+                    ),
+                    _ => None,
+                };
+                match slot {
+                    None => {}
+                    Some([]) => msg[0] = 0xff,
+                    Some(stored) => {
+                        stored.copy_from_slice(&bytes);
+                        msg[0] = 0;
+                    }
+                }
+            }
             other => unreachable!("read set admitted dynamic op 0x{other:02x}"),
         }
     }
