@@ -1,0 +1,21 @@
+[package]
+name = "vile-fw"
+description = "Test-only host build of vial-qmk's protocol code behind ReadTransport; GPL-combined, never shipped"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+build = "build.rs"
+links = "vilefw"
+
+[dependencies]
+vile-core = { path = "../vile-core" }
+vile-device = { path = "../vile-device" }
+vile-sim = { path = "../vile-sim" }
+
+[dev-dependencies]
+serde_json = "=1.0.154"
+
+[build-dependencies]
+cc = "=1.9.0"

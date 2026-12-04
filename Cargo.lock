@@ -4453,6 +4453,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "vile-fw"
+version = "0.4.0"
+dependencies = [
+ "cc",
+ "serde_json",
+ "vile-core",
+ "vile-device",
+ "vile-sim",
+]
+
+[[package]]
 name = "vile-session"
 version = "0.4.0"
 dependencies = [
