@@ -60,7 +60,7 @@ pub enum Command {
         #[command(subcommand)]
         op: LayerCommand,
     },
-    /// Read-only commands for a connected Vial keyboard; none writes to it
+    /// Commands for a connected Vial keyboard; only `write-key` writes
     Device {
         #[command(subcommand)]
         op: DeviceCommand,
@@ -93,6 +93,31 @@ pub enum DeviceCommand {
         /// Print JSON
         #[arg(long)]
         json: bool,
+    },
+    /// Write one basic keycode to one key on an unreachable, all-KC_TRNS
+    /// test layer. Without --approve, prints the plan and its digest and
+    /// sends no write
+    WriteKey {
+        /// The interface to write, as `vile device list` prints it
+        #[arg(long)]
+        path: Option<String>,
+        #[arg(long)]
+        layer: u8,
+        /// Matrix row
+        #[arg(long)]
+        row: u8,
+        /// Matrix column
+        #[arg(long)]
+        col: u8,
+        /// A basic keycode as Vial writes it, such as KC_F24 or KC_TRNS
+        #[arg(long)]
+        code: String,
+        /// New directory for the recovery journal; must not exist
+        #[arg(long, value_name = "DIR")]
+        journal: PathBuf,
+        /// The plan digest printed by the run without --approve
+        #[arg(long, value_name = "DIGEST")]
+        approve: Option<String>,
     },
 }
 

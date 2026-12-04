@@ -81,3 +81,141 @@ fn reduced_firmware_compares_as_unsupported() {
         .success()
         .stdout(contains("\"unsupported_by_device\""));
 }
+
+/// The digest a `write-key` run without --approve printed.
+fn digest(stdout: &[u8]) -> String {
+    let text = String::from_utf8_lossy(stdout);
+    text.lines()
+        .find_map(|l| l.strip_prefix("Plan digest: "))
+        .expect("a plan digest")
+        .to_string()
+}
+
+fn write_key(sim: &str, code: &str, journal: &std::path::Path) -> Command {
+    let mut cmd = vile(sim);
+    cmd.args([
+        "device",
+        "write-key",
+        "--layer",
+        "5",
+        "--row",
+        "0",
+        "--col",
+        "1",
+        "--code",
+        code,
+        "--journal",
+    ])
+    .arg(journal);
+    cmd
+}
+
+#[test]
+fn write_key_reviews_then_writes_one_key_with_a_journal() {
+    let dir = tempfile::tempdir().unwrap();
+    let journal = dir.path().join("journal");
+    let review = write_key(&owner(), "KC_F24", &journal)
+        .assert()
+        .success()
+        .stdout(contains("Change: layer 5 r0c1: KC_TRNS -> KC_F24"))
+        .stdout(contains("--approve"))
+        .stdout(contains("0 write(s)"));
+    let digest = digest(&review.get_output().stdout);
+    assert!(!journal.exists(), "a review creates nothing");
+
+    write_key(&owner(), "KC_F24", &journal)
+        .args(["--approve", &digest])
+        .assert()
+        .success()
+        .stdout(contains("Write: verified by read-back."))
+        .stdout(contains("layer 5 r0c1: verified"))
+        .stdout(contains(", 1 write(s)."))
+        .stdout(contains("Synchronized"));
+    let events = std::fs::read_to_string(journal.join("events.jsonl")).unwrap();
+    assert!(events.contains("\"intent\"") && events.contains("\"verified\""));
+    assert!(journal.join("backup.vil").exists());
+
+    // The journal directory must be new.
+    write_key(&owner(), "KC_F24", &journal)
+        .args(["--approve", &digest])
+        .assert()
+        .failure()
+        .stderr(contains("exists"));
+}
+
+#[test]
+fn write_key_restores_the_original_value() {
+    // A keyboard that holds KC_F24 at layer 5 r0c1, as after the write.
+    let dir = tempfile::tempdir().unwrap();
+    let mut vil: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(fixture("corne.vil")).unwrap()).unwrap();
+    vil["layout"][5][0][1] = "KC_F24".into();
+    let file = dir.path().join("after.vil");
+    std::fs::write(&file, serde_json::to_vec(&vil).unwrap()).unwrap();
+    let sim = format!("corne-owner={}", file.display());
+    let journal = dir.path().join("restore");
+    let review = write_key(&sim, "KC_TRNS", &journal)
+        .assert()
+        .success()
+        .stdout(contains("Change: layer 5 r0c1: KC_F24 -> KC_TRNS"));
+    let digest = digest(&review.get_output().stdout);
+    write_key(&sim, "KC_TRNS", &journal)
+        .args(["--approve", &digest])
+        .assert()
+        .success()
+        .stdout(contains("Synchronized"));
+}
+
+#[test]
+fn write_key_refuses_a_stale_or_wrong_approval() {
+    let dir = tempfile::tempdir().unwrap();
+    let journal = dir.path().join("journal");
+    write_key(&owner(), "KC_F24", &journal)
+        .args(["--approve", "0000"])
+        .assert()
+        .failure()
+        .stderr(contains("nothing was written"));
+    assert!(!journal.exists());
+}
+
+#[test]
+fn write_key_refuses_everything_outside_a_test_layer_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let j = dir.path().join("j");
+    let run = |layer: &str, row: &str, col: &str, code: &str| {
+        let mut cmd = vile(&owner());
+        cmd.args([
+            "device",
+            "write-key",
+            "--layer",
+            layer,
+            "--row",
+            row,
+            "--col",
+            col,
+            "--code",
+            code,
+            "--journal",
+        ])
+        .arg(&j);
+        cmd.assert().failure()
+    };
+    // Layer 0 holds real keys and is reachable.
+    run("0", "0", "1", "KC_F24").stderr(contains("not a test layer"));
+    // Layer 1 is reachable through TO(1) on layer 0.
+    run("1", "0", "1", "KC_F24").stderr(contains("not a test layer"));
+    // Not a basic keycode.
+    run("5", "0", "1", "MO(1)").stderr(contains("not a basic keycode"));
+    // A matrix position the layout does not use.
+    let vil: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(fixture("corne.vil")).unwrap()).unwrap();
+    let (row, col) = (0..8)
+        .flat_map(|r| (0..7).map(move |c| (r, c)))
+        .find(|&(r, c)| vil["layout"][5][r][c] == -1)
+        .unwrap();
+    run("5", &row.to_string(), &col.to_string(), "KC_F24")
+        .stderr(contains("not a key of the layout"));
+    // No layer 10.
+    run("10", "0", "1", "KC_F24").stderr(contains("no layer 10"));
+    assert!(!j.exists(), "a refusal creates nothing");
+}

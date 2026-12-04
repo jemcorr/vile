@@ -1,6 +1,8 @@
-//! `vile device`: list, read and compare connected Vial keyboards. Every
-//! command is read-only; vile-device cannot build a write, unlock, lock,
-//! reset, save or bootloader request.
+//! `vile device`: list, read and compare connected Vial keyboards, and
+//! `write-key`, the one command that writes: one basic keycode to one key on
+//! an unreachable, all-KC_TRNS test layer, after review and approval, with a
+//! recovery journal. vile-device cannot build an unlock, lock, reset, save or
+//! bootloader request.
 use std::io::Write;
 use std::path::Path;
 
@@ -69,6 +71,27 @@ pub fn run(op: DeviceCommand, backend: &mut dyn DeviceBackend, out: &mut dyn Wri
         DeviceCommand::Compare { file, path, json } => {
             compare_file(backend, &file, path.as_deref(), json, out)
         }
+        DeviceCommand::WriteKey {
+            path,
+            layer,
+            row,
+            col,
+            code,
+            journal,
+            approve,
+        } => crate::write_key::run(
+            backend,
+            &crate::write_key::Request {
+                path,
+                layer,
+                row,
+                col,
+                code,
+                journal,
+                approve,
+            },
+            out,
+        ),
     }
 }
 

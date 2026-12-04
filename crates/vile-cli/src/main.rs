@@ -2,6 +2,7 @@
 
 mod args;
 mod device;
+mod write_key;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;

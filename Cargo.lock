@@ -4425,6 +4425,7 @@ dependencies = [
  "tempfile",
  "vile-core",
  "vile-device",
+ "vile-plan",
  "vile-sim",
 ]
 
