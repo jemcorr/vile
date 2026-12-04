@@ -1,5 +1,17 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+
+- Keys no longer edit the layout while a dialog is open, including while a
+  write to the keyboard runs (`524bef7`).
+- Focus stays in a dialog when the focused button disappears, and returns to
+  the board when the control that opened the dialog is gone (`3d7f40e`).
+- Enter on the "Swap with…" target swaps without opening "Type a keycode"
+  (`a85d029`).
+- A hidden toast's buttons are out of the Tab order (`e1f79c9`).
+
 ## [0.5.0] - 2026-12-04
 
 vile now talks to Vial keyboards over USB: it reads a keyboard's whole
