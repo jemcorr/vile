@@ -20,16 +20,23 @@ pub enum Section {
     AltRepeatKeys,
     /// QMK settings.
     Settings,
+    Encoders,
+    LayoutOptions,
+    /// The whole macro buffer.
+    Macros,
 }
 
 impl Section {
-    pub const ALL: [Section; 6] = [
+    pub const ALL: [Section; 9] = [
         Section::Keymap,
         Section::Combos,
         Section::TapDance,
         Section::KeyOverrides,
         Section::AltRepeatKeys,
         Section::Settings,
+        Section::Encoders,
+        Section::LayoutOptions,
+        Section::Macros,
     ];
 
     /// The section's name in review text.
@@ -41,6 +48,9 @@ impl Section {
             Section::KeyOverrides => "key overrides",
             Section::AltRepeatKeys => "alt repeat keys",
             Section::Settings => "settings",
+            Section::Encoders => "encoders",
+            Section::LayoutOptions => "layout options",
+            Section::Macros => "macros",
         }
     }
 
@@ -53,7 +63,9 @@ impl Section {
             Domain::KeyOverride => Some(Section::KeyOverrides),
             Domain::AltRepeatKey => Some(Section::AltRepeatKeys),
             Domain::Settings => Some(Section::Settings),
-            _ => None,
+            Domain::Encoders => Some(Section::Encoders),
+            Domain::LayoutOptions => Some(Section::LayoutOptions),
+            Domain::Macros => Some(Section::Macros),
         }
     }
 
@@ -69,6 +81,9 @@ impl Section {
                 Section::KeyOverrides => doc.key_override.is_some(),
                 Section::AltRepeatKeys => doc.alt_repeat_key.is_some(),
                 Section::Settings => doc.settings.is_some(),
+                Section::Encoders => doc.encoder_layout.is_some(),
+                Section::LayoutOptions => doc.layout_options >= 0,
+                Section::Macros => !doc.macros.is_empty(),
             })
             .collect()
     }
@@ -133,7 +148,9 @@ pub fn check_test_layer(
 /// every layout key of the keyboard takes their value; positions outside
 /// the layout keep the keyboard's. Entries: their whole list of that type.
 /// Settings: every setting they list; the others keep the keyboard's
-/// value. `theirs` must be of this keyboard (its UID) and use the
+/// value. Encoders: every encoder the definition declares takes their
+/// value. Layout options: their value. Macros: all of theirs, as one
+/// buffer. `theirs` must be of this keyboard (its UID) and use the
 /// keyboard's Vial and VIA protocols (keycode numbering depends on them);
 /// for the keymap it must have the keyboard's layer count and matrix.
 pub fn with_sections(
@@ -210,6 +227,56 @@ pub fn with_sections(
                     }
                 }
                 staged.settings = Some(merged);
+            }
+            Section::Encoders => {
+                let theirs_enc = theirs
+                    .encoder_layout
+                    .as_ref()
+                    .ok_or_else(|| missing("encoder_layout"))?;
+                let mine = staged.encoder_layout.as_mut().ok_or_else(|| {
+                    refuse(
+                        ErrorKind::Incompatible,
+                        "the keyboard has no encoders; nothing was written".into(),
+                    )
+                })?;
+                if mine.len() != theirs_enc.len()
+                    || mine.iter().zip(theirs_enc).any(|(a, b)| a.len() != b.len())
+                {
+                    return Err(refuse(
+                        ErrorKind::Incompatible,
+                        format!(
+                            "{label} has another encoder count or layer count than the keyboard; nothing was written"
+                        ),
+                    ));
+                }
+                for (layer, other) in mine.iter_mut().zip(theirs_enc) {
+                    for (pair, other_pair) in layer.iter_mut().zip(other) {
+                        for (slot, other_slot) in pair.iter_mut().zip(other_pair) {
+                            if let (Slot::Key(_), Slot::Key(k)) = (&*slot, other_slot) {
+                                *slot = Slot::Key(*k);
+                            }
+                        }
+                    }
+                }
+            }
+            Section::LayoutOptions => {
+                if theirs.layout_options < 0 {
+                    return Err(missing("layout_options"));
+                }
+                staged.layout_options = theirs.layout_options;
+            }
+            Section::Macros => {
+                if theirs.macros.len() != staged.macros.len() {
+                    return Err(refuse(
+                        ErrorKind::Incompatible,
+                        format!(
+                            "{label} has {} macros and the keyboard {}; nothing was written",
+                            theirs.macros.len(),
+                            staged.macros.len()
+                        ),
+                    ));
+                }
+                staged.macros = theirs.macros.clone();
             }
         }
     }

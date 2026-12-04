@@ -70,6 +70,9 @@ pub enum Target {
         file: PathBuf,
         sections: Vec<Section>,
     },
+    /// Every field the run journaled in `dir` planned, back to the value its
+    /// backup holds; other fields keep what the keyboard holds.
+    Journal { dir: PathBuf },
     /// Sections of a document in memory (the app's open layout), named
     /// `label` in messages.
     Document {
@@ -468,16 +471,123 @@ fn sorted(sections: &[Section]) -> Vec<Section> {
 }
 
 fn scope(sections: &[Section]) -> Progress {
-    let mut skipped: Vec<String> = Section::ALL
+    let skipped: Vec<String> = Section::ALL
         .iter()
         .filter(|s| !sections.contains(s))
         .map(|s| s.name().to_string())
         .collect();
-    skipped.extend(["encoders", "macros", "layout options"].map(String::from));
     Progress::Scope {
         chosen: sections.to_vec(),
         skipped,
     }
+}
+
+fn plan_error(e: vile_plan::PlanError) -> ApplyError {
+    let kind = match e {
+        vile_plan::PlanError::Snapshot(_) => ErrorKind::Read,
+        vile_plan::PlanError::DeviceChanged(_) => ErrorKind::Changed,
+        vile_plan::PlanError::Staged(_) => ErrorKind::Incompatible,
+    };
+    ApplyError::new(kind, format!("no plan: {e}"))
+}
+
+/// The keyboard's document, a fresh read and the plan for a file, document
+/// or key target.
+fn staged_plan(
+    io: &mut Io,
+    connection: &Connection,
+    req: &Request,
+    progress: &mut dyn FnMut(Progress),
+) -> Result<(Document, Snapshot, Plan), ApplyError> {
+    let baseline = read(io, connection)?;
+    let doc = document_of(&baseline)?;
+    let staged = match &req.target {
+        Target::Key {
+            layer,
+            row,
+            col,
+            code,
+        } => {
+            let (l, r, c) = (usize::from(*layer), usize::from(*row), usize::from(*col));
+            check_test_layer(&doc, l, r, c)?;
+            let code: Keycode = doc
+                .catalog()
+                .parse(code)
+                .map_err(|e| ApplyError::new(ErrorKind::Refused, format!("{code}: {e:?}")))?;
+            let mut staged = doc.clone();
+            staged.layout[l][r][c] = Slot::Key(code);
+            staged
+        }
+        Target::File { file, sections } => {
+            let sections = sorted(sections);
+            let (theirs, _) = Document::load(file).map_err(|e| {
+                ApplyError::new(
+                    ErrorKind::Incompatible,
+                    format!("cannot load {}: {e:?}", file.display()),
+                )
+            })?;
+            let staged = with_sections(&doc, &theirs, &file.display().to_string(), &sections)?;
+            progress(scope(&sections));
+            staged
+        }
+        Target::Journal { .. } => unreachable!("planned by restore_plan"),
+        Target::Document {
+            doc: theirs,
+            label,
+            sections,
+        } => {
+            let sections = sorted(sections);
+            let staged = with_sections(&doc, theirs, label, &sections)?;
+            progress(scope(&sections));
+            staged
+        }
+    };
+    let fresh = read(io, connection)?;
+    let planned = plan(
+        &baseline,
+        Staged::Document(&staged),
+        &fresh,
+        &BTreeMap::new(),
+    )
+    .map_err(plan_error)?;
+    Ok((doc, fresh, planned))
+}
+
+/// The plan that writes back, from the journal in `dir`, every field its
+/// run planned, against a consistent read that need not decode (a macro
+/// buffer cut off mid-write does not). The document for review text is
+/// the journal's `backup.vil`, else the read's.
+fn restore_plan(
+    io: &mut Io,
+    connection: &Connection,
+    dir: &Path,
+) -> Result<(Document, Snapshot, Plan), ApplyError> {
+    let record = load(dir).map_err(|e| {
+        ApplyError::new(
+            ErrorKind::Journal,
+            format!(
+                "cannot read the journal in {}: {}",
+                dir.display(),
+                chain(&e)
+            ),
+        )
+    })?;
+    let fresh = read_snapshot(io, connection.clone(), ReadLimits::default()).map_err(|e| {
+        ApplyError::new(ErrorKind::Read, format!("reading the keyboard failed: {e}"))
+    })?;
+    if !fresh.consistent {
+        return Err(ApplyError::new(
+            ErrorKind::Read,
+            "the keyboard changed between the two passes of the read; nothing was written",
+        ));
+    }
+    check_locked(&fresh)?;
+    let doc = match Document::load(&dir.join("backup.vil")) {
+        Ok((doc, _)) => doc,
+        Err(_) => document_of(&fresh)?,
+    };
+    let planned = vile_plan::restore(&record, &fresh).map_err(plan_error)?;
+    Ok((doc, fresh, planned))
 }
 
 /// A review that can be approved: the open writer, both reads and the plan.
@@ -514,63 +624,10 @@ pub fn review(
 
     // Baseline, then the document the user wants, then a fresh read to
     // plan against.
-    let baseline = read(&mut io, &connection)?;
-    let doc = document_of(&baseline)?;
-    let staged = match &req.target {
-        Target::Key {
-            layer,
-            row,
-            col,
-            code,
-        } => {
-            let (l, r, c) = (usize::from(*layer), usize::from(*row), usize::from(*col));
-            check_test_layer(&doc, l, r, c)?;
-            let code: Keycode = doc
-                .catalog()
-                .parse(code)
-                .map_err(|e| ApplyError::new(ErrorKind::Refused, format!("{code}: {e:?}")))?;
-            let mut staged = doc.clone();
-            staged.layout[l][r][c] = Slot::Key(code);
-            staged
-        }
-        Target::File { file, sections } => {
-            let sections = sorted(sections);
-            let (theirs, _) = Document::load(file).map_err(|e| {
-                ApplyError::new(
-                    ErrorKind::Incompatible,
-                    format!("cannot load {}: {e:?}", file.display()),
-                )
-            })?;
-            let staged = with_sections(&doc, &theirs, &file.display().to_string(), &sections)?;
-            progress(scope(&sections));
-            staged
-        }
-        Target::Document {
-            doc: theirs,
-            label,
-            sections,
-        } => {
-            let sections = sorted(sections);
-            let staged = with_sections(&doc, theirs, label, &sections)?;
-            progress(scope(&sections));
-            staged
-        }
+    let (doc, fresh, planned) = match &req.target {
+        Target::Journal { dir } => restore_plan(&mut io, &connection, dir)?,
+        _ => staged_plan(&mut io, &connection, req, progress)?,
     };
-    let fresh = read(&mut io, &connection)?;
-    let planned = plan(
-        &baseline,
-        Staged::Document(&staged),
-        &fresh,
-        &BTreeMap::new(),
-    )
-    .map_err(|e| {
-        let kind = match e {
-            vile_plan::PlanError::Snapshot(_) => ErrorKind::Read,
-            vile_plan::PlanError::DeviceChanged(_) => ErrorKind::Changed,
-            vile_plan::PlanError::Staged(_) => ErrorKind::Incompatible,
-        };
-        ApplyError::new(kind, format!("no plan: {e}"))
-    })?;
     let digest = planned.digest();
     let catalog = doc.catalog();
     let changes: Vec<Change> = planned
@@ -578,11 +635,12 @@ pub fn review(
         .iter()
         .map(|step| {
             let field = step.op.field;
+            let (from, to) = describe::change(&catalog, &step.op);
             Change {
                 field: field.name(),
                 section: Section::of(field.domain()),
-                from: describe::value(&catalog, field, &step.op.from),
-                to: describe::value(&catalog, field, &step.op.to),
+                from,
+                to,
                 keycode: matches!(step.op.to, Value::Keycode(_)),
                 unlock: op_needs_unlock(&step.op),
             }
@@ -623,7 +681,7 @@ pub fn review(
             unlock: false,
         });
     }
-    let shape = Image::from_snapshot(&fresh)
+    let shape = Image::from_consistent_read(&fresh)
         .map_err(|e| ApplyError::new(ErrorKind::Read, e.to_string()))?
         .shape;
     // The writer's refusals, before anything is approved, journaled or sent.
@@ -659,7 +717,7 @@ pub fn review(
     } else if req.unlock == UnlockMode::Required && gated.is_empty() {
         review.blocked = Some(ApplyError::new(
             ErrorKind::Refused,
-            "--unlock is for plans with a firmware or reset keycode, and this plan has none; run again without it. Nothing was written",
+            "--unlock is for plans with a firmware or reset keycode or a macro buffer write, and this plan has neither; run again without it. Nothing was written",
         ));
     } else if !gated.is_empty() {
         let status = unlock::status(&mut io)
@@ -931,6 +989,14 @@ impl Reviewed {
                 lines
             }
         };
+        let mut write = write;
+        if let Some(buffer @ vile_plan::MacroBuffer::Interrupted { .. }) = &rec.macro_buffer {
+            write.push(format!(
+                "Macros: {} (vile device restore --from {}).",
+                buffer.describe(),
+                journal_dir.display()
+            ));
+        }
         Ok(Verdict {
             fields,
             unplanned: rec.unplanned_changes.iter().map(|f| f.name()).collect(),

@@ -1,6 +1,6 @@
 //! Review text: stored values and unlock keys as people read them.
 use vile_core::{Catalog, Document, Keycode, Slot};
-use vile_plan::{Field, Value};
+use vile_plan::{Field, MacroStep, Operation, Value};
 
 /// The unlock keys as `r0c0 (KC_TAB on layer 0)`: matrix position and
 /// layer-0 keycode.
@@ -72,4 +72,32 @@ pub fn value(catalog: &Catalog, field: Field, value: &Value) -> String {
         }
         (field, value) => vile_plan::show(field, value),
     }
+}
+
+/// One step as review text, `(from, to)`. A macro buffer step names the
+/// bytes it writes or the validity byte, never macro content.
+pub fn change(catalog: &Catalog, op: &Operation) -> (String, String) {
+    if let (Field::Macros, Value::Bytes(a), Value::Bytes(b)) = (op.field, &op.from, &op.to) {
+        return match vile_plan::macros::step(a, b, a.len()) {
+            Ok(MacroStep::Validity { from, to }) => (
+                format!("validity byte 0x{from:02x}"),
+                format!(
+                    "0x{to:02x}{}",
+                    match to {
+                        0 => " (macros play)",
+                        _ => " (no macro plays)",
+                    }
+                ),
+            ),
+            Ok(MacroStep::Bytes { offset, bytes }) => (
+                format!("bytes {offset}-{}", offset + bytes.len() - 1),
+                format!("{} new bytes", bytes.len()),
+            ),
+            Err(e) => (format!("{} bytes", a.len()), format!("not writable: {e}")),
+        };
+    }
+    (
+        value(catalog, op.field, &op.from),
+        value(catalog, op.field, &op.to),
+    )
 }

@@ -371,7 +371,10 @@ fn present_sections_follow_the_document() {
             Section::Keymap,
             Section::TapDance,
             Section::KeyOverrides,
-            Section::AltRepeatKeys
+            Section::AltRepeatKeys,
+            Section::Encoders,
+            Section::LayoutOptions,
+            Section::Macros
         ]
     );
 }
