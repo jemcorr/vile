@@ -1344,7 +1344,7 @@
         /><button onclick={() => (ui.mode = "normal")}>Cancel <kbd>Esc</kbd></button>
       </div>
     </div>{/if}
-  <div class="toast" class:shown={toastVisible || busyShown} role="status" aria-live="polite">
+  <div class="toast" class:shown={toastVisible || busyShown} role="status" aria-live="polite" inert={!(toastVisible || busyShown)}>
     <span title={busy ? undefined : ui.messageDetail || undefined}>{busy ? "Working…" : ui.message}</span>{#if ui.messageAction}<button class="toast-action" onclick={runToastAction}>{ui.messageAction.label}</button>{/if}{#if ui.messageError || ui.messageSticky}<button class="toast-dismiss" aria-label="Dismiss message" onclick={() => (toastVisible = false)}>Dismiss</button>{/if}
   </div>
   {#if ui.view?.warnings.length}<div class="warnings" role="status">

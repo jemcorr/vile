@@ -1607,6 +1607,29 @@ describe("keyboard navigation fixes", () => {
     expect(ui.mode).toBe("normal");
   });
 
+  it("removes the hidden toast's buttons from the Tab order", async () => {
+    vi.useFakeTimers();
+    try {
+      app = mount(App, { target: document.body });
+      await settle();
+      const toast = document.querySelector(".toast")!;
+      // The refresh failure at mount is a sticky error; dismiss it so the toast starts hidden.
+      document.querySelector<HTMLButtonElement>(".toast-dismiss")?.click();
+      await tick();
+      expect(toast.classList.contains("shown")).toBe(false);
+      expect((toast as HTMLElement).inert).toBe(true);
+      notify("Updated");
+      await tick();
+      expect((toast as HTMLElement).inert).toBe(false);
+      vi.advanceTimersByTime(3000);
+      await tick();
+      expect(toast.classList.contains("shown")).toBe(false);
+      expect((toast as HTMLElement).inert).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("ignores board keys while a modal sheet is open", async () => {
     fake.listJournals.mockResolvedValue([]);
     app = mount(App, { target: document.body });
