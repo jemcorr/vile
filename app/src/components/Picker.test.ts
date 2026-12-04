@@ -147,4 +147,42 @@ describe("picker presentation", () => {
       ),
     ).toEqual([audio.name, restore.name, swap.name]);
   });
+  it("picks the highlighted search result with Enter, the first by default", async () => {
+    const { choose } = await picker();
+    api.searchKeycodes.mockResolvedValue([audio, restore, swap]);
+    const input = document.querySelector<HTMLInputElement>('input[type="search"]')!;
+    input.value = "anything";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await settle();
+    const highlighted = () =>
+      [...document.querySelectorAll<HTMLElement>(".tile.highlighted")].map((t) => t.dataset.hit);
+    expect(highlighted()).toEqual([audio.name]);
+    const key = (k: string) =>
+      input.dispatchEvent(
+        new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true }),
+      );
+    key("Enter");
+    await settle();
+    expect(api.keycodeView).toHaveBeenLastCalledWith(audio.name);
+    expect(choose).toHaveBeenCalledTimes(1);
+
+    key("ArrowDown");
+    key("ArrowDown");
+    key("ArrowDown");
+    await settle();
+    expect(highlighted()).toEqual([swap.name]);
+    key("ArrowUp");
+    await settle();
+    expect(highlighted()).toEqual([restore.name]);
+    key("Enter");
+    await settle();
+    expect(api.keycodeView).toHaveBeenLastCalledWith(restore.name);
+    expect(choose).toHaveBeenCalledTimes(2);
+
+    // A new query starts again at the first result.
+    input.value = "other";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await settle();
+    expect(highlighted()).toEqual([audio.name]);
+  });
 });

@@ -686,6 +686,10 @@ kbd {
   border-color: var(--cursor);
   background: var(--hover);
 }
+.canvas-app .tile.highlighted {
+  outline: 2px solid var(--cursor);
+  outline-offset: 1px;
+}
 .canvas-app .tile.no-key {
   background: var(--key-no-bg);
 }

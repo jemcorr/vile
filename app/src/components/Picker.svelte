@@ -158,6 +158,32 @@
   const visible = $derived(
     hits.filter((hit) => hit.complete && (floatingSearching || hit.category === category)),
   );
+  // While searching, Enter picks the highlighted result: the first one until
+  // the arrow keys move it.
+  let highlight = $state(0);
+  $effect(() => {
+    void query;
+    void visible;
+    highlight = 0;
+  });
+  function searchKeydown(e: KeyboardEvent): void {
+    if (!query.trim() || !visible.length) return;
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      const step = e.key === "ArrowDown" ? 1 : -1;
+      highlight = Math.min(Math.max(highlight + step, 0), visible.length - 1);
+      const name = visible[highlight]!.name;
+      queueMicrotask(() =>
+        floatingRoot
+          ?.querySelector<HTMLElement>(`.results .tile[data-hit="${CSS.escape(name)}"]`)
+          ?.scrollIntoView?.({ block: "nearest" }),
+      );
+    } else if (e.key === "Enter") {
+      e.preventDefault();
+      const hit = visible[highlight];
+      if (hit) void choose(hit);
+    }
+  }
   // Search preserves the core's relevance order. Group only category browsing.
   const sections = $derived.by(() => {
     if (query.trim()) return [{ name: "", hits: visible }];
@@ -252,7 +278,7 @@
   {#if floatingOpen}
   <section id="floating-keycodes" class="picker floating-popup" style:width={floatingWidth + 'px'} style:left={floatingLeft + 'px'} style:bottom={floatingBottom + 'px'} style:--popup-max-height={floatingHeight + 'px'} aria-label="Keycode picker">
     <div class="picker-head"><h2>{floatingSearching ? 'All keycodes' : category}</h2><button class="popup-close" aria-label="Close key picker" title="Close key picker · Esc" onclick={() => hidePicker(true)}>×</button></div>
-    <input bind:this={searchInput} type="search" aria-label="Search keycodes" placeholder={floatingSearching ? 'Search all keycodes' : `Search ${category}`} bind:value={query}/>
+    <input bind:this={searchInput} type="search" aria-label="Search keycodes" placeholder={floatingSearching ? 'Search all keycodes' : `Search ${category}`} bind:value={query} onkeydown={searchKeydown}/>
     <p class="floating-target">{builderBase ? 'Choose a builder tap key' : choosingBase ? 'Choose the tap action. The hold behavior stays.' : target.startsWith('No picker') ? 'Drag a tile onto a key, or select a key first.' : 'Click to assign. Drag to assign another key.'}</p>
     <div class="floating-body">
   {#if building}
@@ -329,6 +355,8 @@
         <div class="tiles">
           {#each section.hits as hit (hit.name)}<button
               class="tile"
+              data-hit={hit.name}
+              class:highlighted={query.trim() !== "" && visible[highlight] === hit}
               class:no-key={hit.code === 0}
               class:transparent-key={hit.code === 1}
               class:word-label={hit.pickerLabel.length > 5}
