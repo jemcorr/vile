@@ -1,9 +1,9 @@
 //! Running an approved plan one step at a time, and classifying what the
 //! keyboard holds afterwards.
 //!
-//! [`StepTarget`] is the seam a future device writer will implement. In M2
-//! it has no implementation outside tests: vile cannot build a write
-//! request, so nothing here can reach a keyboard.
+//! [`StepTarget`] is the seam a device writer implements. Its one device
+//! implementation is [`crate::KeyWriter`], over transports the caller owns;
+//! the real HID transport has no write method.
 use crate::image::{Field, Image, Value};
 use crate::journal::{Event, Journal, Record};
 use crate::plan::Approved;

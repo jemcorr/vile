@@ -1,0 +1,311 @@
+//! `KeyWriter` on `SimKeyboard`: one allowlisted key write per plan, its
+//! refusals before anything is sent, and every write fault classified.
+mod support;
+use std::collections::BTreeMap;
+use support::*;
+use vile_core::{Keycode, Slot};
+use vile_device::protocol;
+use vile_device::write::WriteRequest;
+use vile_device::{ReadLimits, Snapshot, read_snapshot};
+use vile_plan::{
+    Approved, Field, FieldState, Image, Journal, KeyWriter, Outcome, Plan, Staged, Stop, Value,
+    execute, load, plan, reconcile,
+};
+use vile_sim::{Change, Fault, SharedKeyboard, SimTransport, shared};
+
+const KC_TRNS: u16 = 0x0001;
+const KC_A: u16 = 0x0004;
+const KC_F24: u16 = 0x0073;
+
+/// Layer 5 r0c1: KC_TRNS on a layer nothing switches to.
+fn target() -> Field {
+    Field::Key {
+        layer: 5,
+        row: 0,
+        col: 1,
+    }
+}
+
+fn read(kb: &SharedKeyboard) -> Snapshot {
+    let mut t = SimTransport::new(kb.clone());
+    read_snapshot(&mut t, connection(), ReadLimits::default()).unwrap()
+}
+
+fn approve(p: Plan) -> Approved {
+    let digest = p.digest();
+    p.approve(&digest).unwrap()
+}
+
+/// The keyboard, a baseline read, and an approved plan that writes KC_F24
+/// at layer 5 r0c1.
+fn f24_plan() -> (SharedKeyboard, Snapshot, Approved) {
+    let doc = fixture();
+    let kb = shared(with_trns(&doc));
+    let base = read(&kb);
+    let mut staged = doc.clone();
+    staged.layout[5][0][1] = Slot::Key(Keycode(KC_F24));
+    let p = plan(&base, Staged::Document(&staged), &base, &BTreeMap::new()).unwrap();
+    assert_eq!(p.steps.len(), 1, "{}", p.review());
+    assert_eq!(p.steps[0].op.field, target());
+    assert_eq!(p.steps[0].op.from, Value::Keycode(KC_TRNS));
+    assert_eq!(p.steps[0].op.to, Value::Keycode(KC_F24));
+    (kb, base, approve(p))
+}
+
+fn writes(kb: &SharedKeyboard) -> usize {
+    kb.lock()
+        .unwrap()
+        .log()
+        .iter()
+        .filter(|p| !protocol::is_read_payload(p))
+        .count()
+}
+
+/// Runs `approved` with `fault` on the write packet, then reconciles with a
+/// fresh read after the faults are cleared (a reconnect).
+fn run_with(
+    fault: impl FnOnce(usize) -> Vec<Fault>,
+) -> (Outcome, FieldState, SharedKeyboard, Vec<WriteRequest>) {
+    let (kb, base, approved) = f24_plan();
+    // KeyWriter sends: unlock status, the write, unlock status, read-back.
+    let write_at = kb.lock().unwrap().log().len() + 2;
+    for f in fault(write_at) {
+        kb.lock().unwrap().add_fault(f);
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let mut journal = Journal::create(&dir.path().join("j"), &approved, &base).unwrap();
+    let shape = Image::from_snapshot(&base).unwrap().shape;
+    let mut w = KeyWriter::new(SimTransport::new(kb.clone()), &approved, &shape).unwrap();
+    let outcome = execute(&approved, &mut journal, &mut w).unwrap();
+    {
+        // Reconnect after the other client is done.
+        let mut k = kb.lock().unwrap();
+        k.clear_faults();
+        k.state_mut().unlock_in_progress = false;
+    }
+    let record = load(&dir.path().join("j")).unwrap();
+    let fresh = Image::from_consistent_read(&read(&kb)).unwrap();
+    let r = reconcile(&record, Ok(&fresh));
+    let sent = w.into_io().writes().to_vec();
+    (outcome, r.planned[0].1.clone(), kb, sent)
+}
+
+#[test]
+fn one_key_is_written_once_and_verified() {
+    let (outcome, state, kb, sent) = run_with(|_| vec![]);
+    assert_eq!(outcome, Outcome::Finished);
+    assert_eq!(state, FieldState::Verified);
+    assert_eq!(
+        sent,
+        vec![WriteRequest::set_basic_key(5, 0, 1, KC_F24).unwrap()]
+    );
+    assert_eq!(writes(&kb), 1);
+    // Only that key changed.
+    let mut expected = with_trns(&fixture());
+    expected.set_keycode(5, 0, 1, KC_F24);
+    assert_eq!(kb.lock().unwrap().state(), expected.state());
+}
+
+#[test]
+fn echo_without_write_stops_and_reads_unchanged() {
+    let (outcome, state, kb, _) = run_with(|at| vec![Fault::EchoWithoutEffect { at }]);
+    assert_eq!(
+        outcome,
+        Outcome::Stopped {
+            step: 0,
+            stop: Stop::EchoWithoutWrite
+        }
+    );
+    assert_eq!(state, FieldState::Unchanged);
+    assert_eq!(writes(&kb), 1);
+}
+
+#[test]
+fn an_unlock_that_spans_only_the_write_is_echo_without_write() {
+    // Another client starts an unlock just before the write and it ends
+    // before the read-back: the firmware skips the write and echoes it
+    // (via.c 215-223), and the read-back shows the old value.
+    let (outcome, state, _, _) = run_with(|at| {
+        vec![
+            Fault::ConcurrentWrite {
+                at,
+                change: Change::UnlockInProgress(true),
+            },
+            Fault::ConcurrentWrite {
+                at: at + 1,
+                change: Change::UnlockInProgress(false),
+            },
+        ]
+    });
+    assert_eq!(
+        outcome,
+        Outcome::Stopped {
+            step: 0,
+            stop: Stop::EchoWithoutWrite
+        }
+    );
+    assert_eq!(state, FieldState::Unchanged);
+}
+
+#[test]
+fn an_unlock_in_progress_sends_no_write() {
+    let (outcome, state, kb, sent) = run_with(|at| {
+        vec![Fault::ConcurrentWrite {
+            at: at - 1,
+            change: Change::UnlockInProgress(true),
+        }]
+    });
+    let Outcome::Stopped {
+        stop: Stop::SendFailed(reason),
+        ..
+    } = outcome
+    else {
+        panic!("{outcome:?}");
+    };
+    assert!(reason.contains("not sent"), "{reason}");
+    assert!(sent.is_empty());
+    assert_eq!(writes(&kb), 0);
+    assert_eq!(state, FieldState::Unchanged);
+}
+
+#[test]
+fn a_lost_acknowledgement_reconciles_as_verified() {
+    let (outcome, state, _, _) = run_with(|at| vec![Fault::DropReply { at }]);
+    assert!(matches!(
+        outcome,
+        Outcome::Stopped {
+            stop: Stop::SendFailed(_),
+            ..
+        }
+    ));
+    assert_eq!(state, FieldState::Verified);
+}
+
+#[test]
+fn a_disconnect_before_the_write_reconciles_as_unchanged() {
+    let (outcome, state, _, _) = run_with(|at| vec![Fault::DisconnectAt { at }]);
+    assert!(matches!(
+        outcome,
+        Outcome::Stopped {
+            stop: Stop::SendFailed(_),
+            ..
+        }
+    ));
+    assert_eq!(state, FieldState::Unchanged);
+}
+
+#[test]
+fn another_writer_on_the_same_key_is_divergent() {
+    let (outcome, state, _, _) = run_with(|at| {
+        vec![Fault::ConcurrentWrite {
+            at: at + 1,
+            change: Change::Keycode {
+                layer: 5,
+                row: 0,
+                col: 1,
+                code: KC_A,
+            },
+        }]
+    });
+    assert_eq!(
+        outcome,
+        Outcome::Stopped {
+            step: 0,
+            stop: Stop::Divergent(Value::Keycode(KC_A))
+        }
+    );
+    assert_eq!(state, FieldState::Divergent(Value::Keycode(KC_A)));
+}
+
+#[test]
+fn a_failed_read_back_is_unknown_and_reconciles_as_verified() {
+    let (outcome, state, _, _) = run_with(|at| vec![Fault::DropReply { at: at + 2 }]);
+    assert!(matches!(
+        outcome,
+        Outcome::Stopped {
+            stop: Stop::ReadFailed(_),
+            ..
+        }
+    ));
+    assert_eq!(state, FieldState::Verified);
+}
+
+#[test]
+fn a_no_op_plan_sends_no_write() {
+    let doc = fixture();
+    let kb = shared(with_trns(&doc));
+    let base = read(&kb);
+    let approved = approve(plan(&base, Staged::Document(&doc), &base, &BTreeMap::new()).unwrap());
+    assert!(approved.plan().is_noop());
+    let dir = tempfile::tempdir().unwrap();
+    let mut journal = Journal::create(&dir.path().join("j"), &approved, &base).unwrap();
+    let shape = Image::from_snapshot(&base).unwrap().shape;
+    let before = kb.lock().unwrap().log().len();
+    let mut w = KeyWriter::new(SimTransport::new(kb.clone()), &approved, &shape).unwrap();
+    assert_eq!(
+        execute(&approved, &mut journal, &mut w).unwrap(),
+        Outcome::Finished
+    );
+    assert_eq!(kb.lock().unwrap().log().len(), before, "nothing was sent");
+    assert_eq!(writes(&kb), 0);
+}
+
+/// Plans a raw image with `edit` applied, and returns the writer's refusals.
+fn refusals(edit: impl FnOnce(&mut Image)) -> Vec<String> {
+    let kb = shared(with_trns(&fixture()));
+    let base = read(&kb);
+    let mut want = Image::from_snapshot(&base).unwrap();
+    edit(&mut want);
+    let approved = approve(plan(&base, Staged::Image(&want), &base, &BTreeMap::new()).unwrap());
+    let before = kb.lock().unwrap().log().len();
+    let refused = KeyWriter::new(
+        SimTransport::new(kb.clone()),
+        &approved,
+        &Image::from_snapshot(&base).unwrap().shape,
+    )
+    .err()
+    .expect("refused");
+    assert_eq!(kb.lock().unwrap().log().len(), before, "nothing was sent");
+    refused.iter().map(ToString::to_string).collect()
+}
+
+#[test]
+fn writes_outside_the_allowlist_are_refused_before_anything_is_sent() {
+    let key = |layer, row, col| Field::Key { layer, row, col };
+    // QK_BOOT: set_keycode has no firewall for it.
+    let r = refusals(|i| {
+        i.values.insert(target(), Value::Keycode(0x7c00));
+    });
+    assert!(r[0].contains("not a basic keycode"), "{r:?}");
+    // A layer-tap keycode is not basic either.
+    let r = refusals(|i| {
+        i.values.insert(target(), Value::Keycode(0x4104));
+    });
+    assert!(r[0].contains("not a basic keycode"), "{r:?}");
+    // A matrix position outside the layout.
+    let snap = read(&shared(with_trns(&fixture())));
+    let (r0, c0) = outside(&snap)[0];
+    let r = refusals(|i| {
+        i.values
+            .insert(key(5, r0 as u8, c0 as u8), Value::Keycode(KC_F24));
+    });
+    assert!(r[0].contains("outside the keyboard's layout"), "{r:?}");
+    // Not a key.
+    let r = refusals(|i| {
+        i.values.insert(
+            Field::Encoder {
+                layer: 0,
+                index: 0,
+                direction: 0,
+            },
+            Value::Keycode(KC_F24),
+        );
+    });
+    assert!(r[0].contains("only single keys"), "{r:?}");
+    // Two keys.
+    let r = refusals(|i| {
+        i.values.insert(target(), Value::Keycode(KC_F24));
+        i.values.insert(key(5, 0, 2), Value::Keycode(KC_F24));
+    });
+    assert!(r.iter().any(|r| r.contains("at most 1")), "{r:?}");
+}
