@@ -8,7 +8,7 @@ use anyhow::{Context as _, Result, anyhow, bail};
 use vile_core::Document;
 use vile_device::{
     Comparison, DeviceBackend, DeviceDescriptor, DomainComparison, HidBackend, ReadLimits,
-    ReadRequest, ReadTransport, Snapshot, TransportError, compare, read_snapshot, select,
+    Recording, Snapshot, compare, read_snapshot, select,
 };
 
 use crate::args::DeviceCommand;
@@ -52,19 +52,6 @@ fn sim_backend(spec: &str) -> Result<Box<dyn DeviceBackend>> {
         backend.add(shared(keyboard));
     }
     Ok(Box::new(backend))
-}
-
-/// Counts every request, including one that fails.
-struct Counting<'a> {
-    inner: &'a mut dyn ReadTransport,
-    requests: usize,
-}
-
-impl ReadTransport for Counting<'_> {
-    fn exchange(&mut self, request: ReadRequest) -> Result<[u8; 32], TransportError> {
-        self.requests += 1;
-        self.inner.exchange(request)
-    }
 }
 
 fn footer(out: &mut dyn Write, requests: usize) -> Result<()> {
@@ -122,27 +109,34 @@ fn describe(d: &DeviceDescriptor) -> String {
     line
 }
 
-/// Lists, selects and reads one keyboard. Returns the snapshot or the read
-/// error, with the number of requests sent either way.
-fn snapshot(
-    backend: &mut dyn DeviceBackend,
-    path: Option<&str>,
-) -> Result<(Result<Snapshot>, DeviceDescriptor, usize)> {
+/// One read: the snapshot or its error, the device, every request sent
+/// (listing included) and the read's exchange log.
+struct Outcome {
+    result: Result<Snapshot>,
+    device: DeviceDescriptor,
+    requests: usize,
+    log: String,
+}
+
+/// Lists, selects and reads one keyboard.
+fn snapshot(backend: &mut dyn DeviceBackend, path: Option<&str>) -> Result<Outcome> {
     let devices = backend.list().map_err(|e| anyhow!(e))?;
     let listed: usize = devices.iter().map(|d| d.requests).sum();
     let device = select(&devices, path).map_err(|e| anyhow!(e))?.clone();
     let mut transport = backend.open(&device.path).map_err(|e| anyhow!(e))?;
-    let mut counting = Counting {
-        inner: transport.as_mut(),
-        requests: 0,
-    };
+    let mut recording = Recording::new(transport.as_mut());
     let result = read_snapshot(
-        &mut counting,
+        &mut recording,
         device.connection(backend.name()),
         ReadLimits::default(),
     )
     .map_err(|e| anyhow!("reading {} failed: {e}", device.path));
-    Ok((result, device, listed + counting.requests))
+    Ok(Outcome {
+        result,
+        device,
+        requests: listed + recording.log.len(),
+        log: recording.text(),
+    })
 }
 
 fn read(
@@ -154,12 +148,18 @@ fn read(
     writeln!(out, "{CLOSE_VIAL}")?;
     let snapshot_path = dir.join("snapshot.json");
     let layout_path = dir.join("layout.vil");
-    for existing in [&snapshot_path, &layout_path] {
+    let log_path = dir.join("exchanges.txt");
+    for existing in [&snapshot_path, &layout_path, &log_path] {
         if existing.exists() {
             bail!("{} exists; choose another directory", existing.display());
         }
     }
-    let (result, device, requests) = snapshot(backend, path)?;
+    let Outcome {
+        result,
+        device,
+        requests,
+        log,
+    } = snapshot(backend, path)?;
     let snapshot = match result {
         Ok(snapshot) => snapshot,
         Err(e) => {
@@ -170,6 +170,8 @@ fn read(
     std::fs::create_dir_all(dir).with_context(|| format!("cannot create {}", dir.display()))?;
     vile_core::io::write_atomic(&snapshot_path, &snapshot.to_json())
         .with_context(|| format!("cannot write {}", snapshot_path.display()))?;
+    vile_core::io::write_atomic(&log_path, log.as_bytes())
+        .with_context(|| format!("cannot write {}", log_path.display()))?;
     writeln!(
         out,
         "Read {} at {}: {} ms, consistent: {}.",
@@ -181,6 +183,11 @@ fn read(
         if snapshot.consistent { "yes" } else { "no" }
     )?;
     writeln!(out, "Wrote {}.", snapshot_path.display())?;
+    writeln!(
+        out,
+        "Wrote {} (every request and reply).",
+        log_path.display()
+    )?;
     let exported = snapshot.export();
     if let Ok(bytes) = &exported {
         vile_core::io::write_atomic(&layout_path, bytes)
@@ -204,7 +211,12 @@ fn compare_file(
     if !json {
         writeln!(out, "{CLOSE_VIAL}")?;
     }
-    let (result, device, requests) = snapshot(backend, path)?;
+    let Outcome {
+        result,
+        device,
+        requests,
+        ..
+    } = snapshot(backend, path)?;
     let snapshot = match result {
         Ok(snapshot) => snapshot,
         Err(e) => {
@@ -365,6 +377,15 @@ mod tests {
         assert_eq!(snapshot["consistent"], true);
         assert!(text.starts_with(CLOSE_VIAL));
         let sent = total_requests(&[&keyboard]);
+        // The log holds every request of the read (the listing request is
+        // not part of it), each a read with its reply.
+        let log = std::fs::read_to_string(output.join("exchanges.txt")).unwrap();
+        assert_eq!(log.lines().count(), sent - 1);
+        for line in log.lines() {
+            let payload = vile_device::parse_hex32(line.split(' ').next().unwrap()).unwrap();
+            assert!(vile_device::protocol::is_read_payload(&payload), "{line}");
+            assert!(vile_device::parse_hex32(line.split(' ').nth(1).unwrap()).is_some());
+        }
         assert!(text.contains(&format!("{sent} request(s) sent, all reads; no write")));
         // A second read into the same directory keeps the first.
         let (result, _) = run_text(

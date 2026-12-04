@@ -43,6 +43,12 @@ pub trait ReadTransport {
     fn exchange(&mut self, request: ReadRequest) -> Result<[u8; 32], TransportError>;
 }
 
+impl<T: ReadTransport + ?Sized> ReadTransport for &mut T {
+    fn exchange(&mut self, request: ReadRequest) -> Result<[u8; 32], TransportError> {
+        (**self).exchange(request)
+    }
+}
+
 impl<T: ReadTransport + ?Sized> ReadTransport for Box<T> {
     fn exchange(&mut self, request: ReadRequest) -> Result<[u8; 32], TransportError> {
         (**self).exchange(request)
@@ -76,5 +82,108 @@ impl ReadTransport for HidTransport {
             32 => Ok(response),
             n => Err(TransportError::ShortRead(n)),
         }
+    }
+}
+
+/// One request and what came back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Exchange {
+    pub request: ReadRequest,
+    pub payload: [u8; 32],
+    pub reply: Result<[u8; 32], TransportError>,
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+impl Exchange {
+    /// `request-hex reply-hex`, or `request-hex !error`, then the request.
+    pub fn line(&self) -> String {
+        let reply = match &self.reply {
+            Ok(reply) => hex(reply),
+            Err(error) => format!("!{error}"),
+        };
+        format!("{} {reply} {:?}", hex(&self.payload), self.request)
+    }
+}
+
+/// Records every exchange, failed ones included, without changing it.
+pub struct Recording<T> {
+    pub inner: T,
+    pub log: Vec<Exchange>,
+}
+
+impl<T> Recording<T> {
+    pub fn new(inner: T) -> Recording<T> {
+        Recording {
+            inner,
+            log: Vec::new(),
+        }
+    }
+
+    /// One [`Exchange::line`] per exchange, newline-terminated.
+    pub fn text(&self) -> String {
+        self.log.iter().map(|e| e.line() + "\n").collect()
+    }
+}
+
+impl<T: ReadTransport> ReadTransport for Recording<T> {
+    fn exchange(&mut self, request: ReadRequest) -> Result<[u8; 32], TransportError> {
+        let reply = self.inner.exchange(request);
+        self.log.push(Exchange {
+            request,
+            payload: request.payload(),
+            reply: reply.clone(),
+        });
+        reply
+    }
+}
+
+/// Parses a 64-digit hex field of an [`Exchange::line`].
+pub fn parse_hex32(field: &str) -> Option<[u8; 32]> {
+    if field.len() != 64 {
+        return None;
+    }
+    let mut out = [0; 32];
+    for (i, byte) in out.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(field.get(2 * i..2 * i + 2)?, 16).ok()?;
+    }
+    Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Echo;
+    impl ReadTransport for Echo {
+        fn exchange(&mut self, request: ReadRequest) -> Result<[u8; 32], TransportError> {
+            match request {
+                ReadRequest::LayerCount => Err(TransportError::Timeout),
+                _ => Ok(request.payload()),
+            }
+        }
+    }
+
+    #[test]
+    fn recording_keeps_every_exchange_and_its_failure() {
+        let mut t = Recording::new(Echo);
+        t.exchange(ReadRequest::Identify).unwrap();
+        t.exchange(ReadRequest::LayerCount).unwrap_err();
+        let text = t.text();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 2);
+        let fields: Vec<&str> = lines[0].split(' ').collect();
+        assert_eq!(
+            parse_hex32(fields[0]),
+            Some(ReadRequest::Identify.payload())
+        );
+        assert_eq!(
+            parse_hex32(fields[1]),
+            Some(ReadRequest::Identify.payload())
+        );
+        assert_eq!(fields[2], "Identify");
+        assert!(lines[1].contains(" !the keyboard did not reply in time LayerCount"));
     }
 }

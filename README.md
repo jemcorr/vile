@@ -88,8 +88,8 @@ cargo run -q -p vile-cli -- device read --output path/to/dir
 cargo run -q -p vile-cli -- device compare path/to/layout.vil
 ```
 
-`device read` reads the keyboard twice and writes `snapshot.json`. It writes
-`layout.vil` only when both reads match and every part decodes. With more
+`device read` reads the keyboard twice and writes `snapshot.json` and
+`exchanges.txt`, every request and reply in hex. It writes `layout.vil` only when both reads match and every part decodes. With more
 than one keyboard connected, choose one with `--path` as `device list` prints
 it.
 

@@ -26,7 +26,7 @@ pub use protocol::ReadRequest;
 use reader::Reader;
 pub use reader::{ReadError, ReadLimits};
 pub use snapshot::{Connection, Snapshot, read_snapshot};
-pub use transport::{ReadTransport, TransportError};
+pub use transport::{Exchange, ReadTransport, Recording, TransportError, parse_hex32};
 
 pub const MAX_COMPRESSED: usize = 256 * 1024;
 pub const MAX_DEFINITION: usize = 4 * 1024 * 1024;

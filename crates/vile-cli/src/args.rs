@@ -75,12 +75,12 @@ pub enum DeviceCommand {
         #[arg(long)]
         json: bool,
     },
-    /// Read the keyboard twice; write snapshot.json and layout.vil to DIR
+    /// Read the keyboard twice; write snapshot.json, layout.vil and exchanges.txt to DIR
     Read {
         /// The interface to read, as `vile device list` prints it
         #[arg(long)]
         path: Option<String>,
-        /// Directory for snapshot.json and layout.vil; existing files are kept
+        /// Directory for snapshot.json, layout.vil and exchanges.txt; existing files are kept
         #[arg(short = 'o', long, value_name = "DIR")]
         output: PathBuf,
     },
