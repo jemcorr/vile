@@ -126,10 +126,30 @@ pub fn check_test_layer(doc: &Document, layer: usize, row: usize, col: usize) ->
 
 /// `doc` with the keymap of `file`: every layout key of the keyboard takes
 /// the file's value; positions outside the layout keep the keyboard's. The
-/// file must have the keyboard's layer count and matrix.
+/// file must be from this keyboard (its UID), use the keyboard's Vial and
+/// VIA protocols (keycode numbering depends on them), and have its layer
+/// count and matrix.
 pub fn with_keymap_of(doc: &Document, file: &std::path::Path) -> Result<Document> {
     let (theirs, _) =
         Document::load(file).map_err(|e| anyhow!("cannot load {}: {e:?}", file.display()))?;
+    if theirs.uid != doc.uid {
+        bail!(
+            "{} is from keyboard UID {}, not this keyboard (UID {}); nothing was written",
+            file.display(),
+            theirs.uid,
+            doc.uid
+        );
+    }
+    if (theirs.vial_protocol, theirs.via_protocol) != (doc.vial_protocol, doc.via_protocol) {
+        bail!(
+            "{} uses Vial protocol {} and VIA protocol {}, the keyboard {} and {}; keycode numbers differ between versions, so nothing was written",
+            file.display(),
+            theirs.vial_protocol,
+            theirs.via_protocol,
+            doc.vial_protocol,
+            doc.via_protocol
+        );
+    }
     if theirs.layout.len() != doc.layout.len() {
         bail!(
             "{} has {} layers and the keyboard {}; nothing was written",

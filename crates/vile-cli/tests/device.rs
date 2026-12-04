@@ -455,5 +455,20 @@ fn apply_refuses_firmware_keycodes_unlocked_keyboards_and_other_shapes() {
         .assert()
         .failure()
         .stderr(contains("layers"));
+    // Another keyboard, or another protocol version.
+    let other = vil_with(&fixture("corne.vil"), dir.path(), "other.vil", |v| {
+        v["uid"] = 1.into();
+    });
+    apply(&owner(), &other, &j)
+        .assert()
+        .failure()
+        .stderr(contains("not this keyboard"));
+    let older = vil_with(&fixture("corne.vil"), dir.path(), "older.vil", |v| {
+        v["via_protocol"] = 8.into();
+    });
+    apply(&owner(), &older, &j)
+        .assert()
+        .failure()
+        .stderr(contains("keycode numbers differ"));
     assert!(!j.exists(), "nothing was journaled");
 }
