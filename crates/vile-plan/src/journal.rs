@@ -85,6 +85,15 @@ fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message.into())
 }
 
+/// `before` with every step of `plan` applied.
+fn intended(before: &Image, plan: &Plan) -> Image {
+    let mut intended = before.clone();
+    for step in &plan.steps {
+        intended.values.insert(step.op.field, step.op.to.clone());
+    }
+    intended
+}
+
 fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -101,10 +110,7 @@ impl Journal {
         if before.digest() != plan.fresh_digest {
             return Err(invalid("the read is not the one the plan was made from"));
         }
-        let mut intended = before.clone();
-        for step in &plan.steps {
-            intended.values.insert(step.op.field, step.op.to.clone());
-        }
+        let intended = intended(&before, plan);
         std::fs::create_dir_all(dir)?;
         if dir.join(PLAN).exists() || dir.join(EVENTS).exists() {
             return Err(io::Error::new(
@@ -196,8 +202,9 @@ impl Record {
     }
 }
 
-/// Reads a journal. A complete line that does not parse, or a plan whose
-/// digest does not match the header, is an error; a torn last line is not.
+/// Reads a journal. A complete line that does not parse, a plan whose digest
+/// does not match the header, or a backup that is not the plan's fresh read
+/// is an error; a torn last line is not.
 pub fn load(dir: &Path) -> io::Result<Record> {
     let header: Header =
         serde_json::from_slice(&std::fs::read(dir.join(PLAN))?).map_err(io::Error::other)?;
@@ -209,6 +216,11 @@ pub fn load(dir: &Path) -> io::Result<Record> {
     }
     if header.plan.digest() != header.plan_digest {
         return Err(invalid("the journal's plan does not match its digest"));
+    }
+    if header.before.digest() != header.plan.fresh_digest
+        || header.intended != intended(&header.before, &header.plan)
+    {
+        return Err(invalid("the journal's backup does not match its plan"));
     }
     let bytes = std::fs::read(dir.join(EVENTS))?;
     let (complete, torn) = match bytes.iter().rposition(|b| *b == b'\n') {

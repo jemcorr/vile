@@ -105,3 +105,28 @@ fn a_tampered_plan_is_refused() {
         "{error}"
     );
 }
+
+#[test]
+fn a_backup_that_is_not_the_plans_read_is_refused() {
+    let (approved, snap) = approved_change();
+    let dir = tempfile::tempdir().unwrap();
+    Journal::create(dir.path(), &approved, &snap).unwrap();
+    let path = dir.path().join("plan.json");
+    let mut header: vile_plan::Header =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let field = vile_plan::Field::Key {
+        layer: 9,
+        row: 0,
+        col: 1,
+    };
+    header
+        .before
+        .values
+        .insert(field, vile_plan::Value::Keycode(0x5aa5));
+    std::fs::write(&path, serde_json::to_vec(&header).unwrap()).unwrap();
+    let error = load(dir.path()).unwrap_err();
+    assert!(
+        error.to_string().contains("backup does not match its plan"),
+        "{error}"
+    );
+}
