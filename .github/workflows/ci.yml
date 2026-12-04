@@ -75,7 +75,7 @@ jobs:
 
   uhid:
     # Reads a simulated keyboard through a real uhid device, hidraw and
-    # hidapi. Written on macOS and not yet run; see tools/uhid-ci.sh.
+    # hidapi; see tools/uhid-ci.sh.
     name: Device reads through uhid (Linux)
     runs-on: ubuntu-24.04
     steps:
@@ -104,6 +104,12 @@ jobs:
         os: [ubuntu-24.04, macos-latest]
     steps:
       - uses: actions/checkout@v7.0.1
+
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libudev-dev
 
       - name: Read the pinned vial-qmk commit
         id: vial-qmk
