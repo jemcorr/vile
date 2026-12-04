@@ -97,6 +97,38 @@ const CORNE_OWNER_DEFINES: &[&str] = &[
     "QMK_SETTINGS",
 ];
 
+/// Feature flags of a stock vial keymap that keeps build_vial.mk's
+/// defaults (QMK settings, tap dance, combos, key overrides, alt repeat,
+/// Caps Word, Layer Lock) on a board with extra keys and mouse keys.
+const VIAL_DEFAULT_DEFINES: &[&str] = &[
+    "EXTRAKEY_ENABLE",
+    "MOUSEKEY_ENABLE",
+    "TAP_DANCE_ENABLE",
+    "COMBO_ENABLE",
+    "KEY_OVERRIDE_ENABLE",
+    "REPEAT_KEY_ENABLE",
+    "CAPS_WORD_ENABLE",
+    "LAYER_LOCK_ENABLE",
+    "AUTO_SHIFT_ENABLE",
+    "QMK_SETTINGS",
+];
+
+/// [`VIAL_DEFAULT_DEFINES`] with an encoder map.
+const VIAL_DEFAULT_ENCODER_DEFINES: &[&str] = &[
+    "EXTRAKEY_ENABLE",
+    "MOUSEKEY_ENABLE",
+    "ENCODER_ENABLE",
+    "ENCODER_MAP_ENABLE",
+    "TAP_DANCE_ENABLE",
+    "COMBO_ENABLE",
+    "KEY_OVERRIDE_ENABLE",
+    "REPEAT_KEY_ENABLE",
+    "CAPS_WORD_ENABLE",
+    "LAYER_LOCK_ENABLE",
+    "AUTO_SHIFT_ENABLE",
+    "QMK_SETTINGS",
+];
+
 const PROFILES: &[HarnessProfile] = &[
     HarnessProfile {
         name: "corne-owner",
@@ -140,6 +172,75 @@ const PROFILES: &[HarnessProfile] = &[
         defines: CORNE_OWNER_DEFINES,
         vialrgb: true,
         qmk_settings: true,
+    },
+    // Other vial-qmk keyboards, each built from its keymaps/vial
+    // config.h and rules.mk plus its keyboard.json features; see
+    // harness/<name>/config.h and docs/vial-replacement-roadmap.md
+    // ("Keyboard coverage") for why each was chosen. Lighting drivers
+    // (RGB Matrix, backlight) are left out as for corne-owner.
+    // keebio/bdn9/rev2: rules.mk sets VIALRGB, TAP_DANCE, ENCODER and
+    // ENCODER_MAP; keyboard.json features mousekey and extrakey.
+    HarnessProfile {
+        name: "bdn9-rev2",
+        definition: "bdn9-rev2",
+        config: "bdn9-rev2",
+        extra_sources: &[],
+        defines: VIAL_DEFAULT_ENCODER_DEFINES,
+        vialrgb: true,
+        qmk_settings: true,
+    },
+    // switchplate/southpaw_fullsize: rules.mk sets only VIA and VIAL;
+    // keyboard.json features backlight, mousekey and extrakey.
+    HarnessProfile {
+        name: "southpaw-fullsize",
+        definition: "southpaw-fullsize",
+        config: "southpaw-fullsize",
+        extra_sources: &[],
+        defines: VIAL_DEFAULT_DEFINES,
+        vialrgb: false,
+        qmk_settings: true,
+    },
+    // splitkb/elora: rules.mk sets VIALRGB and ENCODER_MAP; rev1
+    // keyboard.json features encoder, mousekey and extrakey.
+    HarnessProfile {
+        name: "elora",
+        definition: "elora",
+        config: "elora",
+        extra_sources: &[],
+        defines: VIAL_DEFAULT_ENCODER_DEFINES,
+        vialrgb: true,
+        qmk_settings: true,
+    },
+    // kiserdesigns/bigbae: rules.mk sets ENCODER_MAP; info.json features
+    // mousekey and extrakey and enables its encoder.
+    HarnessProfile {
+        name: "bigbae",
+        definition: "bigbae",
+        config: "bigbae",
+        extra_sources: &[],
+        defines: VIAL_DEFAULT_ENCODER_DEFINES,
+        vialrgb: false,
+        qmk_settings: true,
+    },
+    // winry/winry315: rules.mk sets QMK_SETTINGS, MOUSEKEY, LAYER_LOCK and
+    // REPEAT_KEY off, VIALRGB and ENCODER_MAP on; keyboard.json features
+    // encoder and extrakey.
+    HarnessProfile {
+        name: "winry315",
+        definition: "winry315",
+        config: "winry315",
+        extra_sources: &[],
+        defines: &[
+            "EXTRAKEY_ENABLE",
+            "ENCODER_ENABLE",
+            "ENCODER_MAP_ENABLE",
+            "TAP_DANCE_ENABLE",
+            "COMBO_ENABLE",
+            "KEY_OVERRIDE_ENABLE",
+            "CAPS_WORD_ENABLE",
+        ],
+        vialrgb: true,
+        qmk_settings: false,
     },
 ];
 

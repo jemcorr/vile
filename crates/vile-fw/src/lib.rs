@@ -91,6 +91,11 @@ pub const PROFILES: &[&str] = &[
     "crkbd-vial-reduced",
     "corne-owner-ext",
     "corne-owner-ext-chained",
+    "bdn9-rev2",
+    "southpaw-fullsize",
+    "elora",
+    "bigbae",
+    "winry315",
 ];
 
 /// Why the harness is not built, or None when it is.
