@@ -1,8 +1,9 @@
 //! `vile device`: list, read and compare connected Vial keyboards, and the
 //! two commands that write, after review and approval, with a recovery
 //! journal: `write-key` (one keycode to one key on an unreachable,
-//! all-KC_TRNS test layer) and `apply` (chosen sections of a `.vil` file). vile-device cannot build an unlock, lock, reset, save or
-//! bootloader request.
+//! all-KC_TRNS test layer) and `apply` (chosen sections of a `.vil` file,
+//! with `--unlock` for firmware and reset keycodes). vile-device cannot
+//! build a reset, save or bootloader request.
 use std::io::Write;
 use std::path::Path;
 
@@ -19,6 +20,8 @@ const CLOSE_VIAL: &str = "Close Vial and any other keyboard tool before reading.
 
 /// Real HID, or with the `sim` feature and `VILE_SIM` set, simulated
 /// keyboards: `VILE_SIM=profile[=file.vil][,profile[=file.vil]...]`.
+/// `VILE_SIM_UNLOCKED` leaves them unlocked; `VILE_SIM_HOLD_UNLOCK` holds
+/// their unlock keys.
 pub fn backend() -> Result<Box<dyn DeviceBackend>> {
     #[cfg(feature = "sim")]
     if let Ok(spec) = std::env::var("VILE_SIM") {
@@ -53,6 +56,7 @@ fn sim_backend(spec: &str) -> Result<Box<dyn DeviceBackend>> {
         };
         // As Vial leaves a keyboard after writing a firmware keycode.
         keyboard.state_mut().unlocked = std::env::var_os("VILE_SIM_UNLOCKED").is_some();
+        keyboard.hold_unlock_keys(std::env::var_os("VILE_SIM_HOLD_UNLOCK").is_some());
         backend.add(shared(keyboard));
     }
     Ok(Box::new(backend))
@@ -93,6 +97,7 @@ pub fn run(op: DeviceCommand, backend: &mut dyn DeviceBackend, out: &mut dyn Wri
                 },
                 journal,
                 approve,
+                unlock: false,
             },
             out,
         ),
@@ -102,6 +107,7 @@ pub fn run(op: DeviceCommand, backend: &mut dyn DeviceBackend, out: &mut dyn Wri
             path,
             journal,
             approve,
+            unlock,
         } => crate::write::run(
             backend,
             &crate::write::Request {
@@ -109,6 +115,7 @@ pub fn run(op: DeviceCommand, backend: &mut dyn DeviceBackend, out: &mut dyn Wri
                 target: crate::write::Target::File { file, sections },
                 journal,
                 approve,
+                unlock,
             },
             out,
         ),

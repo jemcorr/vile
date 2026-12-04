@@ -616,3 +616,81 @@ fn apply_refuses_firmware_keycodes_in_entries_and_untyped_settings() {
         .stderr(contains("has no combo section"));
     assert!(!j.exists(), "nothing was journaled");
 }
+
+#[test]
+fn apply_unlock_writes_qk_boot_and_locks_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = vil_with(&fixture("corne.vil"), dir.path(), "boot.vil", |v| {
+        v["layout"][6][0][0] = "QK_BOOT".into();
+    });
+    let review = apply(&owner(), &file, &dir.path().join("j"))
+        .arg("--unlock")
+        .assert()
+        .success()
+        .stdout(contains("Unlock: 1 step(s) write or overwrite"))
+        .stdout(contains(
+            "hold r0c0 (KC_NO on layer 0) and r0c1 (KC_B on layer 0)",
+        ))
+        .stdout(contains(", 0 write(s)."));
+    let d = digest(&review.get_output().stdout);
+    // Keys held: unlocked, written, read back, locked, synchronized.
+    apply(&owner(), &file, &dir.path().join("j1"))
+        .env("VILE_SIM_HOLD_UNLOCK", "1")
+        .args(["--unlock", "--approve", &d])
+        .assert()
+        .success()
+        .stdout(contains("Hold r0c0"))
+        .stdout(contains("Unlocking: 10 of 50 polls left."))
+        .stdout(contains("Unlocked. You can release the keys."))
+        .stdout(contains("Locked again"))
+        .stdout(contains("layer 6 r0c0: verified"))
+        .stdout(contains("1 write(s), 52 unlock command(s)."))
+        .stdout(contains("Synchronized"));
+    // Keys never held: timeout, nothing written.
+    apply(&owner(), &file, &dir.path().join("j2"))
+        .args(["--unlock", "--approve", &d])
+        .assert()
+        .failure()
+        .stdout(contains("0 write(s), 201 unlock command(s)."))
+        .stderr(contains("did not unlock within 30 s"))
+        .stderr(contains("replug"))
+        .stderr(contains("Nothing was written"));
+}
+
+#[test]
+fn apply_unlock_overwrites_qk_boot_and_refuses_misuse() {
+    let dir = tempfile::tempdir().unwrap();
+    // Overwriting the board's QK_BOOT with the fixture's KC_TRNS.
+    let sim = with_boot_key(dir.path(), |_| {});
+    let review = apply(&sim, &fixture("corne.vil"), &dir.path().join("j"))
+        .arg("--unlock")
+        .assert()
+        .success();
+    let d = digest(&review.get_output().stdout);
+    apply(&sim, &fixture("corne.vil"), &dir.path().join("j1"))
+        .env("VILE_SIM_HOLD_UNLOCK", "1")
+        .args(["--unlock", "--approve", &d])
+        .assert()
+        .success()
+        .stdout(contains("Locked again"))
+        .stdout(contains("Synchronized"));
+    // --unlock on a plan without a firmware keycode.
+    let batch = batch_file(dir.path());
+    apply(&owner(), &batch, &dir.path().join("j2"))
+        .arg("--unlock")
+        .assert()
+        .failure()
+        .stderr(contains(
+            "--unlock is for plans with a firmware or reset keycode",
+        ));
+    // A keyboard left unlocked by another program.
+    let file = vil_with(&fixture("corne.vil"), dir.path(), "boot.vil", |v| {
+        v["layout"][6][0][0] = "QK_BOOT".into();
+    });
+    apply(&owner(), &file, &dir.path().join("j3"))
+        .env("VILE_SIM_UNLOCKED", "1")
+        .arg("--unlock")
+        .assert()
+        .failure()
+        .stderr(contains("the keyboard is unlocked"));
+}

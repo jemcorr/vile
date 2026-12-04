@@ -136,6 +136,12 @@ pub enum DeviceCommand {
         /// The plan digest printed by the run without --approve
         #[arg(long, value_name = "DIGEST")]
         approve: Option<String>,
+        /// Unlock the keyboard for a plan that writes or overwrites a
+        /// firmware or reset keycode (QK_BOOT, QK_REBOOT, QK_DEBUG_TOGGLE,
+        /// QK_CLEAR_EEPROM): vile asks you to hold the unlock keys, writes,
+        /// then locks the keyboard again
+        #[arg(long)]
+        unlock: bool,
     },
 }
 

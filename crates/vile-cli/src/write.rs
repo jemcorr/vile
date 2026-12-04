@@ -14,6 +14,15 @@
 //! digest, write the recovery journal, send one write per field through
 //! `DeviceWriter`, read each field back, read the whole keyboard and reconcile it
 //! with the journal. They never retry.
+//!
+//! A plan that writes or overwrites a firmware or reset keycode needs
+//! `apply --unlock`: after the journal, vile asks the user to hold the
+//! unlock keys the keyboard names, polls until it unlocks or
+//! `vile_device::unlock::TIMEOUT` passes, writes through an unlocked
+//! `DeviceWriter`, and locks the keyboard again before the full read,
+//! whether the writes finished or not. A timed-out unlock cannot be
+//! cancelled by the protocol: the keyboard stays in unlock mode (locked,
+//! skipping writes and configuration reads) until it is replugged.
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::PathBuf;
@@ -21,14 +30,15 @@ use std::path::PathBuf;
 use crate::args::Section;
 use anyhow::{Context as _, Result, anyhow, bail};
 use vile_core::{Catalog, Document, Keycode, Slot};
+use vile_device::unlock::{self, COUNTER_MAX, Event, POLL_INTERVAL, TIMEOUT};
 use vile_device::write::{WriteRequest, WriteTransport, needs_unlock};
 use vile_device::{
     Connection, DeviceBackend, ReadLimits, ReadRequest, ReadTransport, Snapshot, TransportError,
     read_snapshot, select,
 };
 use vile_plan::{
-    Approved, DeviceWriter, Image, Journal, Outcome, Plan, Staged, execute, load, plan, reconcile,
-    show,
+    DeviceWriter, Image, Journal, Outcome, Staged, check_unlocked, execute, load, op_needs_unlock,
+    plan, reconcile, show, write_request,
 };
 
 const KC_TRNS: u16 = 0x0001;
@@ -54,13 +64,17 @@ pub struct Request {
     pub target: Target,
     pub journal: PathBuf,
     pub approve: Option<String>,
+    /// Unlock the keyboard for firmware and reset keycodes.
+    pub unlock: bool,
 }
 
-/// Counts what goes through the writer: reads and writes.
+/// Counts what goes through the writer: reads, writes, and unlock
+/// commands (start, poll, lock).
 struct Counted<T> {
     inner: T,
     reads: usize,
     writes: usize,
+    unlocks: usize,
 }
 
 impl<T: ReadTransport> ReadTransport for Counted<T> {
@@ -72,7 +86,11 @@ impl<T: ReadTransport> ReadTransport for Counted<T> {
 
 impl<T: WriteTransport> WriteTransport for Counted<T> {
     fn write(&mut self, request: WriteRequest) -> Result<[u8; 32], TransportError> {
-        self.writes += 1;
+        if request.unlock().is_some() {
+            self.unlocks += 1;
+        } else {
+            self.writes += 1;
+        }
         self.inner.write(request)
     }
 
@@ -81,13 +99,42 @@ impl<T: WriteTransport> WriteTransport for Counted<T> {
     }
 }
 
-fn footer(out: &mut dyn Write, reads: usize, writes: usize) -> Result<()> {
-    writeln!(
-        out,
-        "{} request(s) sent: {reads} read(s), {writes} write(s).",
-        reads + writes
-    )?;
+fn footer<T>(out: &mut dyn Write, io: &Counted<T>) -> Result<()> {
+    let (reads, writes, unlocks) = (io.reads, io.writes, io.unlocks);
+    if unlocks == 0 {
+        writeln!(
+            out,
+            "{} request(s) sent: {reads} read(s), {writes} write(s).",
+            reads + writes
+        )?;
+    } else {
+        writeln!(
+            out,
+            "{} request(s) sent: {reads} read(s), {writes} write(s), {unlocks} unlock command(s).",
+            reads + writes + unlocks
+        )?;
+    }
     Ok(())
+}
+
+/// The unlock keys as `r0c0 (KC_TAB)`: matrix position and layer-0 keycode.
+fn describe_keys(doc: &Document, keys: &[(u8, u8)]) -> String {
+    let catalog = doc.catalog();
+    let names: Vec<String> = keys
+        .iter()
+        .map(|&(r, c)| {
+            let code = doc
+                .layout
+                .first()
+                .and_then(|l| l.get(usize::from(r)))
+                .and_then(|row| row.get(usize::from(c)));
+            match code {
+                Some(Slot::Key(k)) => format!("r{r}c{c} ({} on layer 0)", catalog.wire_name(*k)),
+                _ => format!("r{r}c{c}"),
+            }
+        })
+        .collect();
+    names.join(" and ")
 }
 
 /// Refuses unless `layer` is a test layer and `(row, col)` is a key of the
@@ -336,9 +383,26 @@ pub fn check_locked(snapshot: &Snapshot) -> Result<()> {
     }
 }
 
-fn approve_own(p: Plan) -> Result<Approved> {
-    let digest = p.digest();
-    p.approve(&digest).map_err(|e| anyhow!(e))
+/// Prints the unlock flow's progress: the keys to hold, every tenth count,
+/// and a restart when the keys were released.
+fn progress(out: &mut dyn Write, doc: &Document, event: Event, last: &mut u8) -> Result<()> {
+    match event {
+        Event::Hold(keys) => writeln!(
+            out,
+            "Hold {} on the keyboard now, and keep holding them until vile says it is unlocked (vile gives up after {} s).",
+            describe_keys(doc, &keys),
+            TIMEOUT.as_secs()
+        )?,
+        Event::Poll(p) => {
+            if p.counter == COUNTER_MAX && *last < COUNTER_MAX {
+                writeln!(out, "The keys were released: hold them again.")?;
+            } else if p.counter < *last && p.counter % 10 == 0 && p.counter > 0 {
+                writeln!(out, "Unlocking: {} of {COUNTER_MAX} polls left.", p.counter)?;
+            }
+            *last = p.counter;
+        }
+    }
+    Ok(())
 }
 
 pub fn run(backend: &mut dyn DeviceBackend, req: &Request, out: &mut dyn Write) -> Result<()> {
@@ -361,6 +425,7 @@ pub fn run(backend: &mut dyn DeviceBackend, req: &Request, out: &mut dyn Write) 
         inner: backend.open_writer(&device.path).map_err(|e| anyhow!(e))?,
         reads: 0,
         writes: 0,
+        unlocks: 0,
     };
 
     // Baseline, then the document the user wants, then a fresh read to
@@ -442,17 +507,52 @@ pub fn run(backend: &mut dyn DeviceBackend, req: &Request, out: &mut dyn Write) 
     }
     if planned.is_noop() {
         writeln!(out, "Nothing to write: the keyboard already holds it.")?;
-        footer(out, io.reads, io.writes)?;
+        footer(out, &io)?;
         return Ok(());
     }
     let shape = Image::from_snapshot(&fresh)
         .map_err(|e| anyhow!("{e}"))?
         .shape;
     // The writer's refusals, before anything is approved, journaled or sent.
-    let check = approve_own(planned.clone())?;
-    if let Err(refusals) = DeviceWriter::new(&mut io, &check, &shape) {
-        let list: Vec<String> = refusals.iter().map(ToString::to_string).collect();
-        bail!("this plan cannot be written: {}", list.join("; "));
+    // With --unlock, steps that need it are checked for everything else.
+    let gated: Vec<String> = planned
+        .steps
+        .iter()
+        .filter(|s| op_needs_unlock(&s.op))
+        .map(|s| s.op.field.name())
+        .collect();
+    let refusals: Vec<String> = planned
+        .steps
+        .iter()
+        .filter_map(|s| {
+            if req.unlock {
+                check_unlocked(&s.op, &shape).err()
+            } else {
+                write_request(&s.op, &shape).err()
+            }
+        })
+        .map(|r| r.to_string())
+        .collect();
+    if !refusals.is_empty() {
+        bail!("this plan cannot be written: {}", refusals.join("; "));
+    }
+    if req.unlock && gated.is_empty() {
+        bail!(
+            "--unlock is for plans with a firmware or reset keycode, and this plan has none; run again without it. Nothing was written"
+        );
+    }
+    if !gated.is_empty() {
+        let status = unlock::status(&mut io).map_err(|e| anyhow!("unlock status: {e}"))?;
+        let seconds = (POLL_INTERVAL * u32::from(COUNTER_MAX))
+            .as_secs_f32()
+            .ceil();
+        writeln!(
+            out,
+            "Unlock: {} step(s) write or overwrite a firmware or reset keycode ({}), which vile does only on a keyboard it unlocked. With --approve, vile asks you to hold {} until the keyboard unlocks (about {seconds} s), writes, then locks it again.",
+            gated.len(),
+            gated.join(", "),
+            describe_keys(&doc, &status.keys)
+        )?;
     }
     writeln!(out, "Plan digest: {digest}")?;
     let Some(approval) = &req.approve else {
@@ -460,20 +560,66 @@ pub fn run(backend: &mut dyn DeviceBackend, req: &Request, out: &mut dyn Write) 
             out,
             "Review the plan above. To write it, run the same command with --approve {digest}"
         )?;
-        footer(out, io.reads, io.writes)?;
+        footer(out, &io)?;
         return Ok(());
     };
     let approved = planned.approve(approval).map_err(|e| {
         anyhow!("{e}; the keyboard or the plan changed since the review, so nothing was written")
     })?;
 
-    let mut writer = DeviceWriter::new(&mut io, &approved, &shape)
-        .map_err(|_| anyhow!("the plan cannot be written"))?;
     let mut journal = Journal::create(&req.journal, &approved, &fresh)
         .with_context(|| format!("cannot create the journal in {}", req.journal.display()))?;
     writeln!(out, "Journal: {}", req.journal.display())?;
-    let outcome = execute(&approved, &mut journal, &mut writer).context("journal write failed")?;
-    drop(writer);
+    let proof = if gated.is_empty() {
+        None
+    } else {
+        let mut last = COUNTER_MAX;
+        let unlocked = unlock::unlock(&mut io, TIMEOUT, &mut |event| {
+            let _ = progress(out, &doc, event, &mut last);
+        });
+        match unlocked {
+            Ok(proof) => {
+                writeln!(out, "Unlocked. You can release the keys.")?;
+                Some(proof)
+            }
+            Err(e) => {
+                footer(out, &io)?;
+                bail!("not unlocked: {e}. Nothing was written")
+            }
+        }
+    };
+    let relock = proof.is_some();
+    let writer = match proof {
+        Some(proof) => DeviceWriter::unlocked(&mut io, &approved, &shape, proof),
+        None => DeviceWriter::new(&mut io, &approved, &shape),
+    };
+    // Built from the same checks as above, so it is not refused; a refusal
+    // still locks the keyboard again below.
+    let outcome = match writer {
+        Ok(mut writer) => {
+            execute(&approved, &mut journal, &mut writer).context("journal write failed")
+        }
+        Err(refusals) => Err(anyhow!(
+            "the plan cannot be written: {}",
+            refusals
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("; ")
+        )),
+    };
+    // Lock again whatever happened, before the full read.
+    let locked = if relock {
+        let locked = unlock::lock(&mut io);
+        match &locked {
+            Ok(()) => writeln!(out, "Locked again: the keyboard reports itself locked.")?,
+            Err(e) => writeln!(out, "Lock: {e}")?,
+        }
+        Some(locked)
+    } else {
+        None
+    };
+    let outcome = outcome?;
 
     // A whole read after the write, reconciled with the journal.
     let after = read_snapshot(&mut io, connection.clone(), ReadLimits::default())
@@ -516,7 +662,13 @@ pub fn run(backend: &mut dyn DeviceBackend, req: &Request, out: &mut dyn Write) 
             }
         }
     }
-    footer(out, io.reads, io.writes)?;
+    footer(out, &io)?;
+    if let Some(Err(e)) = locked {
+        bail!(
+            "the keyboard did not lock again ({e}); replug it before anything else. Keep {} for the runbook's checks",
+            req.journal.display()
+        );
+    }
     if rec.synchronized {
         writeln!(out, "Synchronized: the keyboard holds the intended value.")?;
         Ok(())
