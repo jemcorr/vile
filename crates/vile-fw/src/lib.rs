@@ -98,6 +98,19 @@ pub const PROFILES: &[&str] = &[
     "winry315",
 ];
 
+/// The profiles that model a keyboard, as opposed to a test-only firmware
+/// experiment: `tests/boards.rs` runs every read and write suite on each.
+/// Each has a vile-sim profile of the same name.
+pub const BOARDS: &[&str] = &[
+    "corne-owner",
+    "crkbd-vial-reduced",
+    "bdn9-rev2",
+    "southpaw-fullsize",
+    "elora",
+    "bigbae",
+    "winry315",
+];
+
 /// Why the harness is not built, or None when it is.
 pub fn unavailable() -> Option<&'static str> {
     #[cfg(vile_fw_unavailable)]
