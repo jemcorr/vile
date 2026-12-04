@@ -4,8 +4,9 @@
 //! It answers raw 32-byte VIA/Vial packets from its own state with a handler
 //! that mirrors the firmware dispatch at the pinned vial-qmk revision
 //! (`via.c` 211-467, `vial.c` 86-328). It accepts only the read commands that
-//! `vile_device::protocol::is_read_payload` allows and panics on any other
-//! packet, so a test that sends a write, unlock, lock, reset, save or
+//! `vile_device::protocol::is_read_payload` allows and the writes that
+//! `vile_device::write::is_write_payload` allows, and panics on any other
+//! packet, so a test that sends another write, unlock, lock, reset, save or
 //! bootloader command fails immediately. It never implements those commands.
 //!
 //! This crate is a development dependency. Neither the app nor a release
@@ -21,6 +22,7 @@ use serde::Deserialize;
 use vile_core::{Document, Slot};
 use vile_device::backend::identify_into;
 use vile_device::protocol::{self, ReadRequest, VIAL_PREFIX};
+use vile_device::write::{self, WriteRequest, WriteTransport};
 use vile_device::{DeviceBackend, DeviceDescriptor, ReadTransport, TransportError};
 
 /// Firmware capacities and build flags of a profile, with a citation for each.
@@ -202,7 +204,7 @@ pub enum Fault {
     /// The device disconnects before answering this request and stays gone.
     DisconnectAt { at: usize },
     /// The request is echoed unchanged and state is untouched, as when the
-    /// firmware skips a command. For writes (M2) this is echo-without-write.
+    /// firmware skips a command. For a write this is echo-without-write.
     EchoWithoutEffect { at: usize },
     /// Another writer changes the state just before this request.
     ConcurrentWrite { at: usize, change: Change },
@@ -492,8 +494,8 @@ impl SimKeyboard {
     pub fn exchange(&mut self, payload: [u8; 32]) -> Result<[u8; 32], TransportError> {
         self.log.push(payload);
         assert!(
-            protocol::is_read_payload(&payload),
-            "SimKeyboard received a command outside the read set: {payload:02x?}"
+            allowed(&payload),
+            "SimKeyboard received a command outside the read and write sets: {payload:02x?}"
         );
         let n = self.log.len();
         if self.disconnected {
@@ -550,8 +552,8 @@ impl SimKeyboard {
     /// The firmware's reply to one packet, without faults.
     pub fn handle(&mut self, mut msg: [u8; 32]) -> [u8; 32] {
         assert!(
-            protocol::is_read_payload(&msg),
-            "SimKeyboard received a command outside the read set: {msg:02x?}"
+            allowed(&msg),
+            "SimKeyboard received a command outside the read and write sets: {msg:02x?}"
         );
         let c = &self.profile.capacity;
         // via.c 215-223: during an unlock only identity, definition and
@@ -569,6 +571,20 @@ impl SimKeyboard {
             0x0e => read_buffer(&self.state.macros, &mut msg),
             0x11 => msg[1] = c.layers,
             0x12 => read_buffer(&self.state.keymap, &mut msg),
+            // via.c 302-305 and nvm_dynamic_keymap.c 137-143: store the
+            // big-endian keycode unless the address is out of range; the
+            // buffer is returned untouched.
+            write::SET_KEYCODE => {
+                let (layer, row, col, code) =
+                    write::decode(&msg).expect("checked by allowed()").key();
+                let (layer, row, col) = (usize::from(layer), usize::from(row), usize::from(col));
+                if layer < usize::from(c.layers)
+                    && row < self.profile.rows
+                    && col < self.profile.cols
+                {
+                    self.set_keycode(layer, row, col, code);
+                }
+            }
             VIAL_PREFIX => self.vial(&mut msg),
             other => unreachable!("read set admitted 0x{other:02x}"),
         }
@@ -716,6 +732,11 @@ fn read_buffer(source: &[u8], msg: &mut [u8; 32]) {
     }
 }
 
+/// A read or an allowlisted write.
+fn allowed(payload: &[u8; 32]) -> bool {
+    protocol::is_read_payload(payload) || write::is_write_payload(payload)
+}
+
 /// A shared simulated keyboard, so tests can inspect it while a reader uses it.
 pub type SharedKeyboard = Arc<Mutex<SimKeyboard>>;
 
@@ -723,11 +744,13 @@ pub fn shared(keyboard: SimKeyboard) -> SharedKeyboard {
     Arc::new(Mutex::new(keyboard))
 }
 
-/// `ReadTransport` over a simulated keyboard. It encodes each request with
-/// `ReadRequest::payload`, so the encoder is exercised as well.
+/// `ReadTransport` and `WriteTransport` over a simulated keyboard. It
+/// encodes each request with `ReadRequest::payload` or
+/// `WriteRequest::payload`, so the encoders are exercised as well.
 pub struct SimTransport {
     keyboard: SharedKeyboard,
     requests: Vec<ReadRequest>,
+    writes: Vec<WriteRequest>,
 }
 
 impl SimTransport {
@@ -735,6 +758,7 @@ impl SimTransport {
         SimTransport {
             keyboard,
             requests: Vec::new(),
+            writes: Vec::new(),
         }
     }
 
@@ -742,8 +766,23 @@ impl SimTransport {
         &self.requests
     }
 
+    /// Every write sent, failed ones included.
+    pub fn writes(&self) -> &[WriteRequest] {
+        &self.writes
+    }
+
     pub fn keyboard(&self) -> &SharedKeyboard {
         &self.keyboard
+    }
+}
+
+impl WriteTransport for SimTransport {
+    fn write(&mut self, request: WriteRequest) -> Result<[u8; 32], TransportError> {
+        self.writes.push(request);
+        self.keyboard
+            .lock()
+            .expect("simulator lock")
+            .exchange(request.payload())
     }
 }
 

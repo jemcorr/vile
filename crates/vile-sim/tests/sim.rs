@@ -4,6 +4,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::{Duration, Instant};
 use vile_core::Document;
 use vile_device::protocol::{self, EXCLUDED_COMMANDS, ReadRequest, ReplyError};
+use vile_device::write::{self, WriteRequest, WriteTransport};
 use vile_device::{ReadTransport, TransportError};
 use vile_sim::{Change, Fault, Profile, SimKeyboard, SimTransport, shared};
 
@@ -68,7 +69,12 @@ fn every_excluded_command_fails_immediately() {
         payload[..3].copy_from_slice(&prefix);
         payloads.push(payload);
     }
-    for payload in payloads {
+    for mut payload in payloads {
+        // An excluded ID that happens to be an allowlisted write (set-keycode
+        // of KC_NO at 0/0/0) is made a QK_BOOT write, which must fail too.
+        if write::is_write_payload(&payload) {
+            payload[4] = 0x7c;
+        }
         let mut kb = owner();
         let before = kb.state().clone();
         let result = catch_unwind(AssertUnwindSafe(|| kb.exchange(payload)));
@@ -289,4 +295,106 @@ fn factory_state_holds_the_firmware_defaults() {
     let reduced = SimKeyboard::factory(Profile::named("crkbd-vial-reduced"));
     let blank = SimKeyboard::blank(Profile::named("crkbd-vial-reduced"));
     assert_eq!(reduced.state(), blank.state());
+}
+
+fn key(kb: &mut SimKeyboard, layer: u8, row: u8, col: u8) -> u16 {
+    let p = kb.profile();
+    let offset = ((usize::from(layer) * p.rows + usize::from(row)) * p.cols + usize::from(col)) * 2;
+    let reply = ask(
+        kb,
+        ReadRequest::KeymapBuffer {
+            offset: offset as u16,
+            size: 2,
+        },
+    );
+    u16::from_be_bytes([reply[4], reply[5]])
+}
+
+fn f24() -> WriteRequest {
+    // Layer 5 r0c1 holds KC_TRNS in corne.vil.
+    WriteRequest::set_basic_key(5, 0, 1, 0x0073).unwrap()
+}
+
+#[test]
+fn a_write_stores_the_keycode_and_echoes_the_request() {
+    let keyboard = shared(owner());
+    let mut t = SimTransport::new(keyboard.clone());
+    let mut kb = keyboard.lock().unwrap();
+    assert_eq!(key(&mut kb, 5, 0, 1), 0x0001);
+    drop(kb);
+    let reply = t.write(f24()).unwrap();
+    assert_eq!(reply, f24().payload());
+    assert_eq!(f24().validate_reply(&reply), Ok(()));
+    assert_eq!(t.writes(), &[f24()]);
+    let mut kb = keyboard.lock().unwrap();
+    assert_eq!(key(&mut kb, 5, 0, 1), 0x0073);
+    // Only that key changed.
+    let mut expected = owner();
+    expected.set_keycode(5, 0, 1, 0x0073);
+    assert_eq!(kb.state(), expected.state());
+}
+
+#[test]
+fn an_out_of_range_write_is_echoed_and_stores_nothing() {
+    // nvm_dynamic_keymap.c 138: the update returns for a layer, row or column
+    // outside the build.
+    for (layer, row, col) in [(10, 0, 0), (0, 8, 0), (0, 0, 7)] {
+        let mut kb = owner();
+        let before = kb.state().clone();
+        let w = WriteRequest::set_basic_key(layer, row, col, 0x0073).unwrap();
+        assert_eq!(kb.exchange(w.payload()).unwrap(), w.payload());
+        assert_eq!(*kb.state(), before);
+    }
+}
+
+#[test]
+fn unlock_in_progress_skips_a_write_and_echoes_it() {
+    let mut kb = owner();
+    kb.state_mut().unlock_in_progress = true;
+    let before = kb.state().clone();
+    assert_eq!(kb.exchange(f24().payload()).unwrap(), f24().payload());
+    assert_eq!(*kb.state(), before);
+}
+
+#[test]
+fn faults_apply_to_writes() {
+    // Echo without write: the request comes back, nothing is stored.
+    let mut kb = owner().with_fault(Fault::EchoWithoutEffect { at: 1 });
+    assert_eq!(kb.exchange(f24().payload()).unwrap(), f24().payload());
+    assert_eq!(key(&mut kb, 5, 0, 1), 0x0001);
+    // Lost acknowledgement: stored, but the reply never arrives.
+    let mut kb = owner().with_fault(Fault::DropReply { at: 1 });
+    assert_eq!(kb.exchange(f24().payload()), Err(TransportError::Timeout));
+    assert_eq!(key(&mut kb, 5, 0, 1), 0x0073);
+    // Disconnect before the write: nothing stored.
+    let mut kb = owner().with_fault(Fault::DisconnectAt { at: 1 });
+    assert_eq!(
+        kb.exchange(f24().payload()),
+        Err(TransportError::Disconnected)
+    );
+    kb.clear_faults();
+    assert_eq!(key(&mut kb, 5, 0, 1), 0x0001);
+    // Another writer on the same key just before the write: ours lands last.
+    let mut kb = owner().with_fault(Fault::ConcurrentWrite {
+        at: 1,
+        change: Change::Keycode {
+            layer: 5,
+            row: 0,
+            col: 1,
+            code: 0x0004,
+        },
+    });
+    kb.exchange(f24().payload()).unwrap();
+    assert_eq!(key(&mut kb, 5, 0, 1), 0x0073);
+}
+
+#[test]
+fn a_qk_boot_write_fails_immediately() {
+    let mut payload = f24().payload();
+    payload[4..6].copy_from_slice(&0x7c00u16.to_be_bytes());
+    let mut kb = owner();
+    let before = kb.state().clone();
+    let result = catch_unwind(AssertUnwindSafe(|| kb.exchange(payload)));
+    assert!(result.is_err());
+    assert_eq!(*kb.state(), before);
 }
