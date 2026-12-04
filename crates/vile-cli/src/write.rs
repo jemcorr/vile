@@ -47,6 +47,8 @@ pub enum Target {
         file: PathBuf,
         sections: Vec<Section>,
     },
+    /// The fields an earlier run's journal planned, back to its backup.
+    Journal { from: PathBuf },
 }
 
 pub struct Request {
@@ -67,6 +69,9 @@ impl From<Section> for vile_apply::Section {
             Section::KeyOverrides => vile_apply::Section::KeyOverrides,
             Section::AltRepeatKeys => vile_apply::Section::AltRepeatKeys,
             Section::Settings => vile_apply::Section::Settings,
+            Section::Encoders => vile_apply::Section::Encoders,
+            Section::LayoutOptions => vile_apply::Section::LayoutOptions,
+            Section::Macros => vile_apply::Section::Macros,
         }
     }
 }
@@ -77,12 +82,20 @@ fn progress(out: &mut dyn Write, file: &str, event: Progress, last: &mut u8) -> 
     match event {
         Progress::Scope { chosen, skipped } => {
             let chosen: Vec<&str> = chosen.iter().map(|s| s.name()).collect();
-            writeln!(
-                out,
-                "Applying the {} of {file} only: its {} are not written.",
-                chosen.join(", "),
-                skipped.join(", ")
-            )?;
+            if skipped.is_empty() {
+                writeln!(
+                    out,
+                    "Applying every section of {file}: {}.",
+                    chosen.join(", ")
+                )?;
+            } else {
+                writeln!(
+                    out,
+                    "Applying the {} of {file} only: its {} are not written.",
+                    chosen.join(", "),
+                    skipped.join(", ")
+                )?;
+            }
         }
         Progress::Journal { dir } => writeln!(out, "Journal: {}", dir.display())?,
         Progress::Hold {
@@ -142,6 +155,10 @@ pub fn run(backend: &mut dyn DeviceBackend, req: &Request, out: &mut dyn Write) 
             },
             file.display().to_string(),
         ),
+        Target::Journal { from } => (
+            vile_apply::Target::Journal { dir: from.clone() },
+            from.display().to_string(),
+        ),
     };
     let request = vile_apply::Request {
         path: req.path.clone(),
@@ -173,7 +190,7 @@ pub fn run(backend: &mut dyn DeviceBackend, req: &Request, out: &mut dyn Write) 
     if let Some(unlock) = &review.unlock {
         writeln!(
             out,
-            "Unlock: {} step(s) write or overwrite a firmware or reset keycode ({}), which vile does only on a keyboard it unlocked. With --approve, vile asks you to hold {} until the keyboard unlocks (about {} s), writes, then locks it again.",
+            "Unlock: {} step(s) write the macro buffer or write or overwrite a firmware or reset keycode ({}), which vile does only on a keyboard it unlocked. With --approve, vile asks you to hold {} until the keyboard unlocks (about {} s), writes, then locks it again.",
             unlock.steps.len(),
             unlock.steps.join(", "),
             unlock.keys_text,

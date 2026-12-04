@@ -138,8 +138,30 @@ pub enum DeviceCommand {
         approve: Option<String>,
         /// Unlock the keyboard for a plan that writes or overwrites a
         /// firmware or reset keycode (QK_BOOT, QK_REBOOT, QK_DEBUG_TOGGLE,
-        /// QK_CLEAR_EEPROM): vile asks you to hold the unlock keys, writes,
-        /// then locks the keyboard again
+        /// QK_CLEAR_EEPROM) or writes the macro buffer: vile asks you to
+        /// hold the unlock keys, writes, then locks the keyboard again
+        #[arg(long)]
+        unlock: bool,
+    },
+    /// Write back every field an earlier apply's journal planned, as its
+    /// backup holds it, even after a write cut off mid-way. Fields the
+    /// journal did not plan keep what the keyboard holds. Without
+    /// --approve, prints the plan and its digest and sends no write
+    Restore {
+        /// The journal directory of the apply to undo
+        #[arg(long, value_name = "DIR")]
+        from: PathBuf,
+        /// The interface to write, as `vile device list` prints it
+        #[arg(long)]
+        path: Option<String>,
+        /// New directory for this restore's own journal; must not exist
+        #[arg(long, value_name = "DIR")]
+        journal: PathBuf,
+        /// The plan digest printed by the run without --approve
+        #[arg(long, value_name = "DIGEST")]
+        approve: Option<String>,
+        /// Unlock the keyboard, as for apply; needed to restore the macro
+        /// buffer or a firmware or reset keycode
         #[arg(long)]
         unlock: bool,
     },
@@ -201,6 +223,12 @@ pub enum Section {
     AltRepeatKeys,
     /// QMK settings
     Settings,
+    /// Encoder keycodes on every layer
+    Encoders,
+    /// The layout options value
+    LayoutOptions,
+    /// Every macro, as one buffer; needs --unlock
+    Macros,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]

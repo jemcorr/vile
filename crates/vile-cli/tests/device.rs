@@ -511,7 +511,7 @@ fn apply_writes_a_combo_and_restores_it() {
         .assert()
         .success()
         .stdout(contains("Applying the combos of"))
-        .stdout(contains("keymap, tap dance, key overrides, alt repeat keys, settings, encoders, macros, layout options are not written"))
+        .stdout(contains("keymap, tap dance, key overrides, alt repeat keys, settings, encoders, layout options, macros are not written"))
         .stdout(contains("1 writes:"))
         .stdout(contains(
             "Change: combo 4: [] -> KC_NO  =>  [KC_F21 + KC_F22] -> KC_F23",
@@ -627,7 +627,9 @@ fn apply_unlock_writes_qk_boot_and_locks_again() {
         .arg("--unlock")
         .assert()
         .success()
-        .stdout(contains("Unlock: 1 step(s) write or overwrite"))
+        .stdout(contains(
+            "Unlock: 1 step(s) write the macro buffer or write or overwrite",
+        ))
         .stdout(contains(
             "hold r0c0 (KC_NO on layer 0) and r0c1 (KC_B on layer 0)",
         ))
@@ -693,4 +695,70 @@ fn apply_unlock_overwrites_qk_boot_and_refuses_misuse() {
         .assert()
         .failure()
         .stderr(contains("the keyboard is unlocked"));
+}
+
+/// The M4 runbook's file: an encoder cell, the layout options and macro 5.
+fn m4_file(dir: &std::path::Path) -> PathBuf {
+    vil_with(&fixture("corne.vil"), dir, "m4.vil", |v| {
+        v["encoder_layout"][1][0][1] = "KC_F21".into();
+        v["layout_options"] = 1.into();
+        v["macro"][5] = serde_json::json!([["text", "vile"]]);
+    })
+}
+
+fn restore(sim: &str, from: &std::path::Path, journal: &std::path::Path) -> Command {
+    let mut cmd = vile(sim);
+    cmd.args(["device", "restore", "--from"])
+        .arg(from)
+        .arg("--journal")
+        .arg(journal);
+    cmd
+}
+
+#[test]
+fn apply_writes_encoders_layout_options_and_macros_then_restores_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = m4_file(dir.path());
+    let sections = ["--sections", "encoders,layout-options,macros"];
+    // Without --unlock the macro steps are refused.
+    apply(&owner(), &file, &dir.path().join("j0"))
+        .args(sections)
+        .assert()
+        .failure()
+        .stderr(contains("macro buffer"));
+    let review = apply(&owner(), &file, &dir.path().join("j0"))
+        .args(sections)
+        .arg("--unlock")
+        .assert()
+        .success()
+        .stdout(contains("Applying the encoders, layout options, macros of"))
+        .stdout(contains("Macro buffer: steps"))
+        .stdout(contains("one byte at a time"))
+        .stdout(contains(", 0 write(s)."));
+    let d = digest(&review.get_output().stdout);
+    let journal = dir.path().join("j1");
+    apply(&owner(), &file, &journal)
+        .env("VILE_SIM_HOLD_UNLOCK", "1")
+        .args(sections)
+        .args(["--unlock", "--approve", &d])
+        .assert()
+        .success()
+        .stdout(contains("Locked again"))
+        .stdout(contains("Synchronized"));
+
+    // The keyboard now holds the file: restore the journal's backup.
+    let sim = format!("corne-owner={}", file.display());
+    let review = restore(&sim, &journal, &dir.path().join("r"))
+        .arg("--unlock")
+        .assert()
+        .success()
+        .stdout(contains(", 0 write(s)."));
+    let d = digest(&review.get_output().stdout);
+    restore(&sim, &journal, &dir.path().join("r"))
+        .env("VILE_SIM_HOLD_UNLOCK", "1")
+        .args(["--unlock", "--approve", &d])
+        .assert()
+        .success()
+        .stdout(contains("Locked again"))
+        .stdout(contains("Synchronized"));
 }

@@ -81,6 +81,23 @@ pub fn run(op: DeviceCommand, backend: &mut dyn DeviceBackend, out: &mut dyn Wri
             },
             out,
         ),
+        DeviceCommand::Restore {
+            from,
+            path,
+            journal,
+            approve,
+            unlock,
+        } => crate::write::run(
+            backend,
+            &crate::write::Request {
+                path,
+                target: crate::write::Target::Journal { from },
+                journal,
+                approve,
+                unlock,
+            },
+            out,
+        ),
     }
 }
 
