@@ -219,7 +219,7 @@ impl Firmware {
 
     /// Sends one 32-byte packet through `raw_hid_receive` and returns the
     /// buffer the firmware passed to `raw_hid_send`.
-    fn exchange_payload(&mut self, payload: [u8; 32]) -> Result<[u8; 32], TransportError> {
+    pub fn exchange_payload(&mut self, payload: [u8; 32]) -> Result<[u8; 32], TransportError> {
         assert!(
             protocol::is_read_payload(&payload),
             "the harness received a command outside the read set: {payload:02x?}"
