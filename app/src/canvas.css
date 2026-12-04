@@ -1784,6 +1784,10 @@ kbd {
 .use-chip:focus-visible {
   background: var(--hover);
 }
+.mini-board-layers .use-chip.active {
+  border-color: var(--cursor);
+  background: var(--selected);
+}
 .canvas-feature-editor .slot-cell.drag-source {
   opacity: 0.38;
 }
@@ -2220,6 +2224,10 @@ kbd {
 /* The caption row sits directly above the keys area, so the top margin is exactly --space-4. */
 .canvas-app .canvas-feature-editor .mini-board-head {
   margin-bottom: 0;
+}
+/* A long macro leaves little room below its actions; keep its board readable. */
+.canvas-app .canvas-feature-editor .macro-slot-editor .mini-board-keys {
+  min-height: 200px;
 }
 
 /* Key overrides: the left column stacks at its natural height. Fieldsets do not stretch to the
