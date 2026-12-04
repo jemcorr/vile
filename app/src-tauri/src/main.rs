@@ -11,7 +11,7 @@ use tauri::utils::config::BundleType;
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 use vile_session::{
-    KeycodeView, MacroActionDto, MacroUsage, OpDto, SearchHitDto, Session, ViewModel,
+    DeviceDto, KeycodeView, MacroActionDto, MacroUsage, OpDto, SearchHitDto, Session, ViewModel,
 };
 
 /// The single editing session, shared by all commands.
@@ -235,7 +235,7 @@ async fn refresh_definition(
         Ok((s.document()?.clone(), s.cache_dir().map(PathBuf::from)))
     })?;
     let cache = tauri::async_runtime::spawn_blocking(move || {
-        vile_device::read_matching_definition(&doc).map(|cache| (cache, doc))
+        vile_device::worker::refresh_definition(doc.clone()).map(|cache| (cache, doc))
     })
     .await
     .map_err(|e| e.to_string())??;
@@ -247,6 +247,61 @@ async fn refresh_definition(
             cache.save(&directory, &doc)?;
         }
         s.attach_board(board, cache.macro_capacity)
+    })
+}
+
+/// Lists every Vial interface. Each receives one keyboard-id request.
+#[tauri::command]
+async fn list_devices() -> Result<Vec<DeviceDto>, String> {
+    let devices = tauri::async_runtime::spawn_blocking(vile_device::worker::list)
+        .await
+        .map_err(|e| e.to_string())??;
+    Ok(devices.iter().map(DeviceDto::from).collect())
+}
+
+/// Reads the listed keyboard at `path` and opens it with no file. Unsaved
+/// changes stop the open unless the user chose to discard them.
+#[tauri::command]
+async fn open_device(
+    state: State<'_, AppState>,
+    path: String,
+    revision: u64,
+    discard: bool,
+) -> Result<ViewModel, String> {
+    with_session(&state, |s| {
+        s.check_revision(revision)?;
+        if s.view().is_some_and(|v| v.dirty) && !discard {
+            return Err("Save or discard the pending changes before opening a keyboard".into());
+        }
+        Ok(())
+    })?;
+    let read = tauri::async_runtime::spawn_blocking(move || vile_device::worker::read(path))
+        .await
+        .map_err(|e| e.to_string())??;
+    with_session(&state, |s| {
+        s.check_revision(revision)?;
+        s.open_device_read(read)
+    })
+}
+
+/// Reads the listed keyboard at `path` and compares the open document with
+/// it. The document and its file are not changed.
+#[tauri::command]
+async fn compare_device(
+    state: State<'_, AppState>,
+    path: String,
+    revision: u64,
+) -> Result<ViewModel, String> {
+    with_session(&state, |s| {
+        s.check_revision(revision)?;
+        s.document().map(|_| ())
+    })?;
+    let read = tauri::async_runtime::spawn_blocking(move || vile_device::worker::read(path))
+        .await
+        .map_err(|e| e.to_string())??;
+    with_session(&state, |s| {
+        s.check_revision(revision)?;
+        s.compare_device_read(read)
     })
 }
 
@@ -405,6 +460,9 @@ fn main() {
             macro_usage,
             close_window,
             refresh_definition,
+            list_devices,
+            open_device,
+            compare_device,
             smoke_report,
             update_support,
             restart_app
