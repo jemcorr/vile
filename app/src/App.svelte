@@ -941,6 +941,11 @@
       return;
     }
   }
+  function modalOpen(): boolean {
+    return Boolean(menu || layerAction || review || unsaved || rename || picker || applying || cleaningJournals)
+      || ui.mode === "insert" || ui.mode === "palette"
+      || document.querySelector('[aria-modal="true"]') !== null;
+  }
   function onkeydown(e: KeyboardEvent): void {
     if (canvasPanel && e.key.startsWith("Arrow")) return;
     if (e.key === "Escape" && (canvasBoardMenu)) { e.preventDefault();  canvasBoardMenu = false; return; }
@@ -954,7 +959,7 @@
       void confirmSave();
       return;
     }
-    if (menu || review || unsaved || rename) return;
+    if (modalOpen()) return;
     const target = e.target;
     if (target instanceof Element) {
       if (target.closest("[role=dialog],input,textarea,select,[contenteditable]")) return;

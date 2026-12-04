@@ -1584,3 +1584,24 @@ describe("keyboard reads", () => {
     expect(fake.openDevice).toHaveBeenCalledWith("hid:1", true);
   });
 });
+
+describe("keyboard navigation fixes", () => {
+  it("ignores board keys while a modal sheet is open", async () => {
+    fake.listJournals.mockResolvedValue([]);
+    app = mount(App, { target: document.body });
+    await settle();
+    await runCommand("Clean up journals…");
+    expect(document.querySelector('[aria-modal="true"]')).not.toBeNull();
+    document.body.focus();
+    ui.selection = ["r0c0"];
+    const layer = ui.layer;
+    for (const init of [{ key: "Delete" }, { key: "3" }, { key: "z", ctrlKey: true, metaKey: true }]) {
+      window.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, ...init }));
+    }
+    await settle();
+    expect(fake.applyOp).not.toHaveBeenCalled();
+    expect(fake.undo).not.toHaveBeenCalled();
+    expect(ui.layer).toBe(layer);
+    expect(ui.selection).toEqual(["r0c0"]);
+  });
+});
