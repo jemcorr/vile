@@ -32,7 +32,11 @@ fn every_profile_opens_edits_saves_and_compares() {
         let v = s.open_device_read(read).unwrap();
         assert_eq!(v.layer_count, usize::from(cap.layers), "{name}");
         assert_eq!(v.geometry_source, "device", "{name}");
-        assert_eq!(v.macro_capacity, Some(usize::from(cap.macro_buffer_size)), "{name}");
+        assert_eq!(
+            v.macro_capacity,
+            Some(usize::from(cap.macro_buffer_size)),
+            "{name}"
+        );
         assert!(v.warnings.is_empty(), "{name}: {:?}", v.warnings);
         assert!(v.diff.is_empty() && !v.dirty, "{name}");
         let board = v.board.as_ref().unwrap();
@@ -40,11 +44,19 @@ fn every_profile_opens_edits_saves_and_compares() {
         let ids: BTreeSet<&str> = board.keys.iter().map(|k| k.id.as_str()).collect();
         assert_eq!(ids.len(), board.keys.len(), "{name}: key ids are unique");
         for k in &board.keys {
-            assert!(shape.keys.contains(&(k.row, k.col)), "{name}: {} is not a definition key", k.id);
+            assert!(
+                shape.keys.contains(&(k.row, k.col)),
+                "{name}: {} is not a definition key",
+                k.id
+            );
         }
         assert_eq!(v.combos.len(), usize::from(cap.combo), "{name}");
         assert_eq!(v.tap_dances.len(), usize::from(cap.tap_dance), "{name}");
-        assert_eq!(v.key_overrides.len(), usize::from(cap.key_override), "{name}");
+        assert_eq!(
+            v.key_overrides.len(),
+            usize::from(cap.key_override),
+            "{name}"
+        );
         assert_eq!(v.macros.len(), usize::from(cap.macro_count), "{name}");
 
         // Edit a visible key on the last layer, save, and compare the file
