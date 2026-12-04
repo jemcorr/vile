@@ -17,10 +17,10 @@ export const SECTION_NAMES: Record<ApplySection, string> = {
   "key-overrides": "Key overrides",
   "alt-repeat-keys": "Alt repeat keys",
   settings: "QMK settings",
+  encoders: "Encoders",
+  "layout-options": "Layout options",
+  macros: "Macros",
 };
-
-/** Parts of a layout vile cannot write yet. */
-export const NOT_WRITTEN = "Macros, encoders and layout options are not written.";
 
 /** An invoke rejection as an ApplyError; anything else is a device error. */
 export function asApplyError(e: unknown): ApplyError {

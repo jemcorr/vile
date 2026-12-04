@@ -4,7 +4,6 @@
   import { api } from "../lib/api";
   import { focusScope } from "../lib/focus";
   import {
-    NOT_WRITTEN,
     SECTION_NAMES,
     asApplyError,
     canReviewAgain,
@@ -189,7 +188,6 @@
           {/each}
         </fieldset>
       {/if}
-      <p class="muted small">{NOT_WRITTEN}</p>
       {#if offered.length && !chosen.length}
         <p class="alert" role="alert">Choose at least one section.</p>
       {:else if review.noop}
@@ -226,10 +224,10 @@
       {#if review.unlock}
         <div class="callout" role="note">
           <strong>Needs the unlock keys.</strong>
-          {review.unlock.steps.length} change(s) write a firmware or reset keycode ({review.unlock.steps.join(
-            ", ",
-          )}). After you approve, hold {review.unlock.keysText} for about {review.unlock.seconds} s; vile
-          writes, then locks the keyboard again. Holding a key may type its character.
+          {review.unlock.steps.length} change(s) write the macro buffer or a firmware or reset keycode
+          ({review.unlock.steps.join(", ")}). After you approve, hold {review.unlock.keysText} for about
+          {review.unlock.seconds} s; vile writes, then locks the keyboard again. Holding a key may type
+          its character.
         </div>
       {/if}
       {#if review.blocked}

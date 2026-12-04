@@ -124,7 +124,7 @@ describe("ApplySheet", () => {
     await open();
     expect(fake.api.applyReview).toHaveBeenCalledWith("sim:0", null);
     expect(text()).toContain("KC_B→KC_L");
-    expect(text()).toContain("Macros, encoders and layout options are not written.");
+    expect(text()).not.toContain("not written");
     const write = button("Write 3 changes");
     expect(write.disabled).toBe(false);
     write.click();
@@ -154,6 +154,52 @@ describe("ApplySheet", () => {
       ["combos", "settings"],
       "ab".repeat(32),
     );
+  });
+
+  it("offers encoders, layout options and macros ticked, with the macro unlock", async () => {
+    const change = (
+      field: string,
+      section: ApplyReview["sections"][0]["section"],
+      unlock: boolean,
+    ) => ({
+      field,
+      section,
+      from: "a",
+      to: "b",
+      keycode: false,
+      unlock,
+    });
+    fake.api.applyReview.mockResolvedValue(
+      review({
+        changes: [
+          change("encoder 1 0 cw", "encoders", false),
+          change("layout options", "layout-options", false),
+          change("macros", "macros", true),
+        ],
+        sections: [
+          { section: "encoders", changes: 1 },
+          { section: "layout-options", changes: 1 },
+          { section: "macros", changes: 1 },
+        ],
+        unlock: {
+          steps: ["macros"],
+          keys: [],
+          keysText: "r0c0 and r0c1",
+          seconds: 8,
+          timeoutS: 30,
+        },
+      }),
+    );
+    await open();
+    const labels = [...document.querySelectorAll("fieldset.sections label")];
+    expect(labels.map((l) => l.textContent?.replace(/\s+/g, " ").trim())).toEqual([
+      "Encoders · 1",
+      "Layout options · 1",
+      "Macros · 1",
+    ]);
+    const boxes = [...document.querySelectorAll<HTMLInputElement>("input[type=checkbox]")];
+    expect(boxes.map((b) => b.checked)).toEqual([true, true, true]);
+    expect(text()).toContain("1 change(s) write the macro buffer or a firmware or reset keycode");
   });
 
   it("prompts for the unlock keys and counts the polls down", async () => {

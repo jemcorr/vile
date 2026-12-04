@@ -351,7 +351,15 @@ export interface KeyboardDto {
 
 /** A section the shared apply flow can write (`vile_apply::Section`). */
 export type ApplySection =
-  "keymap" | "combos" | "tap-dance" | "key-overrides" | "alt-repeat-keys" | "settings";
+  | "keymap"
+  | "combos"
+  | "tap-dance"
+  | "key-overrides"
+  | "alt-repeat-keys"
+  | "settings"
+  | "encoders"
+  | "layout-options"
+  | "macros";
 
 /** Why an apply stopped (`vile_apply::ErrorKind`). */
 export type ApplyErrorKind =
