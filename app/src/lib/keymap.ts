@@ -1,5 +1,11 @@
 import type { Dir } from "./grid";
 import type { Mode } from "./modes";
+import type { Names } from "./types";
+
+/** The short label of a layer tab: its name, or `L<n>`. */
+export function layerTabName(names: Names | undefined, layer: number): string {
+  return names?.layers[layer] || `L${layer}`;
+}
 
 export interface KeyLike {
   key: string;

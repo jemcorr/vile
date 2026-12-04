@@ -7,7 +7,7 @@
   import { effectiveTheme, nextThemeMode, readThemeMode, writeThemeMode, type ThemeMode } from "./lib/theme";
   import { neighbor } from "./lib/grid";
   import { emptyMatrixCells, matrixGeometry, readBoardView, writeBoardView, type BoardView } from "./lib/matrix";
-  import { actionFor, isMacPlatform, primaryModifierDown, primaryModifierLabel, type Action } from "./lib/keymap";
+  import { actionFor, isMacPlatform, layerTabName, primaryModifierDown, primaryModifierLabel, type Action } from "./lib/keymap";
   import { nextStep, readZoom, writeZoom, type ZoomSetting } from "./lib/zoom";
   import { keyboardRange, matrixRange } from "./lib/range";
   import { COMMANDS, commandReason } from "./lib/palette";
@@ -1365,7 +1365,7 @@
       <div class="row">
         {#each Array.from({ length: ui.view?.layerCount ?? 0 }, (_, i) => i) as i}<button
             onclick={() => void command(layerAction!, i)}
-            >{ui.view?.names.layers[i] || `L${i}`}</button
+            >{layerTabName(ui.view?.names, i)}</button
           >{/each}
       </div>
       <button onclick={() => (layerAction = null)}>Cancel</button>

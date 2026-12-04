@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { DiffLineDto, Names } from "../lib/types";
+  import { layerTabName } from "../lib/keymap";
   let {
     layerCount,
     current,
@@ -35,7 +36,7 @@
           onmenu(layer, rect.left, rect.bottom);
         }
       }}
-      >{names.layers[layer] || `L${layer}`}{#if changedLayers.has(layer)}<i class="change-dot tab-change" aria-hidden="true"></i>{/if}<small
+      >{layerTabName(names, layer)}{#if changedLayers.has(layer)}<i class="change-dot tab-change" aria-hidden="true"></i>{/if}<small
         >{layer < 10 ? layer : ""}</small
       ></button
     >{/each}
