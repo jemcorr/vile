@@ -101,3 +101,35 @@ fn invalid_definitions_return_errors_for_a_visible_matrix_fallback() {
         assert!(from_vial_definition(&def, &doc).is_err());
     }
 }
+
+#[test]
+fn layout_option_bits_follow_the_labels() {
+    use vile_core::geometry::definition_shape;
+    let def = |labels: serde_json::Value| {
+        serde_json::json!({
+            "matrix": {"rows": 1, "cols": 1},
+            "layouts": {"labels": labels, "keymap": [["0,0"]]}
+        })
+    };
+    // The Corne: four lists of three choices, two bits each.
+    let corne = def(serde_json::json!([
+        ["Left EX1", "Key", "Encoder", "None"],
+        ["Left EX2", "Key", "Encoder", "None"],
+        ["Right EX1", "Key", "Encoder", "None"],
+        ["Right EX2", "Key", "Encoder", "None"]
+    ]));
+    assert_eq!(definition_shape(&corne).unwrap().layout_option_bits, 8);
+    // A checkbox is one bit; a list of two choices one; of five, three.
+    let mixed = def(serde_json::json!([
+        "Split",
+        ["A", "x", "y"],
+        ["B", "1", "2", "3", "4", "5"]
+    ]));
+    assert_eq!(definition_shape(&mixed).unwrap().layout_option_bits, 5);
+    // No labels: no bits. A malformed label bounds nothing.
+    let plain =
+        serde_json::json!({"matrix": {"rows": 1, "cols": 1}, "layouts": {"keymap": [["0,0"]]}});
+    assert_eq!(definition_shape(&plain).unwrap().layout_option_bits, 0);
+    let bad = def(serde_json::json!([["only a name"]]));
+    assert_eq!(definition_shape(&bad).unwrap().layout_option_bits, 32);
+}

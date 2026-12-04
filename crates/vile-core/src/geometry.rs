@@ -438,6 +438,10 @@ pub struct DefinitionShape {
     /// The definition has non-empty `layouts.labels`, so the GUI reads and
     /// exports `layout_options`; otherwise it exports -1.
     pub layout_labels: bool,
+    /// Bits of `layout_options` the labels use, as [`choices`] packs them:
+    /// 1 for a checkbox, enough for the choices of a list. 32 when a label
+    /// is malformed, so nothing is bounded by it.
+    pub layout_option_bits: u32,
 }
 
 pub fn definition_shape(definition: &Value) -> Result<DefinitionShape, String> {
@@ -514,6 +518,21 @@ pub fn definition_shape(definition: &Value) -> Result<DefinitionShape, String> {
         .pointer("/layouts/labels")
         .and_then(Value::as_array)
         .is_some_and(|labels| !labels.is_empty());
+    let layout_option_bits = definition
+        .pointer("/layouts/labels")
+        .and_then(Value::as_array)
+        .map_or(Some(0), |labels| {
+            labels.iter().try_fold(0u32, |total, label| {
+                let count = if label.is_string() {
+                    2
+                } else {
+                    label.as_array().filter(|v| v.len() >= 3)?.len() - 1
+                };
+                Some(total + (usize::BITS - (count - 1).leading_zeros()))
+            })
+        })
+        .filter(|bits| *bits <= 32)
+        .unwrap_or(32);
     Ok(DefinitionShape {
         rows,
         cols,
@@ -521,5 +540,6 @@ pub fn definition_shape(definition: &Value) -> Result<DefinitionShape, String> {
         encoders,
         encoder_indices,
         layout_labels,
+        layout_option_bits,
     })
 }
