@@ -6,12 +6,20 @@
 //!
 //! Every operation is mapped to a `vile_device::write::WriteRequest` when the
 //! writer is built, before a journal holds an intent or a packet is sent.
+//!
+//! A writer built with [`DeviceWriter::new`] writes only to a locked
+//! keyboard and refuses firmware and reset keycodes. One built with
+//! [`DeviceWriter::unlocked`] takes the [`Unlocked`] proof of
+//! `vile_device::unlock::unlock`, writes only while the keyboard reports
+//! itself unlocked with no unlock in progress, and admits those keycodes.
 use crate::execute::StepTarget;
 use crate::image::{Field, Refusal, Shape, Value};
 use crate::plan::{Approved, Operation};
 use vile_device::ReadTransport;
 use vile_device::protocol::{self, ReadRequest};
-use vile_device::write::{EntryKind, WriteRequest, WriteTransport, needs_unlock, setting_type};
+use vile_device::write::{
+    EntryKind, Unlocked, WriteRequest, WriteTransport, needs_unlock, setting_type,
+};
 
 /// A transport that reads and writes.
 pub trait DeviceIo: ReadTransport + WriteTransport {}
@@ -22,6 +30,7 @@ impl<T: ReadTransport + WriteTransport + ?Sized> DeviceIo for T {}
 pub struct DeviceWriter<T> {
     io: T,
     shape: Shape,
+    unlocked: Option<Unlocked>,
 }
 
 /// The dynamic entry kind and index of `field`, if it is one.
@@ -49,15 +58,39 @@ fn holds_firmware_keycode(at: &str, held: &[u16]) -> Result<(), Refusal> {
         Some(code) => Err(Refusal::new(
             at,
             format!(
-                "needs unlock (M4): it holds firmware or reset keycode 0x{code:04x}, which is overwritten only on an unlocked keyboard"
+                "needs unlock: it holds firmware or reset keycode 0x{code:04x}, which vile overwrites only on a keyboard it unlocked (--unlock)"
             ),
         )),
         None => Ok(()),
     }
 }
 
-/// The allowlisted write for `op`, or why it has none.
+/// True when writing `op` needs an unlocked keyboard: it writes a firmware
+/// or reset keycode into a key or an entry, or overwrites one.
+pub fn op_needs_unlock(op: &Operation) -> bool {
+    let codes = |field: Field, v: &Value| match (entry_of(field), v) {
+        (Some((kind, _)), Value::Bytes(b)) if b.len() == kind.width() => kind.keycodes(b),
+        (None, Value::Keycode(c)) => vec![*c],
+        _ => Vec::new(),
+    };
+    codes(op.field, &op.from)
+        .into_iter()
+        .chain(codes(op.field, &op.to))
+        .any(needs_unlock)
+}
+
+/// The allowlisted write for `op` on a locked keyboard, or why it has none.
 pub fn write_request(op: &Operation, shape: &Shape) -> Result<WriteRequest, Refusal> {
+    write_request_with(op, shape, None)
+}
+
+/// The allowlisted write for `op`, or why it has none. With an [`Unlocked`]
+/// proof, firmware and reset keycodes are admitted.
+pub fn write_request_with(
+    op: &Operation,
+    shape: &Shape,
+    unlocked: Option<&Unlocked>,
+) -> Result<WriteRequest, Refusal> {
     let at = op.field.name();
     let built = |r: Result<WriteRequest, _>| {
         r.map_err(|e: vile_device::write::WriteRefusal| Refusal::new(&at, e.to_string()))
@@ -73,8 +106,13 @@ pub fn write_request(op: &Operation, shape: &Shape) -> Result<WriteRequest, Refu
         let (Value::Bytes(from), Value::Bytes(to)) = (&op.from, &op.to) else {
             return Err(Refusal::new(&at, "an entry is written as stored bytes"));
         };
-        holds_firmware_keycode(&at, &kind.keycodes(from))?;
-        return built(WriteRequest::set_entry(kind, index, to));
+        return match unlocked {
+            Some(proof) => built(WriteRequest::set_entry_unlocked(proof, kind, index, to)),
+            None => {
+                holds_firmware_keycode(&at, &kind.keycodes(from))?;
+                built(WriteRequest::set_entry(kind, index, to))
+            }
+        };
     }
     match op.field {
         Field::Key { layer, row, col } => {
@@ -86,12 +124,15 @@ pub fn write_request(op: &Operation, shape: &Shape) -> Result<WriteRequest, Refu
             {
                 return Err(Refusal::new(at, "the key is outside the keyboard's layout"));
             }
-            if let Value::Keycode(held) = op.from {
-                holds_firmware_keycode(&at, &[held])?;
-            }
             let Value::Keycode(code) = op.to else {
                 return Err(Refusal::new(at, "the new value is not a keycode"));
             };
+            if let Some(proof) = unlocked {
+                return Ok(WriteRequest::set_key_unlocked(proof, layer, row, col, code));
+            }
+            if let Value::Keycode(held) = op.from {
+                holds_firmware_keycode(&at, &[held])?;
+            }
             built(WriteRequest::set_key(layer, row, col, code))
         }
         Field::Setting { qsid } => {
@@ -117,7 +158,7 @@ pub fn write_request(op: &Operation, shape: &Shape) -> Result<WriteRequest, Refu
         }
         Field::Macros => Err(Refusal::new(
             at,
-            "needs unlock (M4): the macro buffer is written only on an unlocked keyboard",
+            "vile does not write the macro buffer yet (M4 step 4)",
         )),
         Field::Encoder { .. } | Field::LayoutOptions => Err(Refusal::new(
             at,
@@ -135,16 +176,39 @@ impl<T: DeviceIo> DeviceWriter<T> {
     /// on a keyboard of `shape` (the plan's fresh read). Refuses the whole
     /// plan otherwise; nothing is sent.
     pub fn new(io: T, approved: &Approved, shape: &Shape) -> Result<DeviceWriter<T>, Vec<Refusal>> {
+        Self::build(io, approved, shape, None)
+    }
+
+    /// A writer for a keyboard `vile_device::unlock::unlock` unlocked: it
+    /// admits firmware and reset keycodes and writes only while the
+    /// keyboard reports itself unlocked. Lock the keyboard again after it,
+    /// with `vile_device::unlock::lock`, whatever the outcome.
+    pub fn unlocked(
+        io: T,
+        approved: &Approved,
+        shape: &Shape,
+        proof: Unlocked,
+    ) -> Result<DeviceWriter<T>, Vec<Refusal>> {
+        Self::build(io, approved, shape, Some(proof))
+    }
+
+    fn build(
+        io: T,
+        approved: &Approved,
+        shape: &Shape,
+        unlocked: Option<Unlocked>,
+    ) -> Result<DeviceWriter<T>, Vec<Refusal>> {
         let refusals: Vec<Refusal> = approved
             .plan()
             .steps
             .iter()
-            .filter_map(|s| write_request(&s.op, shape).err())
+            .filter_map(|s| write_request_with(&s.op, shape, unlocked.as_ref()).err())
             .collect();
         if refusals.is_empty() {
             Ok(DeviceWriter {
                 io,
                 shape: shape.clone(),
+                unlocked,
             })
         } else {
             Err(refusals)
@@ -161,9 +225,11 @@ impl<T: DeviceIo> DeviceWriter<T> {
 
     /// While an unlock is in progress the firmware skips writes and
     /// configuration reads and echoes them (via.c 215-223), so a read-back
-    /// would show the request's zero bytes. An unlocked keyboard is refused
-    /// too: vile writes only to a locked one until it has an unlock flow
-    /// (M4).
+    /// would show the request's zero bytes. A locked writer refuses an
+    /// unlocked keyboard (an unlock vile did not make, such as Vial's); an
+    /// unlocked writer refuses a keyboard that locked again (a replug or a
+    /// reboot), since its firmware keycodes would then be filtered or
+    /// written unguarded.
     fn check_locked(&mut self) -> Result<(), String> {
         let reply = self
             .io
@@ -176,16 +242,21 @@ impl<T: DeviceIo> DeviceWriter<T> {
         if status.in_progress {
             return Err("an unlock is in progress on the keyboard".into());
         }
-        if status.unlocked {
-            return Err("the keyboard is unlocked; replug it to relock it".into());
+        match (status.unlocked, self.unlocked.is_some()) {
+            (true, false) => Err("the keyboard is unlocked; replug it to relock it".into()),
+            (false, true) => Err(
+                "the keyboard is locked again (a replug or reboot relocks it); unlock it again"
+                    .into(),
+            ),
+            _ => Ok(()),
         }
-        Ok(())
     }
 }
 
 impl<T: DeviceIo> StepTarget for DeviceWriter<T> {
     fn apply(&mut self, op: &Operation) -> Result<(), String> {
-        let request = write_request(op, &self.shape).map_err(|r| r.to_string())?;
+        let request = write_request_with(op, &self.shape, self.unlocked.as_ref())
+            .map_err(|r| r.to_string())?;
         self.check_locked().map_err(|e| format!("not sent: {e}"))?;
         let reply = self.io.write(request).map_err(|e| e.to_string())?;
         request.validate_reply(&reply).map_err(|e| e.to_string())

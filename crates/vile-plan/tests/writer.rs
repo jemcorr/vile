@@ -319,11 +319,11 @@ fn writes_outside_the_allowlist_are_refused_before_anything_is_sent() {
         );
     });
     assert!(r[0].contains("does not write encoders"), "{r:?}");
-    // The macro buffer needs an unlocked keyboard.
+    // The macro buffer is not written yet (M4 step 4).
     let r = refusals(|i| {
         i.values.insert(Field::Macros, Value::Bytes(vec![0; 1583]));
     });
-    assert!(r[0].contains("needs unlock"), "{r:?}");
+    assert!(r[0].contains("does not write the macro buffer"), "{r:?}");
     // A firmware keycode in any keycode of an entry.
     let mut combo = vec![0; 10];
     combo[8..10].copy_from_slice(&0x7c00u16.to_le_bytes());

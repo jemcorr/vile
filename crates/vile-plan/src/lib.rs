@@ -22,4 +22,4 @@ pub use plan::{
     Approved, Conflict, MixedState, Operation, Plan, PlanError, Resolution, Staged, Step, plan,
     show,
 };
-pub use writer::{DeviceIo, DeviceWriter, write_request};
+pub use writer::{DeviceIo, DeviceWriter, op_needs_unlock, write_request, write_request_with};
