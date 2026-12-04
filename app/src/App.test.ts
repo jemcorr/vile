@@ -1133,6 +1133,20 @@ describe("desktop editing workflow", () => {
     expect(document.querySelector("[aria-label='Name item']")).toBeNull();
     expect(layerTab(1).textContent).toContain("Navigation");
   });
+  it("opens the layer rename dialog from the pencil button beside the layer name", async () => {
+    fake.getView.mockResolvedValue(threeLayers());
+    app = mount(App, { target: document.body });
+    await settle();
+    layerTab(1).click();
+    await settle();
+    const pencil = document.querySelector<HTMLButtonElement>("button[aria-label='Rename layer']");
+    expect(pencil).not.toBeNull();
+    pencil!.click();
+    await settle();
+    expect(nameInput().value).toBe("Nav");
+    expect(document.querySelector("[aria-label='Name item'] h2")?.textContent).toBe("Name layer 1");
+  });
+
   it("cancels a layer rename with Escape, a scrim click, or Cancel, but not a drag out of the field", async () => {
     fake.getView.mockResolvedValue(threeLayers());
     app = mount(App, { target: document.body });

@@ -1142,7 +1142,7 @@
       bind:this={workspaceEl}
     >
       <main class="board" class:hidden={canvasPanel}>
-        <div class="board-heading"><div><span class="canvas-eyebrow">Layer {ui.layer}</span><h2>{ui.view.names.layers[ui.layer] || 'Layer ' + ui.layer}</h2></div><div class="canvas-layer-switcher">      <LayerBar
+        <div class="board-heading"><div><span class="canvas-eyebrow">Layer {ui.layer}</span><div class="layer-title"><h2>{ui.view.names.layers[ui.layer] || 'Layer ' + ui.layer}</h2><button class="icon-button layer-rename" aria-label="Rename layer" title="Rename layer" onclick={() => (rename = { kind: "layer", index: ui.layer, name: ui.view?.names.layers[ui.layer] ?? "" })}><Icon name="pencil" size={14} /></button></div></div><div class="canvas-layer-switcher">      <LayerBar
       layerCount={ui.view.layerCount}
       current={ui.layer}
       diff={ui.view.diff}
