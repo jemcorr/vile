@@ -148,82 +148,149 @@ mod harness {
     }
 }
 
+/// Layer keycodes that would switch to layer 5, as Vial writes them.
+const TO_LAYER_5: &[&str] = &[
+    "MO(5)", "TG(5)", "TO(5)", "TT(5)", "OSL(5)", "DF(5)", "PDF(5)", "LT5(", "LM(5,",
+];
+
+/// Every string in a `.vil` JSON value.
+fn strings(v: &serde_json::Value, out: &mut Vec<String>) {
+    match v {
+        serde_json::Value::String(s) => out.push(s.clone()),
+        serde_json::Value::Array(a) => a.iter().for_each(|v| strings(v, out)),
+        serde_json::Value::Object(o) => o.values().for_each(|v| strings(v, out)),
+        _ => {}
+    }
+}
+
+/// The runbook's preconditions on a backup export: layer 5 r0c1 holds
+/// KC_TRNS and no keycode, dynamic entry or macro names layer 5.
+fn check_runbook_key(exported: &[u8]) {
+    let doc = Document::from_vil_bytes(exported).unwrap().0;
+    assert_eq!(
+        doc.layout[5][0][1],
+        Slot::Key(Keycode(0x0001)),
+        "layer 5 r0c1 no longer holds KC_TRNS; pick another key for the runbook"
+    );
+    let mut all = Vec::new();
+    strings(&serde_json::from_slice(exported).unwrap(), &mut all);
+    let refs: Vec<&String> = all
+        .iter()
+        .filter(|s| TO_LAYER_5.iter().any(|p| s.contains(p)))
+        .collect();
+    assert!(refs.is_empty(), "layer 5 is reachable: {refs:?}");
+}
+
+#[cfg(not(vile_fw_unavailable))]
+fn cycle(state: &SimState) {
+    use harness::*;
+    use vile_fw::{Firmware, FirmwareTransport};
+    use vile_plan::{FieldState, Outcome};
+    let dir = tempfile::tempdir().unwrap();
+    let mut t =
+        FirmwareTransport::new(Firmware::seeded(&Profile::named("corne-owner"), state).unwrap());
+
+    // Backup: two reads with equal stored values and equal .vil exports
+    // (the snapshot JSON also records read timing, so it differs).
+    let backup = read(&mut t);
+    let second = read(&mut t);
+    assert!(backup.is_baseline());
+    assert_eq!(image(&backup), image(&second));
+    let exported = backup.export().unwrap();
+    assert_eq!(exported, second.export().unwrap());
+    check_runbook_key(&exported);
+    let base = image(&backup);
+    let eeprom_before = t.firmware.eeprom();
+
+    // Plan, approve, journal, write one key, read it back.
+    let mut staged = Document::from_vil_bytes(&exported).unwrap().0;
+    staged.layout[5][0][1] = Slot::Key(Keycode(KC_F24));
+    let intended = base.with_document(&staged).unwrap();
+    let (outcome, states, synchronized, t) = apply(
+        t,
+        &backup,
+        Staged::Document(&staged),
+        &dir.path().join("write"),
+    );
+    assert_eq!(outcome, Outcome::Finished);
+    assert_eq!(states, vec![FieldState::Verified]);
+    assert!(synchronized);
+    assert_eq!(t.writes().len(), 1, "exactly one write packet");
+    let journal = std::fs::read_to_string(dir.path().join("write/events.jsonl")).unwrap();
+    assert!(
+        journal.contains("intent") && journal.contains("verified"),
+        "{journal}"
+    );
+
+    // Simulated reconnect: a new transport on the running firmware.
+    let mut t = FirmwareTransport::new(t.into_firmware());
+    assert_eq!(image(&read(&mut t)).values, intended.values);
+
+    // Persistence: the firmware's start-up sequence reloads the store.
+    t.firmware.reboot();
+    let rebooted = read(&mut t);
+    assert_eq!(image(&rebooted).values, intended.values);
+
+    // Restore the original value from the backup image.
+    let (outcome, states, synchronized, mut t) = apply(
+        t,
+        &rebooted,
+        Staged::Image(&base),
+        &dir.path().join("restore"),
+    );
+    assert_eq!(outcome, Outcome::Finished);
+    assert_eq!(states, vec![FieldState::Verified]);
+    assert!(synchronized);
+    assert_eq!(t.writes().len(), 1, "the restore is one write packet");
+
+    // Untouched: every field and every EEPROM byte equal the baseline,
+    // also after another reboot.
+    assert_eq!(image(&read(&mut t)), base);
+    assert_eq!(t.firmware.eeprom(), eeprom_before);
+    t.firmware.reboot();
+    assert_eq!(image(&read(&mut t)), base);
+    assert_eq!(t.firmware.eeprom(), eeprom_before);
+    assert_eq!(t.firmware.side_effects(), (0, 0));
+}
+
 #[test]
 fn the_single_key_cycle_writes_verifies_persists_and_restores() {
     if harness_missing() {
         return;
     }
     #[cfg(not(vile_fw_unavailable))]
-    {
-        use harness::*;
-        use vile_fw::FirmwareTransport;
-        use vile_plan::{FieldState, Outcome};
-        let dir = tempfile::tempdir().unwrap();
-        let mut t = seeded();
+    cycle(&owner_state());
+}
 
-        // Backup: two reads with equal stored values and equal .vil exports
-        // (the snapshot JSON also records read timing, so it differs).
-        let backup = read(&mut t);
-        let second = read(&mut t);
-        assert!(backup.is_baseline());
-        assert_eq!(image(&backup), image(&second));
-        let exported = backup.export().unwrap();
-        assert_eq!(exported, second.export().unwrap());
-        Document::from_vil_bytes(&exported).unwrap();
-        let base = image(&backup);
-        let eeprom_before = t.firmware.eeprom();
-
-        // Plan, approve, journal, write one key, read it back.
-        let mut staged = fixture();
-        assert_eq!(staged.layout[5][0][1], Slot::Key(Keycode(0x0001)));
-        staged.layout[5][0][1] = Slot::Key(Keycode(KC_F24));
-        let intended = base.with_document(&staged).unwrap();
-        let (outcome, states, synchronized, t) = apply(
-            t,
-            &backup,
-            Staged::Document(&staged),
-            &dir.path().join("write"),
-        );
-        assert_eq!(outcome, Outcome::Finished);
-        assert_eq!(states, vec![FieldState::Verified]);
-        assert!(synchronized);
-        assert_eq!(t.writes().len(), 1, "exactly one write packet");
-        let journal = std::fs::read_to_string(dir.path().join("write/events.jsonl")).unwrap();
-        assert!(
-            journal.contains("intent") && journal.contains("verified"),
-            "{journal}"
-        );
-
-        // Simulated reconnect: a new transport on the running firmware.
-        let mut t = FirmwareTransport::new(t.into_firmware());
-        assert_eq!(image(&read(&mut t)).values, intended.values);
-
-        // Persistence: the firmware's start-up sequence reloads the store.
-        t.firmware.reboot();
-        let rebooted = read(&mut t);
-        assert_eq!(image(&rebooted).values, intended.values);
-
-        // Restore the original value from the backup image.
-        let (outcome, states, synchronized, mut t) = apply(
-            t,
-            &rebooted,
-            Staged::Image(&base),
-            &dir.path().join("restore"),
-        );
-        assert_eq!(outcome, Outcome::Finished);
-        assert_eq!(states, vec![FieldState::Verified]);
-        assert!(synchronized);
-        assert_eq!(t.writes().len(), 1, "the restore is one write packet");
-
-        // Untouched: every field and every EEPROM byte equal the baseline,
-        // also after another reboot.
-        assert_eq!(image(&read(&mut t)), base);
-        assert_eq!(t.firmware.eeprom(), eeprom_before);
-        t.firmware.reboot();
-        assert_eq!(image(&read(&mut t)), base);
-        assert_eq!(t.firmware.eeprom(), eeprom_before);
-        assert_eq!(t.firmware.side_effects(), (0, 0));
+/// The same cycle on a harness seeded from a read of the owner's Corne
+/// (`VILE_FW_OWNER_READ=DIR`, a `vile device read` directory): its
+/// `layout.vil`, with the keymap replaced by the read's raw bytes. Skips
+/// without the variable; the read is the owner's data.
+#[test]
+fn the_single_key_cycle_runs_on_the_owner_read() {
+    if harness_missing() {
+        return;
     }
+    let Some(dir) = std::env::var_os("VILE_FW_OWNER_READ") else {
+        eprintln!("skipped: set VILE_FW_OWNER_READ to a `vile device read` directory");
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    let doc = Document::from_vil_bytes(&std::fs::read(dir.join("layout.vil")).unwrap())
+        .unwrap()
+        .0;
+    let mut kb = SimKeyboard::from_document(Profile::named("corne-owner"), &doc).unwrap();
+    let snapshot: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dir.join("snapshot.json")).unwrap()).unwrap();
+    let raw = snapshot["domains"]["keymap"]["raw"].as_str().unwrap();
+    let raw: Vec<u8> = (0..raw.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&raw[i..i + 2], 16).unwrap())
+        .collect();
+    assert_eq!(raw.len(), kb.state().keymap.len(), "keymap size");
+    kb.state_mut().keymap = raw;
+    #[cfg(not(vile_fw_unavailable))]
+    cycle(kb.state());
 }
 
 #[test]
