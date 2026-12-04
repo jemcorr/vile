@@ -2,6 +2,7 @@
 //! one 32-byte reply. Real HID, the simulator and the Linux `uhid` test all
 //! sit behind [`ReadTransport`].
 use crate::protocol::ReadRequest;
+use crate::write::{WriteRequest, WriteTransport};
 use serde::Serialize;
 use std::time::Duration;
 
@@ -60,10 +61,11 @@ pub(crate) struct HidTransport {
     pub(crate) timeout: Duration,
 }
 
-impl ReadTransport for HidTransport {
-    fn exchange(&mut self, request: ReadRequest) -> Result<[u8; 32], TransportError> {
+impl HidTransport {
+    /// Writes one 32-byte payload with report ID 0 and waits for one reply.
+    fn send(&mut self, payload: [u8; 32]) -> Result<[u8; 32], TransportError> {
         let mut packet = [0; 33];
-        packet[1..].copy_from_slice(&request.payload());
+        packet[1..].copy_from_slice(&payload);
         let written = self
             .device
             .write(&packet)
@@ -82,6 +84,21 @@ impl ReadTransport for HidTransport {
             32 => Ok(response),
             n => Err(TransportError::ShortRead(n)),
         }
+    }
+}
+
+impl ReadTransport for HidTransport {
+    fn exchange(&mut self, request: ReadRequest) -> Result<[u8; 32], TransportError> {
+        self.send(request.payload())
+    }
+}
+
+/// Real HID writes, reachable only through
+/// [`crate::DeviceBackend::open_writer`]. The payload is always an
+/// allowlisted [`WriteRequest`]; there is no raw-packet path.
+impl WriteTransport for HidTransport {
+    fn write(&mut self, request: WriteRequest) -> Result<[u8; 32], TransportError> {
+        self.send(request.payload())
     }
 }
 

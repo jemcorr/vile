@@ -866,4 +866,11 @@ impl DeviceBackend for SimBackend {
             .ok_or_else(|| format!("{path} is not a connected Vial interface"))?;
         Ok(Box::new(SimTransport::new(keyboard.clone())))
     }
+
+    fn open_writer(&mut self, path: &str) -> Result<Box<dyn write::ReadWrite>, String> {
+        let keyboard = self
+            .keyboard(path)
+            .ok_or_else(|| format!("{path} is not a connected Vial interface"))?;
+        Ok(Box::new(SimTransport::new(keyboard.clone())))
+    }
 }

@@ -4,6 +4,7 @@
 use crate::protocol::{self, ReadRequest};
 use crate::snapshot::Connection;
 use crate::transport::{self, HidTransport, ReadTransport};
+use crate::write::ReadWrite;
 use serde::{Serialize, Serializer};
 
 /// Vial raw-HID interfaces: usage page 0xFF60, usage 0x61 and this marker in
@@ -66,6 +67,11 @@ pub trait DeviceBackend {
     /// Opens one listed interface. Paths that are not Vial interfaces are
     /// refused, so nothing is ever sent to another device.
     fn open(&mut self, path: &str) -> Result<Box<dyn ReadTransport>, String>;
+    /// Opens one listed interface for reads and allowlisted writes. Only
+    /// `vile device write-key` calls this; by default a backend cannot write.
+    fn open_writer(&mut self, path: &str) -> Result<Box<dyn ReadWrite>, String> {
+        Err(format!("the {} backend cannot write ({path})", self.name()))
+    }
 }
 
 /// Identifies one opened interface, filling the descriptor's identity
@@ -215,15 +221,26 @@ impl DeviceBackend for HidBackend {
     }
 
     fn open(&mut self, path: &str) -> Result<Box<dyn ReadTransport>, String> {
+        Ok(Box::new(self.open_hid(path)?))
+    }
+
+    fn open_writer(&mut self, path: &str) -> Result<Box<dyn ReadWrite>, String> {
+        Ok(Box::new(self.open_hid(path)?))
+    }
+}
+
+impl HidBackend {
+    /// Opens a listed Vial interface; any other path is refused.
+    fn open_hid(&self, path: &str) -> Result<HidTransport, String> {
         let info = self
             .vial_interfaces()
             .into_iter()
             .find(|info| info.path().to_string_lossy() == path)
             .ok_or_else(|| format!("{path} is not a connected Vial interface"))?;
         let device = info.open_device(&self.api).map_err(|e| e.to_string())?;
-        Ok(Box::new(HidTransport {
+        Ok(HidTransport {
             device,
             timeout: transport::REQUEST_TIMEOUT,
-        }))
+        })
     }
 }

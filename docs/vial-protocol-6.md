@@ -186,8 +186,9 @@ one write command, built only by `WriteRequest`, see below),
 M3 adds one write command. It lives in `crates/vile-device/src/write.rs`,
 behind its own request type (`WriteRequest`), allowlist (`WRITE_COMMANDS`)
 and transport trait (`WriteTransport`), apart from every read codec above.
-The real HID transport does not implement `WriteTransport`; only the
-simulator and the test-only firmware harness do. The packet vector tests in
+The real HID transport implements `WriteTransport` only behind
+`DeviceBackend::open_writer`, which only `vile device write-key` calls; the
+simulator and the test-only firmware harness implement it too. The packet vector tests in
 `crates/vile-device/tests/write_vectors.rs` encode the layouts below. Same
 pinned revision, `dd43959`.
 

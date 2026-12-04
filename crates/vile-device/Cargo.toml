@@ -1,6 +1,6 @@
 [package]
 name = "vile-device"
-description = "Read-only Vial identification, definition and macro capacity"
+description = "Vial identification, snapshot reads and the allowlisted key-write codec"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

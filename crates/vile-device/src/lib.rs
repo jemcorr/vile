@@ -1,6 +1,6 @@
 //! Narrow Vial protocol. HID output reports request information. The one
-//! write codec lives apart in [`write`], and no transport here implements
-//! [`write::WriteTransport`] for real HID; there is no unlock, lock, reset or
+//! write codec lives apart in [`write`]; real HID writes go only through
+//! [`DeviceBackend::open_writer`]. There is no unlock, lock, reset or
 //! bootloader command.
 use serde::{Deserialize, Serialize};
 use std::{io::Read, path::Path, time::Duration};

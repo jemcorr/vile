@@ -4,9 +4,9 @@
 //! commands") cites the source lines.
 //!
 //! One command exists: `id_dynamic_keymap_set_keycode` (`05`) with a
-//! `QK_BASIC` keycode. The real HID transport does not implement
-//! [`WriteTransport`]; only the simulator and the test-only firmware harness
-//! do, so nothing in the app or the CLI can send a write.
+//! `QK_BASIC` keycode. The real HID transport implements [`WriteTransport`]
+//! only behind [`crate::DeviceBackend::open_writer`], which only
+//! `vile device write-key` calls; the app never opens a writer.
 use crate::protocol;
 use crate::transport::TransportError;
 use serde::Serialize;
@@ -174,3 +174,8 @@ impl<T: WriteTransport + ?Sized> WriteTransport for Box<T> {
         (**self).write(request)
     }
 }
+
+/// A transport that reads and writes, as
+/// [`crate::DeviceBackend::open_writer`] returns it.
+pub trait ReadWrite: crate::ReadTransport + WriteTransport {}
+impl<T: crate::ReadTransport + WriteTransport + ?Sized> ReadWrite for T {}
