@@ -42,12 +42,7 @@ impl Domain {
 }
 
 fn hex<S: Serializer>(bytes: &[u8], s: S) -> Result<S::Ok, S::Error> {
-    use std::fmt::Write;
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for b in bytes {
-        let _ = write!(out, "{b:02x}");
-    }
-    s.serialize_str(&out)
+    s.serialize_str(&crate::transport::hex(bytes))
 }
 
 /// The outcome of reading one domain.

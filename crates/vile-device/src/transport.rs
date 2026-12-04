@@ -114,7 +114,8 @@ pub struct Exchange {
     pub reply: Result<[u8; 32], TransportError>,
 }
 
-fn hex(bytes: &[u8]) -> String {
+/// Lowercase hex, two digits per byte.
+pub(crate) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 

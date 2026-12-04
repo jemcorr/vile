@@ -34,8 +34,7 @@ fn hex_map<S: Serializer>(map: &BTreeMap<u16, Vec<u8>>, s: S) -> Result<S::Ok, S
     use serde::ser::SerializeMap;
     let mut out = s.serialize_map(Some(map.len()))?;
     for (qsid, bytes) in map {
-        let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
-        out.serialize_entry(&qsid.to_string(), &hex)?;
+        out.serialize_entry(&qsid.to_string(), &crate::transport::hex(bytes))?;
     }
     out.end()
 }
