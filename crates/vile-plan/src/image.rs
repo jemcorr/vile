@@ -221,6 +221,11 @@ fn identity(snapshot: &Snapshot) -> Identity {
 }
 
 impl Image {
+    /// SHA-256 of the image's JSON form.
+    pub fn digest(&self) -> String {
+        vile_core::metadata::fingerprint(&serde_json::to_vec(self).expect("images serialize"))
+    }
+
     /// The stored values of a baseline snapshot: both passes equal and every
     /// domain decoded or unsupported. Anything else is refused.
     pub fn from_snapshot(snapshot: &Snapshot) -> Result<Image, Refusal> {
@@ -230,6 +235,10 @@ impl Image {
                 "the read is not a baseline: it changed between passes or a domain was not decoded",
             ));
         }
+        Image::raw(snapshot)
+    }
+
+    fn raw(snapshot: &Snapshot) -> Result<Image, Refusal> {
         let report = &snapshot.capabilities;
         let s = &snapshot.shape;
         let shape = Shape {

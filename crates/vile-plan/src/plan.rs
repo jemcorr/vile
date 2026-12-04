@@ -216,9 +216,9 @@ pub fn plan(
     Ok(Plan {
         format: PLAN_FORMAT,
         target: now.identity.clone(),
-        baseline_digest: digest(&base),
-        staged_digest: digest(&want),
-        fresh_digest: digest(&now),
+        baseline_digest: base.digest(),
+        staged_digest: want.digest(),
+        fresh_digest: now.digest(),
         steps,
         conflicts,
         satisfied,
