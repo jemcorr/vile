@@ -88,6 +88,20 @@ const PROFILES: &[(&str, &str)] = &[
         "crkbd-vial-reduced",
         include_str!("../profiles/crkbd-vial-reduced/capacity.json"),
     ),
+    (
+        "bdn9-rev2",
+        include_str!("../profiles/bdn9-rev2/capacity.json"),
+    ),
+    (
+        "southpaw-fullsize",
+        include_str!("../profiles/southpaw-fullsize/capacity.json"),
+    ),
+    ("elora", include_str!("../profiles/elora/capacity.json")),
+    ("bigbae", include_str!("../profiles/bigbae/capacity.json")),
+    (
+        "winry315",
+        include_str!("../profiles/winry315/capacity.json"),
+    ),
 ];
 
 /// Each definition with the bytes vial-qmk's build embeds for it: minified
@@ -105,6 +119,31 @@ const DEFINITIONS: &[(&str, &str, &[u8])] = &[
         "crkbd-vial",
         include_str!("../profiles/crkbd-vial/vial.json"),
         include_bytes!("../profiles/crkbd-vial/vial.json.xz"),
+    ),
+    (
+        "bdn9-rev2",
+        include_str!("../profiles/bdn9-rev2/vial.json"),
+        include_bytes!("../profiles/bdn9-rev2/vial.json.xz"),
+    ),
+    (
+        "southpaw-fullsize",
+        include_str!("../profiles/southpaw-fullsize/vial.json"),
+        include_bytes!("../profiles/southpaw-fullsize/vial.json.xz"),
+    ),
+    (
+        "elora",
+        include_str!("../profiles/elora/vial.json"),
+        include_bytes!("../profiles/elora/vial.json.xz"),
+    ),
+    (
+        "bigbae",
+        include_str!("../profiles/bigbae/vial.json"),
+        include_bytes!("../profiles/bigbae/vial.json.xz"),
+    ),
+    (
+        "winry315",
+        include_str!("../profiles/winry315/vial.json"),
+        include_bytes!("../profiles/winry315/vial.json.xz"),
     ),
 ];
 
