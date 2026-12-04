@@ -28,7 +28,8 @@
     "macro_count": "corne.vil has 16 macro slots; Vial exports exactly macro_count (macro.py lines 156-161).",
     "macro_buffer_size": "Read from the keyboard by id_dynamic_keymap_macro_get_buffer_size and stored in the same definition cache.",
     "dynamic_entries": "corne.vil has 32 tap dances, combos, key overrides and alt repeat keys; Vial exports exactly the device counts.",
-    "feature_bits": "Assumed, not observed: build_vial.mk lines 9 and 12 default CAPS_WORD_ENABLE and LAYER_LOCK_ENABLE to yes. corne.vil does not record them.",
-    "settings": "The QSIDs in corne.vil settings. They match the firmware table with MOUSEKEY_ENABLE (qmk_settings.c lines 46-75; QSID 8 does not exist)."
+    "feature_bits": "Observed: get_number_of_entries returned feature byte 3 (Caps Word and Layer Lock) in the read-only capability probe of this keyboard.",
+    "settings": "The QSIDs in corne.vil settings. They match the firmware table with MOUSEKEY_ENABLE (qmk_settings.c lines 46-75; QSID 8 does not exist).",
+    "observed": "On 2026-12-03 two read-only snapshots of this keyboard (vile device read, 614 read requests each, both consistent) reported every value in this file: UID, Vial protocol 6, VIA protocol 9, VialRGB, definition digest above, 8x7 matrix, 10 layers, 4 encoders, 16 macros, 1583-byte macro buffer, 32 entries of each dynamic type, feature byte 3 and QSIDs 1-7 and 9-27."
   }
 }
