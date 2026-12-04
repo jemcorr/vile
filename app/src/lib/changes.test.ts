@@ -111,14 +111,33 @@ describe("layer changes", () => {
 
   it("words a knob change as a row", () => {
     const view = makeView({
-      keycodes: { "encoder_layout[0][0][0]": keycode(0x81, "Vol−", "Vol−") },
-      baselineKeycodes: { "encoder_layout[0][0][0]": keycode(0x80, "Vol+", "Vol+") },
+      keycodes: { "encoder_layout[0][0][1]": keycode(0x81, "Vol−", "Vol−") },
+      baselineKeycodes: { "encoder_layout[0][0][1]": keycode(0x80, "Vol+", "Vol+") },
       diff: [line({ section: "encoder", layer: 0, index: 0, field: "cw", old: "KC_VOLU", new: "KC_VOLD", oldDescription: "Vol+", newDescription: "Vol−" })],
     });
     const [group] = changeGroups(view);
     expect(group!.count).toBe("1 knob");
     expect(group!.rows[0]!.text).toBe("Knob 1 clockwise");
     expect(group!.rows[0]!.detail).toBe("Vol+ → Vol−");
+  });
+
+  it("reads index 0 as counterclockwise and index 1 as clockwise", () => {
+    // vial-qmk vial.c 133, 136: vial_get_encoder answers clockwise = 0 first.
+    const view = makeView({
+      keycodes: {
+        "encoder_layout[0][0][0]": keycode(0x81, "Vol−", "Vol−"),
+        "encoder_layout[0][0][1]": keycode(0x80, "Vol+", "Vol+"),
+      },
+      diff: [
+        line({ section: "encoder", layer: 0, index: 0, field: "ccw", old: "KC_TRNS", new: "KC_VOLD", oldDescription: "?", newDescription: "?" }),
+        line({ section: "encoder", layer: 0, index: 0, field: "cw", old: "KC_TRNS", new: "KC_VOLU", oldDescription: "?", newDescription: "?" }),
+      ],
+    });
+    const [group] = changeGroups(view);
+    expect(group!.rows.map((r) => `${r.text}: ${r.detail}`)).toEqual([
+      "Knob 1 counterclockwise: ? → Vol−",
+      "Knob 1 clockwise: ? → Vol+",
+    ]);
   });
 });
 

@@ -70,12 +70,15 @@ fn other_sections_have_their_own_lines() {
     new.key_override.as_mut().unwrap()[2].options = 135;
     new.alt_repeat_key.as_mut().unwrap()[3].keycode = kc(&new, "KC_A");
     new.settings.as_mut().unwrap()[0].value = 5;
-    new.encoder_layout.as_mut().unwrap()[1][2][1] = vile_core::Slot::Key(Keycode::NO);
+    // Index 0 is counter-clockwise, 1 clockwise (vial-qmk vial.c 133, 136).
+    new.encoder_layout.as_mut().unwrap()[1][2][0] = vile_core::Slot::Key(Keycode::NO);
+    new.encoder_layout.as_mut().unwrap()[1][3][1] = vile_core::Slot::Key(Keycode::NO);
     new.layout_options = 1;
     let text = format_diff(&diff(&old, &new, Some(&common::board())));
     let expected = [
         "layout_options: 0 -> 1",
         "L1 encoder 2 ccw: KC_TRNS -> KC_NO",
+        "L1 encoder 3 cw: KC_TRNS -> KC_NO",
         "M1: tap LSFT(KC_QUOTE) KC_SPACE -> (empty)",
         "TD(0) tap: KC_F -> KC_NO",
         "TD(0) term: 80 -> 200",

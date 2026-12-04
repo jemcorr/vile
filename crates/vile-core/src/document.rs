@@ -146,7 +146,8 @@ pub struct Document {
     pub uid: u64,
     /// [layer][row][col]
     pub layout: Vec<Vec<Vec<Slot>>>,
-    /// [layer][encoder] = [clockwise, counter-clockwise]
+    /// [layer][encoder] = [counter-clockwise, clockwise], as Vial reads
+    /// them: `vial_get_encoder` answers clockwise = 0 first (vial.c 133, 136).
     pub encoder_layout: Option<Vec<Vec<[Slot; 2]>>>,
     pub layout_options: i64,
     /// The "macro" key. Always at least one slot (see LoadError for "macro": []).
@@ -777,11 +778,11 @@ impl Loader {
                     self.issue(&path, "must be a list of two keycodes or -1");
                     continue;
                 };
-                let clockwise = self.cell(&items[0], &format!("{path}[0]"));
-                let counter = self.cell(&items[1], &format!("{path}[1]"));
+                let counter = self.cell(&items[0], &format!("{path}[0]"));
+                let clockwise = self.cell(&items[1], &format!("{path}[1]"));
                 pairs.push([
-                    clockwise.unwrap_or(Slot::Absent),
                     counter.unwrap_or(Slot::Absent),
+                    clockwise.unwrap_or(Slot::Absent),
                 ]);
             }
             out.push(pairs);

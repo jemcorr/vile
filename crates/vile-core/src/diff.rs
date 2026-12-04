@@ -150,7 +150,9 @@ pub fn diff(old: &Document, new: &Document, board: Option<&Board>) -> Vec<DiffEn
             for l in 0..oe.len().min(ne.len()) {
                 for e in 0..oe[l].len().min(ne[l].len()) {
                     let (a, b) = (oe[l][e], ne[l][e]);
-                    for (side, x, y) in [("cw", a[0], b[0]), ("ccw", a[1], b[1])] {
+                    // Index 0 is counter-clockwise: vial_get_encoder answers
+                    // clockwise = 0 first (vial-qmk vial.c 133, 136).
+                    for (side, x, y) in [("ccw", a[0], b[0]), ("cw", a[1], b[1])] {
                         if x != y {
                             let (from, to) = (slot_text(&oc, x), slot_text(&nc, y));
                             let mut item = entry(DiffSection::Encoder, from.clone(), to.clone());

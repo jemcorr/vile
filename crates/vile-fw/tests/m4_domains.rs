@@ -458,3 +458,58 @@ fn layout_options_store_the_bytes_the_firmware_keeps() {
         assert_eq!(&a[2..6], &[0, 0, 0, 0xaa]);
     }
 }
+
+/// The firmware's own direction pins the labels: `vial_set_encoder` with
+/// clockwise = 0 lands in `.vil` index 0, which every vile surface calls
+/// counter-clockwise (vial.c 133, 136, 141-143).
+#[test]
+fn encoder_index_0_is_the_firmwares_counter_clockwise() {
+    if harness_missing() {
+        return;
+    }
+    #[cfg(not(vile_fw_unavailable))]
+    {
+        use run::*;
+        let mut t = harness();
+        let base = read(&mut t).decoded.document;
+        // Layer 1, encoder 2: clockwise = 0 gets KC_F21, clockwise = 1 KC_NO.
+        for (clockwise, code) in [(0u8, KC_F21), (1, 0x0000)] {
+            let mut p = [0u8; 32];
+            p[..7].copy_from_slice(&[
+                0xfe,
+                0x04,
+                0x01,
+                0x02,
+                clockwise,
+                (code >> 8) as u8,
+                code as u8,
+            ]);
+            assert_eq!(t.firmware.exchange_write(p).unwrap(), p);
+        }
+        let now = read(&mut t).decoded.document;
+        let cell = now.encoder_layout.as_ref().unwrap()[1][2];
+        assert_eq!(cell, [Slot::Key(Keycode(KC_F21)), Slot::Key(Keycode(0))]);
+        // The diff and the plan name index 0 ccw and index 1 cw.
+        let text = vile_core::diff::format_diff(&vile_core::diff::diff(&base, &now, None));
+        assert!(
+            text.contains("L1 encoder 2 ccw: KC_TRNS -> KC_F21"),
+            "{text}"
+        );
+        assert!(text.contains("L1 encoder 2 cw: KC_TRNS -> KC_NO"), "{text}");
+        let field = |direction| vile_plan::Field::Encoder {
+            layer: 1,
+            index: 2,
+            direction,
+        };
+        assert_eq!(field(0).name(), "layer 1 encoder 2 ccw");
+        assert_eq!(field(1).name(), "layer 1 encoder 2 cw");
+        // And the place of `encoder_layout[1][2][0]` is not clockwise.
+        assert!(matches!(
+            vile_core::slots::place_of("encoder_layout[1][2][0]"),
+            Some(vile_core::slots::Place::Knob {
+                clockwise: false,
+                ..
+            })
+        ));
+    }
+}

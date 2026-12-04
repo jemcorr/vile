@@ -198,7 +198,8 @@ export function changeGroups(
       });
     } else if (line.section === "encoder" && line.layer !== null && line.index !== null && (line.field === "cw" || line.field === "ccw")) {
       const cw = line.field === "cw";
-      const path = `encoder_layout[${line.layer}][${line.index}][${cw ? 0 : 1}]`;
+      // Index 0 is counterclockwise (vial-qmk vial.c 133, 136).
+      const path = `encoder_layout[${line.layer}][${line.index}][${cw ? 1 : 0}]`;
       const text = `Knob ${line.index + 1} ${cw ? "clockwise" : "counterclockwise"}`;
       const detail = `${shortLabel(reference.keycodes[path]) || line.oldDescription} → ${shortLabel(view.keycodes[path]) || line.newDescription}`;
       pushTo(layerKnobs, line.layer, {

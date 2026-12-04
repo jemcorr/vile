@@ -200,7 +200,7 @@ fn fixture_uses() {
 
 #[test]
 fn every_field_form_is_found() {
-    let forms: [(&str, Place); 10] = [
+    let forms: [(&str, Place); 11] = [
         (
             "layout[3][0][0]",
             Place::Key {
@@ -210,11 +210,19 @@ fn every_field_form_is_found() {
             },
         ),
         (
-            "encoder_layout[2][1][1]",
+            "encoder_layout[2][1][0]",
             Place::Knob {
                 layer: 2,
                 knob: 1,
                 clockwise: false,
+            },
+        ),
+        (
+            "encoder_layout[2][1][1]",
+            Place::Knob {
+                layer: 2,
+                knob: 1,
+                clockwise: true,
             },
         ),
         (

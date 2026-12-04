@@ -353,7 +353,7 @@
   function encoderLabel(path: string): string {
     const match = /^encoder_layout\[\d+\]\[(\d+)\]\[(\d+)\]$/.exec(path);
     if (!match) return path;
-    return `Knob ${Number(match[1]) + 1} ${match[2] === "0" ? "clockwise" : "counterclockwise"}`;
+    return `Knob ${Number(match[1]) + 1} ${match[2] === "0" ? "counterclockwise" : "clockwise"}`;
   }
   const activeFeaturePath = $derived(
     ui.sideVisible &&

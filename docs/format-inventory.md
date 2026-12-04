@@ -18,7 +18,7 @@ behavior, not a compatibility promise.
 | `macro` | yes | List of macro slots. An empty list is refused: Vial would erase every macro when it loads such a file. |
 | `vial_protocol` | yes | Unsigned integer, not checked: `5`, `6` and `99` all load. |
 | `via_protocol` | yes | Unsigned integer, not checked: `10` loads. |
-| `encoder_layout` | no | Per layer, one `[clockwise, counterclockwise]` pair per encoder. |
+| `encoder_layout` | no | Per layer, one `[counterclockwise, clockwise]` pair per encoder (`vial_get_encoder` answers clockwise = 0 first, vial-qmk `vial.c` 133, 136). |
 | `tap_dance` | no | `[on_tap, on_hold, on_double_tap, on_tap_hold, tapping_term]`. |
 | `combo` | no | Four trigger keys and one output. |
 | `key_override` | no | Trigger, replacement, layer mask, trigger, negative and suppressed mod masks, options. |

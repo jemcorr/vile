@@ -247,6 +247,9 @@ describe("desktop editing workflow", () => {
     expect(document.body.textContent).toContain("Knob 2 clockwise");
     expect(document.body.textContent).toContain("Knob 2 counterclockwise");
     expect(document.body.textContent).not.toContain("Knob 1 clockwise");
+    // Index 0 is counterclockwise (vial-qmk vial.c 133, 136) and listed first.
+    const text = document.body.textContent ?? "";
+    expect(text.indexOf("Knob 2 counterclockwise")).toBeLessThan(text.indexOf("Knob 2 clockwise"));
     await unmount(app);
     app = undefined;
 

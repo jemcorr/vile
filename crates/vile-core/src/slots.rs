@@ -298,7 +298,8 @@ pub fn place_of(path: &str) -> Option<Place> {
         ("encoder_layout", &[layer, knob, side], "") if side <= 1 => Place::Knob {
             layer,
             knob,
-            clockwise: side == 0,
+            // Side 0 is counter-clockwise (vial.c 133, 136).
+            clockwise: side == 1,
         },
         ("macro", &[index, action, key], "") if key >= 1 => Place::Slot {
             kind: FeatureSlotKind::Macro,
