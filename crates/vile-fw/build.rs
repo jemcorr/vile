@@ -1,19 +1,22 @@
-//! Builds vial-qmk's protocol sources for the host from the git-ignored cache
-//! that `tools/fetch-vial-qmk.sh` fills. Without the sources or python3 the
-//! crate still builds, with `vile_fw_unavailable` set and the reason in
-//! `VILE_FW_UNAVAILABLE`; the tests report that reason and skip. A compile
-//! error in present sources fails the build.
-use std::path::PathBuf;
+//! Builds vial-qmk's protocol sources for the host, once per harness
+//! profile, from the git-ignored cache that `tools/fetch-vial-qmk.sh` fills.
+//! Each profile becomes its own shared library, so the firmware's C globals
+//! of two profiles never meet; the crate loads them at run time.
+//!
+//! Without the sources, python3 or a supported OS the crate still builds,
+//! with `vile_fw_unavailable` set and the reason in `VILE_FW_UNAVAILABLE`;
+//! the tests report that reason and skip. A compile or link error in present
+//! sources fails the build.
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// Must match COMMIT in tools/fetch-vial-qmk.sh.
 const COMMIT: &str = "dd43959ae5c08d8a28d38a1acf7b04e86b14a344";
 
-/// Protocol sources and what they pull in, relative to the vial-qmk root.
+/// Sources every profile needs, relative to the vial-qmk root.
 const SOURCES: &[&str] = &[
     "quantum/via.c",
     "quantum/dynamic_keymap.c",
-    "quantum/qmk_settings.c",
     "quantum/eeconfig.c",
     "quantum/keycode_config.c",
     "quantum/bitwise.c",
@@ -47,30 +50,64 @@ const INCLUDES: &[&str] = &[
     "platforms/test",
 ];
 
-/// The owner's build flags: build_vial.mk, the keymap's rules.mk features,
-/// and the generated feature defines. VIALRGB_ENABLE is set for vial.c only;
-/// see the crate documentation in src/lib.rs.
-const DEFINES: &[&str] = &[
+/// Flags every Vial build has (build_vial.mk, via/raw/dynamic keymap) plus
+/// the harness store.
+const COMMON_DEFINES: &[&str] = &[
     "VIA_ENABLE",
     "VIAL_ENABLE",
     "NO_DEBUG",
     "NO_PRINT",
     "DYNAMIC_KEYMAP_ENABLE",
     "RAW_ENABLE",
-    "EXTRAKEY_ENABLE",
-    "ENCODER_ENABLE",
-    "ENCODER_MAP_ENABLE",
-    "TAP_DANCE_ENABLE",
-    "COMBO_ENABLE",
-    "KEY_OVERRIDE_ENABLE",
-    "REPEAT_KEY_ENABLE",
-    "CAPS_WORD_ENABLE",
-    "LAYER_LOCK_ENABLE",
-    "MOUSEKEY_ENABLE",
-    "AUTO_SHIFT_ENABLE",
-    "QMK_SETTINGS",
     "EEPROM_ENABLE",
     "EEPROM_CUSTOM",
+];
+
+struct HarnessProfile {
+    /// Name of the vile-sim profile it matches, and of its directory in
+    /// `harness/` with its config.h.
+    name: &'static str,
+    /// vile-sim profile directory whose vial.json the firmware embeds.
+    definition: &'static str,
+    /// Feature flags from the keymap's rules.mk and build_vial.mk.
+    defines: &'static [&'static str],
+    /// Set for vial.c only: `vialrgb.c` needs the RGB Matrix stack.
+    vialrgb: bool,
+    qmk_settings: bool,
+}
+
+const PROFILES: &[HarnessProfile] = &[
+    HarnessProfile {
+        name: "corne-owner",
+        definition: "corne-owner",
+        defines: &[
+            "EXTRAKEY_ENABLE",
+            "ENCODER_ENABLE",
+            "ENCODER_MAP_ENABLE",
+            "TAP_DANCE_ENABLE",
+            "TAPPING_TERM_PER_KEY",
+            "COMBO_ENABLE",
+            "KEY_OVERRIDE_ENABLE",
+            "REPEAT_KEY_ENABLE",
+            "CAPS_WORD_ENABLE",
+            "LAYER_LOCK_ENABLE",
+            "MOUSEKEY_ENABLE",
+            "AUTO_SHIFT_ENABLE",
+            "QMK_SETTINGS",
+        ],
+        vialrgb: true,
+        qmk_settings: true,
+    },
+    // Stock crkbd/keymaps/vial rules.mk with TAP_DANCE_ENABLE and
+    // KEY_OVERRIDE_ENABLE also off. RGBLIGHT_ENABLE is left out, so lighting
+    // commands answer id_unhandled; Vile reads no lighting.
+    HarnessProfile {
+        name: "crkbd-vial-reduced",
+        definition: "crkbd-vial",
+        defines: &[],
+        vialrgb: false,
+        qmk_settings: false,
+    },
 ];
 
 fn unavailable(reason: &str) {
@@ -87,6 +124,11 @@ fn main() {
 
     let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
     let root = manifest.join("../..");
+    let os = std::env::var("CARGO_CFG_TARGET_OS").unwrap();
+    if os != "macos" && os != "linux" {
+        unavailable(&format!("the harness builds on macOS and Linux, not {os}"));
+        return;
+    }
     let qmk = std::env::var_os("VILE_VIAL_QMK_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| root.join(".cache/vial-qmk").join(COMMIT));
@@ -99,76 +141,127 @@ fn main() {
         ));
         return;
     }
-    println!("cargo:rustc-env=VILE_FW_SOURCE={}", qmk.display());
     println!("cargo:rustc-env=VILE_FW_COMMIT={COMMIT}");
 
     let out = PathBuf::from(std::env::var("OUT_DIR").unwrap());
-    let generated = out.join("generated");
+    let mut libraries = Vec::new();
+    for profile in PROFILES {
+        match build_profile(profile, &qmk, &root, &manifest, &out, &os) {
+            Ok(library) => libraries.push(format!("{}={}", profile.name, library.display())),
+            Err(reason) => {
+                unavailable(&reason);
+                return;
+            }
+        }
+    }
+    println!("cargo:rustc-env=VILE_FW_LIBRARIES={}", libraries.join(";"));
+}
+
+/// Compiles one profile and links it into a shared library. Err only for a
+/// missing tool; a failing compile or link panics.
+fn build_profile(
+    profile: &HarnessProfile,
+    qmk: &Path,
+    root: &Path,
+    manifest: &Path,
+    out: &Path,
+    os: &str,
+) -> Result<PathBuf, String> {
+    let dir = out.join(profile.name);
+    let generated = dir.join("generated");
     std::fs::create_dir_all(&generated).unwrap();
-    let definition = root.join("crates/vile-sim/profiles/corne-owner/vial.json");
+    let definition = root
+        .join("crates/vile-sim/profiles")
+        .join(profile.definition)
+        .join("vial.json");
     println!("cargo:rerun-if-changed={}", definition.display());
     // vial-qmk's own generator, as build_vial.mk runs it.
-    let header = generated.join("vial_generated_keyboard_definition.h");
     let status = Command::new("python3")
         .arg(qmk.join("util/vial_generate_definition.py"))
         .arg(&definition)
-        .arg(&header)
+        .arg(generated.join("vial_generated_keyboard_definition.h"))
         .status();
     match status {
         Ok(s) if s.success() => {}
         Ok(s) => panic!("vial_generate_definition.py failed: {s}"),
-        Err(e) => {
-            unavailable(&format!("python3 is needed to embed vial.json: {e}"));
-            return;
-        }
+        Err(e) => return Err(format!("python3 is needed to embed vial.json: {e}")),
     }
 
     let harness = manifest.join("harness");
-    let base = || {
+    let config = harness.join(profile.name).join("config.h");
+    let base = |part: &str| {
         let mut b = cc::Build::new();
         b.std("gnu11")
+            .pic(true)
+            .out_dir(dir.join(part))
+            .cargo_metadata(false)
             .flag("-funsigned-char")
             // Upstream code; its warnings are not ours to fix.
             .warnings(false)
             .flag_if_supported("-w")
             .flag("-include")
-            .flag(harness.join("config.h").to_str().unwrap())
+            .flag(config.to_str().unwrap())
             .define("QMK_KEYBOARD_H", "\"harness_keyboard.h\"")
             .include(&generated)
             .include(&harness);
-        for dir in INCLUDES {
-            b.include(qmk.join(dir));
+        for include in INCLUDES {
+            b.include(qmk.join(include));
         }
-        for def in DEFINES {
+        for def in COMMON_DEFINES.iter().chain(profile.defines) {
             b.define(def, None);
         }
         b
     };
-    let objects = |b: &mut cc::Build, files: &[PathBuf]| -> Vec<PathBuf> {
-        for f in files {
-            b.file(f);
-        }
-        b.compile_intermediates()
-    };
 
-    let mut all = Vec::new();
-    all.extend(objects(
-        base().define("VIALRGB_ENABLE", None),
-        &[qmk.join("quantum/vial.c")],
-    ));
+    let mut objects = Vec::new();
+    let mut vial = base("vial");
+    if profile.vialrgb {
+        vial.define("VIALRGB_ENABLE", None);
+    }
+    objects.extend(
+        vial.file(qmk.join("quantum/vial.c"))
+            .compile_intermediates(),
+    );
     let keymap = harness.join("keymap.c");
-    all.extend(objects(
-        base().define(
-            "KEYMAP_C",
-            Some(format!("\"{}\"", keymap.display()).as_str()),
-        ),
-        &[qmk.join("quantum/keymap_introspection.c")],
-    ));
-    let mut main = base();
-    for f in SOURCES {
-        main.file(qmk.join(f));
+    objects.extend(
+        base("keymap")
+            .define(
+                "KEYMAP_C",
+                Some(format!("\"{}\"", keymap.display()).as_str()),
+            )
+            .file(qmk.join("quantum/keymap_introspection.c"))
+            .compile_intermediates(),
+    );
+    let mut main = base("main");
+    for source in SOURCES {
+        main.file(qmk.join(source));
+    }
+    if profile.qmk_settings {
+        main.file(qmk.join("quantum/qmk_settings.c"));
     }
     main.file(harness.join("shim.c"));
-    main.objects(&all);
-    main.compile("vilefw");
+    objects.extend(main.compile_intermediates());
+
+    let extension = if os == "macos" { "dylib" } else { "so" };
+    let library = dir.join(format!("libvilefw-{}.{extension}", profile.name));
+    let compiler = base("link").get_compiler();
+    let mut link = compiler.to_command();
+    if os == "macos" {
+        // -dynamiclib fails on undefined symbols by default.
+        link.arg("-dynamiclib");
+    } else {
+        link.args(["-shared", "-Wl,--no-undefined", "-Wl,-Bsymbolic"]);
+    }
+    let status = link
+        .args(&objects)
+        .arg("-o")
+        .arg(&library)
+        .status()
+        .map_err(|e| format!("cannot run the C compiler to link: {e}"))?;
+    assert!(
+        status.success(),
+        "linking {} failed: {status}",
+        library.display()
+    );
+    Ok(library)
 }

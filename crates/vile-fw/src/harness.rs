@@ -1,139 +1,218 @@
 //! The FFI binding and transport; compiled only when build.rs built the
 //! firmware sources.
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Mutex, MutexGuard, OnceLock};
 
+use libloading::Library;
 use vile_device::protocol::{self, ReadRequest};
 use vile_device::{ReadTransport, TransportError};
 use vile_sim::{Profile, SimState};
 
-use crate::PROFILE;
+use crate::PROFILES;
 
+/// The `vile_fw_*` entry points of one profile's library.
 #[allow(unsafe_code)]
-mod ffi {
-    unsafe extern "C" {
-        pub fn vile_fw_erase(fill: u8);
-        pub fn vile_fw_eeprom_size() -> u32;
-        pub fn vile_fw_eeprom_read(out: *mut u8, len: u32);
-        pub fn vile_fw_boot();
-        pub fn vile_fw_exchange(request: *const u8, out: *mut u8) -> i32;
-        pub fn vile_fw_bootloader_jumps() -> i32;
-        pub fn vile_fw_key_events() -> i32;
-        pub fn vile_fw_set_matrix_row(row: u8, value: u32);
-        pub fn vile_fw_unlocked() -> i32;
-        pub fn vile_fw_unlock_in_progress() -> i32;
-        pub fn vile_fw_set_unlock_in_progress(value: i32);
-        pub fn vile_fw_seed_keycode(layer: u8, row: u8, col: u8, keycode: u16);
-        pub fn vile_fw_seed_encoder(layer: u8, index: u8, clockwise: u8, keycode: u16);
-        pub fn vile_fw_seed_layout_options(value: u32);
-        pub fn vile_fw_seed_macro_buffer(offset: u16, size: u16, data: *mut u8);
-        pub fn vile_fw_seed_tap_dance(index: u8, entry: *const u8) -> i32;
-        pub fn vile_fw_seed_combo(index: u8, entry: *const u8) -> i32;
-        pub fn vile_fw_seed_key_override(index: u8, entry: *const u8) -> i32;
-        pub fn vile_fw_seed_alt_repeat_key(index: u8, entry: *const u8) -> i32;
-        pub fn vile_fw_seed_setting(qsid: u16, value: *const u8, len: u8) -> i32;
-    }
+struct Api {
+    erase: unsafe extern "C" fn(u8),
+    eeprom_size: unsafe extern "C" fn() -> u32,
+    eeprom_read: unsafe extern "C" fn(*mut u8, u32),
+    boot: unsafe extern "C" fn(),
+    exchange: unsafe extern "C" fn(*const u8, *mut u8) -> i32,
+    bootloader_jumps: unsafe extern "C" fn() -> i32,
+    key_events: unsafe extern "C" fn() -> i32,
+    set_matrix_row: unsafe extern "C" fn(u8, u32),
+    unlocked: unsafe extern "C" fn() -> i32,
+    unlock_in_progress: unsafe extern "C" fn() -> i32,
+    set_unlock_in_progress: unsafe extern "C" fn(i32),
+    seed_keycode: unsafe extern "C" fn(u8, u8, u8, u16),
+    seed_encoder: unsafe extern "C" fn(u8, u8, u8, u16) -> i32,
+    seed_layout_options: unsafe extern "C" fn(u32),
+    seed_macro_buffer: unsafe extern "C" fn(u16, u16, *mut u8),
+    seed_tap_dance: unsafe extern "C" fn(u8, *const u8) -> i32,
+    seed_combo: unsafe extern "C" fn(u8, *const u8) -> i32,
+    seed_key_override: unsafe extern "C" fn(u8, *const u8) -> i32,
+    seed_alt_repeat_key: unsafe extern "C" fn(u8, *const u8) -> i32,
+    seed_setting: unsafe extern "C" fn(u16, *const u8, u8) -> i32,
 }
 
-/// The firmware keeps its state in C globals: one instance per process.
-static FIRMWARE: Mutex<()> = Mutex::new(());
+/// What `shim.c` returns when the build lacks the seeded feature.
+const FEATURE_OFF: i32 = -100;
 
-/// Exclusive access to the one firmware instance in this process.
+/// One loaded profile library. The firmware keeps its state in C globals,
+/// so each library holds one instance, guarded by `lock`.
+struct Instance {
+    name: &'static str,
+    api: Api,
+    lock: Mutex<()>,
+    // Keeps the function pointers in `api` valid; never unloaded.
+    _library: Library,
+}
+
+#[allow(unsafe_code)]
+fn load(name: &'static str, path: &str) -> Result<Instance, String> {
+    // SAFETY: the library is the one build.rs linked for this crate; its
+    // initialisers are the C runtime's only.
+    let library = unsafe { Library::new(path) }.map_err(|e| format!("loading {path}: {e}"))?;
+    macro_rules! sym {
+        ($name:literal) => {
+            // SAFETY: the symbol is defined in shim.c with this signature.
+            *unsafe { library.get(concat!("vile_fw_", $name, "\0").as_bytes()) }
+                .map_err(|e| format!("{path}: {e}"))?
+        };
+    }
+    let api = Api {
+        erase: sym!("erase"),
+        eeprom_size: sym!("eeprom_size"),
+        eeprom_read: sym!("eeprom_read"),
+        boot: sym!("boot"),
+        exchange: sym!("exchange"),
+        bootloader_jumps: sym!("bootloader_jumps"),
+        key_events: sym!("key_events"),
+        set_matrix_row: sym!("set_matrix_row"),
+        unlocked: sym!("unlocked"),
+        unlock_in_progress: sym!("unlock_in_progress"),
+        set_unlock_in_progress: sym!("set_unlock_in_progress"),
+        seed_keycode: sym!("seed_keycode"),
+        seed_encoder: sym!("seed_encoder"),
+        seed_layout_options: sym!("seed_layout_options"),
+        seed_macro_buffer: sym!("seed_macro_buffer"),
+        seed_tap_dance: sym!("seed_tap_dance"),
+        seed_combo: sym!("seed_combo"),
+        seed_key_override: sym!("seed_key_override"),
+        seed_alt_repeat_key: sym!("seed_alt_repeat_key"),
+        seed_setting: sym!("seed_setting"),
+    };
+    Ok(Instance {
+        name,
+        api,
+        lock: Mutex::new(()),
+        _library: library,
+    })
+}
+
+fn instance(profile: &str) -> Result<&'static Instance, String> {
+    static INSTANCES: OnceLock<Result<Vec<Instance>, String>> = OnceLock::new();
+    let instances = INSTANCES
+        .get_or_init(|| {
+            let paths = env!("VILE_FW_LIBRARIES");
+            PROFILES
+                .iter()
+                .map(|name| {
+                    let path = paths
+                        .split(';')
+                        .find_map(|entry| entry.strip_prefix(*name)?.strip_prefix('='))
+                        .ok_or_else(|| format!("build.rs built no library for {name}"))?;
+                    load(name, path)
+                })
+                .collect()
+        })
+        .as_ref()
+        .map_err(Clone::clone)?;
+    instances
+        .iter()
+        .find(|i| i.name == profile)
+        .ok_or_else(|| format!("no harness profile {profile}; built: {PROFILES:?}"))
+}
+
+/// Exclusive access to one profile's firmware instance.
 pub struct Firmware {
+    instance: &'static Instance,
     _guard: MutexGuard<'static, ()>,
     log: Vec<([u8; 32], [u8; 32])>,
 }
 
 #[allow(unsafe_code)]
 impl Firmware {
-    fn lock() -> Firmware {
+    fn lock(profile: &str) -> Result<Firmware, String> {
+        let instance = instance(profile)?;
         // A panicking test leaves the lock poisoned; every constructor
         // erases and reboots, so the state is not shared.
-        let guard = FIRMWARE.lock().unwrap_or_else(|e| e.into_inner());
-        Firmware {
+        let guard = instance.lock.lock().unwrap_or_else(|e| e.into_inner());
+        Ok(Firmware {
+            instance,
             _guard: guard,
             log: Vec::new(),
-        }
+        })
     }
 
-    /// A store filled with `fill`, then the firmware's start-up sequence:
-    /// its own defaults on an empty store.
-    pub fn erased(fill: u8) -> Firmware {
-        let fw = Firmware::lock();
+    fn api(&self) -> &Api {
+        &self.instance.api
+    }
+
+    /// The harness profile this instance runs.
+    pub fn profile(&self) -> &'static str {
+        self.instance.name
+    }
+
+    /// `profile`'s store filled with `fill`, then the firmware's start-up
+    /// sequence: its own defaults on an empty store. Panics for a profile
+    /// outside [`PROFILES`].
+    pub fn erased(profile: &str, fill: u8) -> Firmware {
+        let fw = Firmware::lock(profile).unwrap_or_else(|e| panic!("{e}"));
         // SAFETY: the C side is single-threaded; the lock serialises calls.
         unsafe {
-            ffi::vile_fw_erase(fill);
-            ffi::vile_fw_boot();
+            (fw.api().erase)(fill);
+            (fw.api().boot)();
         }
         fw
     }
 
     /// The firmware after its defaults, with `state` stored through the
     /// firmware's own storage functions, then rebooted so `vial_init` and
-    /// `qmk_settings_init` load it. `profile` must be [`PROFILE`].
+    /// `qmk_settings_init` load it. The harness profile is the one named
+    /// like `profile`.
     pub fn seeded(profile: &Profile, state: &SimState) -> Result<Firmware, String> {
-        if profile.capacity.name != PROFILE {
-            return Err(format!(
-                "the harness is built for {PROFILE}, not {}",
-                profile.capacity.name
-            ));
-        }
-        let fw = Firmware::erased(0xff);
+        let fw = Firmware::lock(&profile.capacity.name)?;
+        let api = fw.api();
         let (rows, cols) = (profile.rows, profile.cols);
         let encoders = usize::from(profile.capacity.encoders);
         // SAFETY: as in `erased`; every pointer is valid for its length.
         unsafe {
+            (api.erase)(0xff);
+            (api.boot)();
             for (i, pair) in state.keymap.as_chunks::<2>().0.iter().enumerate() {
                 let code = u16::from_be_bytes(*pair);
                 let (layer, rest) = (i / (rows * cols), i % (rows * cols));
-                ffi::vile_fw_seed_keycode(
-                    layer as u8,
-                    (rest / cols) as u8,
-                    (rest % cols) as u8,
-                    code,
-                );
+                (api.seed_keycode)(layer as u8, (rest / cols) as u8, (rest % cols) as u8, code);
             }
+            let check = |what: &str, i: usize, r: i32| match r {
+                0 => Ok(()),
+                FEATURE_OFF => Err(format!("{} is built without {what}", fw.profile())),
+                r => Err(format!("seeding {what} {i} returned {r}")),
+            };
             for (i, pair) in state.encoders.iter().enumerate() {
                 let (layer, index) = ((i / encoders) as u8, (i % encoders) as u8);
                 // Direction 0 is clockwise (vial.c vial_get_encoder).
-                ffi::vile_fw_seed_encoder(layer, index, 1, pair[0]);
-                ffi::vile_fw_seed_encoder(layer, index, 0, pair[1]);
+                check("encoder", i, (api.seed_encoder)(layer, index, 1, pair[0]))?;
+                check("encoder", i, (api.seed_encoder)(layer, index, 0, pair[1]))?;
             }
-            ffi::vile_fw_seed_layout_options(state.layout_options);
+            (api.seed_layout_options)(state.layout_options);
             let mut macros = state.macros.clone();
-            ffi::vile_fw_seed_macro_buffer(0, macros.len() as u16, macros.as_mut_ptr());
-            let check = |what: &str, i: usize, r: i32| match r {
-                0 => Ok(()),
-                r => Err(format!("seeding {what} {i} returned {r}")),
-            };
+            (api.seed_macro_buffer)(0, macros.len() as u16, macros.as_mut_ptr());
             for (i, e) in state.tap_dance.iter().enumerate() {
-                check(
-                    "tap dance",
-                    i,
-                    ffi::vile_fw_seed_tap_dance(i as u8, e.as_ptr()),
-                )?;
+                check("tap dance", i, (api.seed_tap_dance)(i as u8, e.as_ptr()))?;
             }
             for (i, e) in state.combo.iter().enumerate() {
-                check("combo", i, ffi::vile_fw_seed_combo(i as u8, e.as_ptr()))?;
+                check("combo", i, (api.seed_combo)(i as u8, e.as_ptr()))?;
             }
             for (i, e) in state.key_override.iter().enumerate() {
                 check(
                     "key override",
                     i,
-                    ffi::vile_fw_seed_key_override(i as u8, e.as_ptr()),
+                    (api.seed_key_override)(i as u8, e.as_ptr()),
                 )?;
             }
             for (i, e) in state.alt_repeat_key.iter().enumerate() {
                 check(
                     "alt repeat key",
                     i,
-                    ffi::vile_fw_seed_alt_repeat_key(i as u8, e.as_ptr()),
+                    (api.seed_alt_repeat_key)(i as u8, e.as_ptr()),
                 )?;
             }
             for (qsid, value) in &state.settings {
-                let r = ffi::vile_fw_seed_setting(*qsid, value.as_ptr(), value.len() as u8);
+                let r = (api.seed_setting)(*qsid, value.as_ptr(), value.len() as u8);
                 check("setting", usize::from(*qsid), r)?;
             }
-            ffi::vile_fw_boot();
+            (api.boot)();
         }
         Ok(fw)
     }
@@ -147,7 +226,7 @@ impl Firmware {
         );
         let mut reply = [0u8; 32];
         // SAFETY: both buffers are 32 bytes.
-        let sends = unsafe { ffi::vile_fw_exchange(payload.as_ptr(), reply.as_mut_ptr()) };
+        let sends = unsafe { (self.api().exchange)(payload.as_ptr(), reply.as_mut_ptr()) };
         if sends != 1 {
             return Err(TransportError::Io(format!(
                 "firmware called raw_hid_send {sends} times for one request"
@@ -161,8 +240,8 @@ impl Firmware {
     pub fn eeprom(&self) -> Vec<u8> {
         // SAFETY: the buffer has the size the firmware reports.
         unsafe {
-            let mut out = vec![0; ffi::vile_fw_eeprom_size() as usize];
-            ffi::vile_fw_eeprom_read(out.as_mut_ptr(), out.len() as u32);
+            let mut out = vec![0; (self.api().eeprom_size)() as usize];
+            (self.api().eeprom_read)(out.as_mut_ptr(), out.len() as u32);
             out
         }
     }
@@ -170,7 +249,7 @@ impl Firmware {
     /// Times `bootloader_jump` ran, and key events the firmware emitted.
     pub fn side_effects(&self) -> (i32, i32) {
         // SAFETY: plain reads of C counters.
-        unsafe { (ffi::vile_fw_bootloader_jumps(), ffi::vile_fw_key_events()) }
+        unsafe { ((self.api().bootloader_jumps)(), (self.api().key_events)()) }
     }
 
     /// `vial_unlocked` and `vial_unlock_in_progress`.
@@ -178,8 +257,8 @@ impl Firmware {
         // SAFETY: plain reads of C globals.
         unsafe {
             (
-                ffi::vile_fw_unlocked() != 0,
-                ffi::vile_fw_unlock_in_progress() != 0,
+                (self.api().unlocked)() != 0,
+                (self.api().unlock_in_progress)() != 0,
             )
         }
     }
@@ -188,13 +267,13 @@ impl Firmware {
     /// `SimKeyboard`'s `Change::UnlockInProgress` does.
     pub fn set_unlock_in_progress(&mut self, value: bool) {
         // SAFETY: plain write of a C global.
-        unsafe { ffi::vile_fw_set_unlock_in_progress(i32::from(value)) }
+        unsafe { (self.api().set_unlock_in_progress)(i32::from(value)) }
     }
 
     /// Sets the switch state of one matrix row (bit `col` = pressed).
     pub fn set_matrix_row(&mut self, row: u8, value: u32) {
         // SAFETY: the C side bounds-checks the row.
-        unsafe { ffi::vile_fw_set_matrix_row(row, value) }
+        unsafe { (self.api().set_matrix_row)(row, value) }
     }
 
     /// Every request and reply so far, in order.

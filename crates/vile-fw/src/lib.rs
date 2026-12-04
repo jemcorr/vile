@@ -16,22 +16,35 @@
 //! # Build
 //!
 //! `tools/fetch-vial-qmk.sh` fetches vial-qmk at the commit pinned in
-//! `build.rs` into the git-ignored `.cache/`; `build.rs` compiles it with
-//! `cc` and embeds `crates/vile-sim/profiles/corne-owner/vial.json` with
-//! vial-qmk's own `util/vial_generate_definition.py`. Without the sources or
-//! python3 the crate builds empty, warns, and its tests skip; with
-//! `VILE_FW_REQUIRED=1` they fail instead.
+//! `build.rs` into the git-ignored `.cache/`. `build.rs` compiles it with
+//! `cc` once per profile in [`PROFILES`], embeds that profile's vile-sim
+//! `vial.json` with vial-qmk's own `util/vial_generate_definition.py`, and
+//! links a shared library per profile. The crate loads each library with
+//! `libloading`, so the firmware globals of two profiles never meet. Without
+//! the sources, python3, or on Windows, the crate builds empty, warns, and
+//! its tests skip; with `VILE_FW_REQUIRED=1` they fail instead.
+//!
+//! Profiles:
+//!
+//! - `corne-owner`: the owner's `crkbd/rev4_1/standard` build with the
+//!   `vial` keymap (tap dance, combos, key overrides, alt repeat, QMK
+//!   settings, encoders, VialRGB flag).
+//! - `crkbd-vial-reduced`: the stock 8x6 crkbd definition on an ATmega32U4
+//!   store (1024 bytes, 4 layers), with combos, tap dance, key overrides,
+//!   alt repeat (`REPEAT_KEY_ENABLE`), QMK settings, encoders and lighting
+//!   off.
 //!
 //! Upstream sources compiled unmodified: `quantum/via.c`, `vial.c`,
-//! `dynamic_keymap.c`, `qmk_settings.c`, `eeconfig.c`, `keycode_config.c`,
+//! `dynamic_keymap.c`, `qmk_settings.c` (corne-owner only), `eeconfig.c`, `keycode_config.c`,
 //! `bitwise.c`, `keymap_introspection.c`, `nvm/eeprom/nvm_dynamic_keymap.c`,
 //! `nvm_via.c`, `nvm_eeconfig.c`, `platforms/timer.c`, and QMK's host test
 //! backends `platforms/test/eeprom.c` (in-memory store) and
 //! `platforms/test/timer.c` (virtual clock).
 //!
-//! Vile-owned files in `harness/`: `config.h` (the owner's build
-//! configuration, each value cited), `keymap.c` (one KC_NO layer),
-//! `version.h`, `harness_keyboard.h` and `shim.c`.
+//! Vile-owned files in `harness/`: `<profile>/config.h` (each profile's
+//! build configuration, each value cited), `keymap.c` (every layer KC_NO),
+//! `version.h`, `harness_keyboard.h` and `shim.c`. The feature seeders in
+//! `shim.c` report an error for a feature the profile is built without.
 //!
 //! # Stubs
 //!
@@ -58,15 +71,16 @@
 //!   answer `id_unhandled` here. Vile reads no lighting.
 //! - Revision: the board's revision is unknown. Its serial `vial:f64c2b3c`
 //!   is a constant in vial-qmk's `builddefs/build_vial.mk`, not a commit.
-//! - The keymap's flash defaults are not the owner's; tests seed the stored
-//!   configuration instead.
+//! - The flash keymap is all KC_NO, not the owner's; tests seed the stored
+//!   configuration instead, or compare with `SimKeyboard::factory`.
 #[cfg(not(vile_fw_unavailable))]
 mod harness;
 #[cfg(not(vile_fw_unavailable))]
 pub use harness::{Firmware, FirmwareTransport};
 
-/// The profile the harness is compiled for; see `harness/config.h`.
-pub const PROFILE: &str = "corne-owner";
+/// The vile-sim profiles the harness is built for, one shared library each;
+/// see `harness/<profile>/config.h` and `PROFILES` in `build.rs`.
+pub const PROFILES: &[&str] = &["corne-owner", "crkbd-vial-reduced"];
 
 /// Why the harness is not built, or None when it is.
 pub fn unavailable() -> Option<&'static str> {

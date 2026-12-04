@@ -6,8 +6,8 @@
  *     code. None of them decodes or answers a protocol command.
  *  2. The vile_fw_* entry points the Rust crate calls through FFI.
  *
- * The firmware keeps its state in C globals, so the harness is a process-wide
- * singleton. The Rust side serialises every call.
+ * The firmware keeps its state in C globals. Each profile is linked into its
+ * own shared library, and the Rust side serialises every call per library.
  */
 #include <string.h>
 
@@ -18,7 +18,9 @@
 #include "dynamic_keymap.h"
 #include "eeconfig.h"
 #include "eeprom.h"
-#include "qmk_settings.h"
+#ifdef QMK_SETTINGS
+#    include "qmk_settings.h"
+#endif
 
 /* ---------------------------------------------------------------------- */
 /* Reply capture: via.c answers by calling raw_hid_send once per request. */
@@ -79,9 +81,11 @@ void send_string_with_delay(const char *string, uint8_t interval) {
     (void)interval;
     key_events++;
 }
+#ifdef TAP_DANCE_ENABLE
 void process_tap_dance_action_on_dance_finished(tap_dance_action_t *action) {
     (void)action;
 }
+#endif
 bool get_chordal_hold_default(keyrecord_t *tap_hold_record, keyrecord_t *other_record) {
     (void)tap_hold_record;
     (void)other_record;
@@ -98,8 +102,10 @@ void set_autoshift_timeout(uint16_t timeout) {
 /* Layer state and mouse-key tunables live in action_layer.c and mousekey.c,
  * which pull in the HID report path. qmk_settings.c only assigns them. */
 layer_state_t default_layer_state;
-uint8_t       mk_delay, mk_interval, mk_max_speed, mk_time_to_max;
-uint8_t       mk_wheel_delay, mk_wheel_interval, mk_wheel_max_speed, mk_wheel_time_to_max;
+#ifdef QMK_SETTINGS
+uint8_t mk_delay, mk_interval, mk_max_speed, mk_time_to_max;
+uint8_t mk_wheel_delay, mk_wheel_interval, mk_wheel_max_speed, mk_wheel_time_to_max;
+#endif
 
 /* ---------------------------------------------------------------------- */
 /* FFI entry points. */
@@ -129,7 +135,9 @@ void vile_fw_boot(void) {
     vial_unlock_in_progress = 0;
     memset(matrix_state, 0, sizeof(matrix_state));
     vial_init();
+#ifdef QMK_SETTINGS
     qmk_settings_init();
+#endif
     if (!eeconfig_is_enabled()) {
         eeconfig_init();
     }
@@ -176,14 +184,26 @@ void vile_fw_set_unlock_in_progress(int value) {
 }
 
 /* Seeding uses the firmware's own storage functions, never a HID request.
- * Values reach EEPROM exactly as the firmware's set paths store them. */
+ * Values reach EEPROM exactly as the firmware's set paths store them. The
+ * feature seeders return VILE_FW_FEATURE_OFF when the build lacks the
+ * feature. */
+#define VILE_FW_FEATURE_OFF -100
 
 void vile_fw_seed_keycode(uint8_t layer, uint8_t row, uint8_t col, uint16_t keycode) {
     dynamic_keymap_set_keycode(layer, row, col, keycode);
 }
 
-void vile_fw_seed_encoder(uint8_t layer, uint8_t index, uint8_t clockwise, uint16_t keycode) {
+int vile_fw_seed_encoder(uint8_t layer, uint8_t index, uint8_t clockwise, uint16_t keycode) {
+#ifdef ENCODER_MAP_ENABLE
     dynamic_keymap_set_encoder(layer, index, clockwise != 0, keycode);
+    return 0;
+#else
+    (void)layer;
+    (void)index;
+    (void)clockwise;
+    (void)keycode;
+    return VILE_FW_FEATURE_OFF;
+#endif
 }
 
 void vile_fw_seed_layout_options(uint32_t value) {
@@ -195,29 +215,60 @@ void vile_fw_seed_macro_buffer(uint16_t offset, uint16_t size, uint8_t *data) {
 }
 
 int vile_fw_seed_tap_dance(uint8_t index, const uint8_t *entry) {
+#ifdef VIAL_TAP_DANCE_ENABLE
     vial_tap_dance_entry_t td;
     memcpy(&td, entry, sizeof(td));
     return dynamic_keymap_set_tap_dance(index, &td);
+#else
+    (void)index;
+    (void)entry;
+    return VILE_FW_FEATURE_OFF;
+#endif
 }
 
 int vile_fw_seed_combo(uint8_t index, const uint8_t *entry) {
+#ifdef VIAL_COMBO_ENABLE
     vial_combo_entry_t combo;
     memcpy(&combo, entry, sizeof(combo));
     return dynamic_keymap_set_combo(index, &combo);
+#else
+    (void)index;
+    (void)entry;
+    return VILE_FW_FEATURE_OFF;
+#endif
 }
 
 int vile_fw_seed_key_override(uint8_t index, const uint8_t *entry) {
+#ifdef VIAL_KEY_OVERRIDE_ENABLE
     vial_key_override_entry_t ko;
     memcpy(&ko, entry, sizeof(ko));
     return dynamic_keymap_set_key_override(index, &ko);
+#else
+    (void)index;
+    (void)entry;
+    return VILE_FW_FEATURE_OFF;
+#endif
 }
 
 int vile_fw_seed_alt_repeat_key(uint8_t index, const uint8_t *entry) {
+#ifdef VIAL_ALT_REPEAT_KEY_ENABLE
     vial_alt_repeat_key_entry_t ar;
     memcpy(&ar, entry, sizeof(ar));
     return dynamic_keymap_set_alt_repeat_key(index, &ar);
+#else
+    (void)index;
+    (void)entry;
+    return VILE_FW_FEATURE_OFF;
+#endif
 }
 
 int vile_fw_seed_setting(uint16_t qsid, const uint8_t *value, uint8_t len) {
+#ifdef QMK_SETTINGS
     return qmk_settings_set(qsid, value, len);
+#else
+    (void)qsid;
+    (void)value;
+    (void)len;
+    return VILE_FW_FEATURE_OFF;
+#endif
 }

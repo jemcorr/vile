@@ -7,9 +7,9 @@ rust-version.workspace = true
 publish.workspace = true
 license.workspace = true
 build = "build.rs"
-links = "vilefw"
 
 [dependencies]
+libloading = "=0.7.4"
 vile-core = { path = "../vile-core" }
 vile-device = { path = "../vile-device" }
 vile-sim = { path = "../vile-sim" }

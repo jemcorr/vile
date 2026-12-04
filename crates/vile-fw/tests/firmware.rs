@@ -43,8 +43,26 @@ fn fixture(name: &str) -> Document {
         .0
 }
 
+const OWNER: &str = "corne-owner";
+const REDUCED: &str = "crkbd-vial-reduced";
+
 fn owner_sim() -> SimKeyboard {
-    SimKeyboard::from_document(Profile::named(vile_fw::PROFILE), &fixture("corne.vil")).unwrap()
+    SimKeyboard::from_document(Profile::named(OWNER), &fixture("corne.vil")).unwrap()
+}
+
+/// The reduced profile with a keymap, layout options and macros that differ
+/// from both blank and factory state.
+fn reduced_sim() -> SimKeyboard {
+    let mut sim = SimKeyboard::blank(Profile::named(REDUCED));
+    let state = sim.state_mut();
+    for (i, pair) in state.keymap.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+        // KC_A to KC_Z, repeated, as big-endian keycodes.
+        *pair = (0x0004 + (i % 26) as u16).to_be_bytes();
+    }
+    state.layout_options = 0;
+    let text = b"hello\0world\0";
+    state.macros[..text.len()].copy_from_slice(text);
+    sim
 }
 
 fn sim_snapshot(sim: SimKeyboard) -> Snapshot {
@@ -273,12 +291,12 @@ mod built {
             return;
         }
         for fill in [0x00, 0xff] {
-            let mut fw = FirmwareTransport::new(Firmware::erased(fill));
+            let mut fw = FirmwareTransport::new(Firmware::erased(OWNER, fill));
             let a = read_snapshot(&mut fw, Connection::default(), ReadLimits::default()).unwrap();
-            let b = sim_snapshot(SimKeyboard::factory(Profile::named(vile_fw::PROFILE)));
+            let b = sim_snapshot(SimKeyboard::factory(Profile::named(OWNER)));
             assert_eq!(a.domains, b.domains);
             assert_eq!(a.decoded.document, b.decoded.document);
-            let blank = sim_snapshot(SimKeyboard::blank(Profile::named(vile_fw::PROFILE)));
+            let blank = sim_snapshot(SimKeyboard::blank(Profile::named(OWNER)));
             let differing: Vec<Domain> = Domain::ALL
                 .into_iter()
                 .filter(|d| a.domains.get(d) != blank.domains.get(d))
@@ -287,6 +305,155 @@ mod built {
                 differing,
                 [Domain::TapDance, Domain::KeyOverride, Domain::Settings]
             );
+        }
+    }
+
+    #[test]
+    fn every_profile_is_built() {
+        if harness_missing() {
+            return;
+        }
+        for name in vile_fw::PROFILES {
+            assert_eq!(Firmware::erased(name, 0xff).profile(), *name);
+        }
+    }
+
+    #[test]
+    fn reduced_identity_and_capacities_match_the_simulator() {
+        if harness_missing() {
+            return;
+        }
+        let mut sim = reduced_sim();
+        let mut fw = seeded(&sim);
+        let id = fw.exchange(R::Identify).unwrap();
+        assert_eq!(id[12], 0, "no VialRGB flag");
+        let counts = fw.exchange(R::DynamicEntryCounts).unwrap();
+        assert_eq!(&counts[..4], &[0, 0, 0, 0], "every dynamic feature off");
+        assert_eq!(counts[31], 0, "no Caps Word or Layer Lock");
+        for request in [
+            R::Identify,
+            R::MacroCapacity,
+            R::DynamicEntryCounts,
+            R::LayerCount,
+            R::MacroCount,
+            R::UnlockStatus,
+        ] {
+            let reply = fw.exchange(request).unwrap();
+            assert_eq!(reply, sim.handle(request.payload()), "{request:?}");
+        }
+    }
+
+    /// The firmware embeds crkbd-vial's vial.json; its bytes equal the
+    /// checked-in `crkbd-vial/vial.json.xz` the simulator serves.
+    #[test]
+    fn reduced_definition_matches_the_fixture() {
+        if harness_missing() {
+            return;
+        }
+        let sim = reduced_sim();
+        let mut fw = seeded(&sim);
+        assert_eq!(definition(&mut fw), sim.profile().compressed);
+        assert_eq!(
+            sim.profile().compressed,
+            Profile::named("crkbd-vial").compressed
+        );
+    }
+
+    #[test]
+    fn a_reduced_snapshot_matches_the_simulator_reply_for_reply() {
+        if harness_missing() {
+            return;
+        }
+        let mut sim = reduced_sim();
+        let mut fw = seeded(&sim);
+        let a = read_snapshot(&mut fw, Connection::default(), ReadLimits::default()).unwrap();
+        let b = sim_snapshot(reduced_sim());
+        assert!(a.consistent && a.is_baseline());
+        assert_eq!(a.domains, b.domains);
+        assert_eq!(a.decoded.document, b.decoded.document);
+        assert_eq!(a.capabilities, b.capabilities);
+        assert_eq!(a.request_count, b.request_count);
+        assert_eq!(a.export().unwrap(), b.export().unwrap());
+        for (request, &(payload, reply)) in fw.requests().iter().zip(fw.firmware.log()) {
+            assert_eq!(reply, sim.handle(payload), "{request:?}");
+        }
+    }
+
+    #[test]
+    fn reduced_edge_requests_match_the_simulator() {
+        if harness_missing() {
+            return;
+        }
+        let mut sim = reduced_sim();
+        let mut fw = seeded(&sim);
+        let keymap = (4 * 8 * 6 * 2) as u16;
+        let mut requests = vec![
+            R::KeymapBuffer {
+                offset: keymap - 28,
+                size: 28,
+            },
+            R::KeymapBuffer {
+                offset: keymap - 10,
+                size: 28,
+            },
+            R::KeymapBuffer {
+                offset: keymap,
+                size: 28,
+            },
+            R::Encoder { layer: 0, index: 0 },
+            R::TapDance(0),
+            R::Combo(0),
+            R::KeyOverride(0),
+            R::AltRepeatKey(0),
+        ];
+        for after in [0, 1, 0xffff] {
+            requests.push(R::SettingsQuery { after });
+        }
+        for qsid in [0, 1, 2, 0xffff] {
+            requests.push(R::SettingValue { qsid });
+        }
+        let size = u16::from_be_bytes({
+            let cap = fw.exchange(R::MacroCapacity).unwrap();
+            [cap[1], cap[2]]
+        });
+        for offset in [size - 28, size - 10, size, 0xffff] {
+            requests.push(R::MacroBuffer { offset, size: 28 });
+        }
+        for request in requests {
+            let reply = fw.exchange(request).unwrap();
+            assert_eq!(reply, sim.handle(request.payload()), "{request:?}");
+        }
+    }
+
+    #[test]
+    fn reduced_seeding_refuses_disabled_features() {
+        if harness_missing() {
+            return;
+        }
+        let owner = owner_sim();
+        let mut state = reduced_sim().state().clone();
+        state.combo = owner.state().combo.clone();
+        let err = Firmware::seeded(&Profile::named(REDUCED), &state)
+            .err()
+            .expect("combos are off");
+        assert!(err.contains("built without combo"), "{err}");
+    }
+
+    #[test]
+    fn reduced_factory_defaults_match_the_simulator() {
+        if harness_missing() {
+            return;
+        }
+        for fill in [0x00, 0xff] {
+            let mut fw = FirmwareTransport::new(Firmware::erased(REDUCED, fill));
+            let a = read_snapshot(&mut fw, Connection::default(), ReadLimits::default()).unwrap();
+            let b = sim_snapshot(SimKeyboard::factory(Profile::named(REDUCED)));
+            let blank = sim_snapshot(SimKeyboard::blank(Profile::named(REDUCED)));
+            assert_eq!(a.domains, b.domains);
+            assert_eq!(a.decoded.document, b.decoded.document);
+            // With every dynamic feature and settings off, factory state is
+            // blank state.
+            assert_eq!(a.domains, blank.domains);
         }
     }
 }
