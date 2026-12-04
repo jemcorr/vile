@@ -11,6 +11,7 @@
   import { nextStep, readZoom, writeZoom, type ZoomSetting } from "./lib/zoom";
   import { keyboardRange, matrixRange } from "./lib/range";
   import { COMMANDS, commandReason } from "./lib/palette";
+  import { setFocusFallback } from "./lib/focus";
   import KeyboardPicker from "./components/KeyboardPicker.svelte";
   import ApplySheet from "./components/ApplySheet.svelte";
   import { PANELS, type Panel } from "./lib/modes";
@@ -1075,7 +1076,16 @@
       unlisten = await listen("request-close", () => void requestClose());
       if (ui.view) void refreshGeometry();
     })();
-    return () => unlisten?.();
+    setFocusFallback(() => {
+      const target =
+        document.querySelector<HTMLElement>('.board [data-key-id][tabindex="0"]') ??
+        document.querySelector<HTMLElement>(".slot-cell.active");
+      target?.focus();
+    });
+    return () => {
+      setFocusFallback(null);
+      unlisten?.();
+    };
   });
 </script>
 
