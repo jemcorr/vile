@@ -91,9 +91,31 @@ pub fn write_request_with(
     shape: &Shape,
     unlocked: Option<&Unlocked>,
 ) -> Result<WriteRequest, Refusal> {
+    let gate = match unlocked {
+        Some(proof) => Gate::Unlocked(proof),
+        None => Gate::Locked,
+    };
+    Ok(build(op, shape, gate)?.expect("built under a lock gate"))
+}
+
+/// Why the writer of an unlocked keyboard would refuse `op`, if it would:
+/// every check but the unlock, before the keyboard is unlocked.
+pub fn check_unlocked(op: &Operation, shape: &Shape) -> Result<(), Refusal> {
+    build(op, shape, Gate::Check).map(|_| ())
+}
+
+enum Gate<'a> {
+    Locked,
+    Unlocked(&'a Unlocked),
+    /// Every check but the unlock; builds nothing for a step that needs one.
+    Check,
+}
+
+fn build(op: &Operation, shape: &Shape, gate: Gate<'_>) -> Result<Option<WriteRequest>, Refusal> {
     let at = op.field.name();
     let built = |r: Result<WriteRequest, _>| {
-        r.map_err(|e: vile_device::write::WriteRefusal| Refusal::new(&at, e.to_string()))
+        r.map(Some)
+            .map_err(|e: vile_device::write::WriteRefusal| Refusal::new(&at, e.to_string()))
     };
     if let Some((kind, index)) = entry_of(op.field) {
         let count = entry_count(kind, shape);
@@ -106,9 +128,18 @@ pub fn write_request_with(
         let (Value::Bytes(from), Value::Bytes(to)) = (&op.from, &op.to) else {
             return Err(Refusal::new(&at, "an entry is written as stored bytes"));
         };
-        return match unlocked {
-            Some(proof) => built(WriteRequest::set_entry_unlocked(proof, kind, index, to)),
-            None => {
+        return match gate {
+            Gate::Unlocked(proof) => {
+                built(WriteRequest::set_entry_unlocked(proof, kind, index, to))
+            }
+            Gate::Check if op_needs_unlock(op) => {
+                if to.len() == kind.width() {
+                    Ok(None)
+                } else {
+                    built(WriteRequest::set_entry(kind, index, to))
+                }
+            }
+            _ => {
                 holds_firmware_keycode(&at, &kind.keycodes(from))?;
                 built(WriteRequest::set_entry(kind, index, to))
             }
@@ -127,8 +158,14 @@ pub fn write_request_with(
             let Value::Keycode(code) = op.to else {
                 return Err(Refusal::new(at, "the new value is not a keycode"));
             };
-            if let Some(proof) = unlocked {
-                return Ok(WriteRequest::set_key_unlocked(proof, layer, row, col, code));
+            match gate {
+                Gate::Unlocked(proof) => {
+                    return Ok(Some(WriteRequest::set_key_unlocked(
+                        proof, layer, row, col, code,
+                    )));
+                }
+                Gate::Check if op_needs_unlock(op) => return Ok(None),
+                _ => {}
             }
             if let Value::Keycode(held) = op.from {
                 holds_firmware_keycode(&at, &[held])?;
