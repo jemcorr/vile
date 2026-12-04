@@ -214,3 +214,21 @@ fn a_changed_definition_replaces_the_cache_and_says_so() {
         serde_json::from_slice(&std::fs::read(&cache_file).unwrap()).unwrap();
     assert_eq!(cached["digest"], digest.as_str());
 }
+
+#[test]
+fn a_keyboard_layout_written_back_has_nothing_pending() {
+    let keyboard = owner();
+    let mut backend = SimBackend::new();
+    let path = backend.add(keyboard.clone());
+    let mut s = Session::new();
+    s.open_device_read(read(&mut backend, &path)).unwrap();
+    let op =
+        serde_json::from_str(r#"{"type":"setKeys","layer":5,"keys":["r0c1"],"keycode":"KC_F24"}"#)
+            .unwrap();
+    assert!(s.apply_op(op).unwrap().dirty);
+    // What a verified write leaves on the keyboard (KC_F24 = 0x0073).
+    keyboard.lock().unwrap().set_keycode(5, 0, 1, 0x0073);
+    let v = s.compare_device_read(read(&mut backend, &path)).unwrap();
+    assert!(v.diff.is_empty(), "{:?}", v.diff);
+    assert!(!v.dirty, "the keyboard holds every edit");
+}

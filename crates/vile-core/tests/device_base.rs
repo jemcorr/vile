@@ -61,3 +61,43 @@ fn a_document_opened_from_the_keyboard_has_no_file() {
     );
     assert_eq!(ed.path(), Some(target.as_path()));
 }
+
+#[test]
+fn a_document_with_no_file_is_clean_once_the_keyboard_holds_it() {
+    let device = common::load("corne.vil");
+    let mut ed = Editor::new(device.clone(), None, None);
+    ed.set_diff_base_device(device.clone());
+    let f24 = common::kc(&device, "KC_F24");
+    ed.apply(|doc| ops::set_keys(doc, 5, &[pos(0, 1)], f24))
+        .unwrap();
+    assert!(ed.is_dirty(), "the keyboard does not hold the edit yet");
+
+    // A read that still lacks the edit keeps it pending.
+    ed.set_diff_base_device(device.clone());
+    assert!(ed.is_dirty());
+
+    // A read that holds the edit leaves nothing pending.
+    let mut written = device.clone();
+    ops::set_keys(&mut written, 5, &[pos(0, 1)], f24).unwrap();
+    ed.set_diff_base_device(written);
+    assert!(!ed.is_dirty());
+    assert!(ed.diff().is_empty());
+
+    // Undo brings back a difference from the keyboard.
+    assert!(ed.undo());
+    assert!(ed.is_dirty());
+}
+
+#[test]
+fn a_file_stays_dirty_when_the_keyboard_holds_its_edits() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("layout.vil");
+    std::fs::write(&path, common::fixture_bytes("corne.vil")).unwrap();
+    let (mut ed, _) = Editor::open(&path).unwrap();
+    let f24 = common::kc(ed.doc(), "KC_F24");
+    ed.apply(|doc| ops::set_keys(doc, 5, &[pos(0, 1)], f24))
+        .unwrap();
+    ed.set_diff_base_device(ed.doc().clone());
+    assert!(ed.diff().is_empty(), "the keyboard matches");
+    assert!(ed.is_dirty(), "the file does not hold the edit");
+}

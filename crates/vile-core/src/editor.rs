@@ -159,7 +159,8 @@ impl Editor {
         self.board.as_ref()
     }
 
-    /// doc != disk
+    /// doc != disk (the file, or for a document with no file the last
+    /// keyboard read), or the names differ from the saved ones.
     pub fn is_dirty(&self) -> bool {
         self.doc != self.disk || self.names != self.disk_names || self.names_pending
     }
@@ -502,7 +503,14 @@ impl Editor {
     /// Makes `doc`, read from the keyboard, the diff base. The caller checks
     /// that it belongs to the same keyboard. The previous keyboard read is
     /// replaced.
+    ///
+    /// A document with no file is kept on the keyboard, so the read is also
+    /// its saved state: it is dirty only where it differs from what the
+    /// keyboard holds. A document with a file stays dirty against its file.
     pub fn set_diff_base_device(&mut self, doc: Document) {
+        if self.path.is_none() {
+            self.disk = doc.clone();
+        }
         self.device_doc = Some(doc);
         self.base = DiffBase::Device;
     }
