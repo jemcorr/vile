@@ -44,6 +44,7 @@
   import Keyboard from "./components/Keyboard.svelte";
   import ResizeHandle from "./components/ResizeHandle.svelte";
   import LayerBar from "./components/LayerBar.svelte";
+  import { roving } from "./lib/roving";
   import Picker from "./components/Picker.svelte";
   import DragPreview from "./components/DragPreview.svelte";
   import Inspector from "./components/Inspector.svelte";
@@ -60,6 +61,7 @@
   import { focusScope } from "./lib/focus";
   import Icon from "./components/Icon.svelte";
   let canvasPanel = $state(false);
+  let workspaceSwitcher: HTMLElement | undefined = $state();
   let boardZoom: ZoomSetting = $state(readZoom());
   let boardScale = $state(1);
   function setZoom(z: ZoomSetting): void {
@@ -1026,6 +1028,18 @@
       return;
     }
     if (
+      !canvasPanel &&
+      ui.view &&
+      !e.defaultPrevented &&
+      matchShortcut(e, ["renameLayer"], p) === "renameLayer" &&
+      !(e.target instanceof Element && e.target.closest("input,textarea,select,[contenteditable]"))
+    ) {
+      // Also blocks the WebView reload that Ctrl+R would start.
+      e.preventDefault();
+      void command("renameLayer");
+      return;
+    }
+    if (
       e.key === "Escape" &&
       ui.mode === "normal" &&
       !(e.target instanceof Element && e.target.closest("input,textarea,select,[contenteditable]"))
@@ -1040,6 +1054,12 @@
     const target = e.target;
     if (target instanceof Element) {
       if (target.closest("[role=dialog],input,textarea,select,[contenteditable]")) return;
+      // Roving groups (layer tabs, workspace tabs, toolbar) use these keys for their own focus moves.
+      if (
+        target.closest("[data-roving]") &&
+        ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)
+      )
+        return;
       const control = target.closest("button,summary,a[href],[role=button],[role=menuitem]");
       // Arrows always reach the board: a focused toolbar button (a zoom button, say) must not swallow them.
       if (
@@ -1211,7 +1231,7 @@
       dismissInteraction(true);
   }}
 >
-  <header class="toolbar canvas-toolbar" data-region="toolbar">
+  <header class="toolbar canvas-toolbar" data-region="toolbar" role="toolbar" aria-label="Document" use:roving={{ selector: "button", orientation: "horizontal", wrap: true }}>
     <strong class="brand">vile<span class="brand-dot">.</span></strong>
     <div class="document-title" title={keyboardTitle}><Icon name="file"/><span>{ui.view?.path?.split(/[\\/]/).pop() || (ui.view?.keyboard ? keyboardName : 'No layout open')}</span><span class="document-type">{ui.view && !ui.view.path && ui.view.keyboard ? 'Read from keyboard' : 'Vial layout'}</span></div>
     <div class="history-actions">
@@ -1232,9 +1252,23 @@
   {#if ui.view && ui.view.board}
     <div class="canvas-context">
       <div class="context-actions">
-        <nav class="workspace-switcher" aria-label="Workspace panels" data-region="workspaces">
-          <button class:active={!canvasPanel} aria-pressed={!canvasPanel} onclick={showKeymap}>Keymap</button>
-          {#each PANELS as panel}<button class:active={canvasPanel && ui.panel === panel} aria-pressed={canvasPanel && ui.panel === panel} onclick={() => openPanel(panel as Panel)}>{canvasPanelNames[panel]}</button>{/each}
+        <!-- svelte-ignore a11y_no_noninteractive_element_to_interactive_role -->
+        <nav
+          class="workspace-switcher"
+          role="tablist"
+          aria-label="Workspace panels"
+          data-region="workspaces"
+          bind:this={workspaceSwitcher}
+          use:roving={{
+            selector: '[role="tab"]',
+            orientation: "horizontal",
+            wrap: false,
+            current: () => workspaceSwitcher?.querySelector('[aria-selected="true"]') ?? null,
+            activate: (item) => item.click(),
+          }}
+        >
+          <button role="tab" data-workspace-index="1" class:active={!canvasPanel} aria-selected={!canvasPanel} onclick={showKeymap}>Keymap</button>
+          {#each PANELS as panel, i}<button role="tab" data-workspace-index={i + 2} class:active={canvasPanel && ui.panel === panel} aria-selected={canvasPanel && ui.panel === panel} onclick={() => openPanel(panel as Panel)}>{canvasPanelNames[panel]}</button>{/each}
         </nav>
       </div>
     </div>
@@ -1252,6 +1286,10 @@
       onmenu={(layer, x, y) => {
         selectLayer(layer);
         menu = { kind: "layer", x, y };
+      }}
+      onrename={(layer) => {
+        selectLayer(layer);
+        rename = { kind: "layer", index: layer, name: ui.view?.names.layers[layer] ?? "" };
       }}
     />
 </div></div>

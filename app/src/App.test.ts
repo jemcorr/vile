@@ -393,7 +393,7 @@ describe("desktop editing workflow", () => {
     await settle();
     for (const selector of [
       "header .spacer",
-      "nav.layers",
+      "div.layers",
       "aside",
     ]) {
       ui.selection = ["r0c0"];
@@ -553,7 +553,7 @@ describe("desktop editing workflow", () => {
     button("Keymap").click();
     await settle();
     expect(document.querySelector('[role="menu"]')).toBeNull();
-    expect(button("Keymap").getAttribute("aria-pressed")).toBe("true");
+    expect(button("Keymap").getAttribute("aria-selected")).toBe("true");
   });
   it("selects one key and Shift-click adds another", async () => {
     app = mount(App, { target: document.body });
@@ -1745,5 +1745,41 @@ describe("regions", () => {
     press({ key: "1" }, document.body);
     await settle();
     expect(ui.layer).toBe(0);
+  });
+
+  it("ArrowLeft on a focused toolbar button does not move the board cursor", async () => {
+    await mountKeymap();
+    ui.cursor = "r0c1";
+    button("Commands").focus();
+    press({ key: "ArrowLeft" });
+    await settle();
+    expect(ui.cursor).toBe("r0c1");
+    expect(document.activeElement?.closest("header")).not.toBeNull();
+  });
+
+  it("an arrow from inside the toolbar group never reaches the board", async () => {
+    await mountKeymap();
+    ui.cursor = "r0c0";
+    // The group's own handler ignores a target that is not one of its buttons, so only the App rule stops this.
+    press({ key: "ArrowRight" }, document.querySelector("header.toolbar")!);
+    await settle();
+    expect(ui.cursor).toBe("r0c0");
+  });
+
+  it("Ctrl+R with focus on the board opens the rename dialog", async () => {
+    await mountKeymap();
+    keyEl("r0c0").focus();
+    press({ key: "r", ctrlKey: true });
+    await settle();
+    expect(document.querySelector('[aria-modal="true"]')).not.toBeNull();
+  });
+
+  it("ArrowRight on the Keymap tab opens Combos", async () => {
+    await mountKeymap();
+    button("Keymap").focus();
+    press({ key: "ArrowRight" }, button("Keymap"));
+    await settle();
+    expect(ui.panel).toBe("combos");
+    expect(document.querySelector(".workspace")?.getAttribute("data-workspace")).toBe("combos");
   });
 });

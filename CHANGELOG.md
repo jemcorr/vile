@@ -8,6 +8,9 @@
   window and return to the last focused control in each. Escape goes back to
   the board or slot list. ⌘1–⌘6 (Ctrl+1–Ctrl+6) switch workspace. Digits
   change layers only in Keymap.
+- Layer tabs, the workspace switcher and the toolbar each take one Tab stop;
+  arrow keys, Home and End move inside them. ⌘R (Ctrl+R) renames the layer,
+  and ⌥Enter (Alt+Enter) opens a layer tab's menu.
 
 ### Fixed
 

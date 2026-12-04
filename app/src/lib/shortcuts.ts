@@ -236,6 +236,22 @@ export const SHORTCUT_LIST: Shortcut[] = [
     mac: [{ key: "6", primary: true }],
     other: [{ key: "6", primary: true }],
   },
+  {
+    id: "renameLayer",
+    label: "Rename layer",
+    scope: "ribbon",
+    inText: false,
+    mac: [{ key: "r", primary: true }],
+    other: [{ key: "r", primary: true }],
+  },
+  {
+    id: "contextMenu",
+    label: "Open the context menu",
+    scope: "board",
+    inText: false,
+    mac: [{ key: "Enter", alt: true }],
+    other: [{ key: "Enter", alt: true }],
+  },
 ];
 
 export function shortcut(id: string): Shortcut {

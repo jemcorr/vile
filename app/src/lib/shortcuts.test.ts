@@ -60,6 +60,10 @@ describe("shortcut registry", () => {
     expect(formatShortcut("nextRegion", "Linux x86_64")).toBe("Ctrl+Tab");
     expect(formatShortcut("previousRegion", "Win32")).toBe("Ctrl+Shift+Tab");
     expect(formatShortcut("workspace3", "MacIntel")).toBe("⌘3");
+    expect(formatShortcut("renameLayer", "MacIntel")).toBe("⌘R");
+    expect(formatShortcut("renameLayer", "Linux x86_64")).toBe("Ctrl+R");
+    expect(formatShortcut("contextMenu", "MacIntel")).toBe("⌥Enter");
+    expect(formatShortcut("contextMenu", "Win32")).toBe("Alt+Enter");
   });
 
   it("matches nothing for Ctrl+Alt+S on Linux", () => {
