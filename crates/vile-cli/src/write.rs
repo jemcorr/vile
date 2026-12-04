@@ -579,12 +579,26 @@ pub fn run(backend: &mut dyn DeviceBackend, req: &Request, out: &mut dyn Write) 
         });
         match unlocked {
             Ok(proof) => {
-                writeln!(out, "Unlocked. You can release the keys.")?;
+                // No `?` from here to the lock: the keyboard is unlocked.
+                let _ = writeln!(out, "Unlocked. You can release the keys.");
                 Some(proof)
             }
             Err(e) => {
+                // The firmware may have unlocked before the error (a lost
+                // reply to the last poll): lock whatever happened.
+                let locked = unlock::lock(&mut io);
                 footer(out, &io)?;
-                bail!("not unlocked: {e}. Nothing was written")
+                match locked {
+                    Ok(()) => bail!(
+                        "the unlock did not complete: {e}. The keyboard reports itself locked. Nothing was written"
+                    ),
+                    Err(unlock::UnlockError::LockSkipped) => bail!(
+                        "the unlock did not complete: {e}. An unlock is still in progress on the keyboard, so it skips the lock command; replug it. Nothing was written"
+                    ),
+                    Err(l) => bail!(
+                        "the unlock did not complete: {e}. The lock failed too ({l}); replug the keyboard before anything else. Nothing was written"
+                    ),
+                }
             }
         }
     };

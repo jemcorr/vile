@@ -162,6 +162,10 @@ pub fn status<T: ReadTransport + ?Sized>(io: &mut T) -> Result<Status, UnlockErr
 ///
 /// Refuses a keyboard that is already unlocked or has an unlock in
 /// progress: vile uses only an unlock it made.
+///
+/// An error after the start command does not mean the keyboard is locked:
+/// the unlocking poll's reply, or the status read after it, can fail after
+/// the firmware unlocked. Call [`lock`] after any error.
 pub fn unlock<T: ReadTransport + WriteTransport + ?Sized>(
     io: &mut T,
     timeout: Duration,
@@ -206,11 +210,15 @@ pub fn unlock<T: ReadTransport + WriteTransport + ?Sized>(
     }
 }
 
-/// Locks the keyboard: sends `vial_lock` unless an unlock is in progress
-/// (the firmware would skip it), then reads the status, which must show it
-/// locked. Safe on a keyboard that is already locked.
+/// Locks the keyboard: sends `vial_lock` unless the status shows an unlock
+/// in progress (the firmware would skip it), then reads the status, which
+/// must show it locked. A failed first status read does not stop the lock:
+/// `vial_lock` is harmless on a locked keyboard. Safe to call after any
+/// failure of [`unlock`], and on a keyboard that is already locked.
 pub fn lock<T: ReadTransport + WriteTransport + ?Sized>(io: &mut T) -> Result<(), UnlockError> {
-    if status(io)?.in_progress {
+    if let Ok(before) = status(io)
+        && before.in_progress
+    {
         return Err(UnlockError::LockSkipped);
     }
     let lock = WriteRequest::lock();
