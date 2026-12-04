@@ -56,6 +56,8 @@ pub struct Profile {
     pub capacity: Capacity,
     /// The `vial.json` bytes the firmware would embed, before compression.
     pub definition: Vec<u8>,
+    /// The compressed definition the firmware serves through `vial_get_def`.
+    pub compressed: Vec<u8>,
     pub rows: usize,
     pub cols: usize,
 }
@@ -75,14 +77,21 @@ const PROFILES: &[(&str, &str)] = &[
     ),
 ];
 
-const DEFINITIONS: &[(&str, &str)] = &[
+/// Each definition with the bytes vial-qmk's build embeds for it: minified
+/// JSON compressed by Python `lzma`, produced by
+/// `tools/compress-definition.py` (the steps of vial-qmk's
+/// `util/vial_generate_definition.py`). The vile-fw tests check that they
+/// equal what the firmware serves.
+const DEFINITIONS: &[(&str, &str, &[u8])] = &[
     (
         "corne-owner",
         include_str!("../profiles/corne-owner/vial.json"),
+        include_bytes!("../profiles/corne-owner/vial.json.xz"),
     ),
     (
         "crkbd-vial",
         include_str!("../profiles/crkbd-vial/vial.json"),
+        include_bytes!("../profiles/crkbd-vial/vial.json.xz"),
     ),
 ];
 
@@ -99,13 +108,19 @@ impl Profile {
             .find(|(n, _)| *n == name)
             .unwrap_or_else(|| panic!("unknown simulator profile {name}"));
         let capacity: Capacity = serde_json::from_str(capacity).expect("bundled capacity file");
-        let (_, definition) = DEFINITIONS
+        let (_, definition, compressed) = DEFINITIONS
             .iter()
-            .find(|(n, _)| *n == capacity.definition)
+            .find(|(n, _, _)| *n == capacity.definition)
             .expect("bundled definition");
-        Profile::new(capacity, definition.as_bytes().to_vec()).expect("bundled profile")
+        let mut profile =
+            Profile::new(capacity, definition.as_bytes().to_vec()).expect("bundled profile");
+        profile.compressed = compressed.to_vec();
+        profile
     }
 
+    /// A profile from a definition. Its compressed form is `definition`
+    /// compressed as is with xz preset 6; bundled profiles replace it with
+    /// the firmware's exact bytes.
     pub fn new(capacity: Capacity, definition: Vec<u8>) -> Result<Profile, String> {
         let value: serde_json::Value =
             serde_json::from_slice(&definition).map_err(|e| e.to_string())?;
@@ -120,6 +135,7 @@ impl Profile {
             rows: dim("rows")?,
             cols: dim("cols")?,
             capacity,
+            compressed: compress(&definition),
             definition,
         })
     }
@@ -233,7 +249,7 @@ impl SimKeyboard {
             unlock_in_progress: false,
         };
         SimKeyboard {
-            compressed: compress(&profile.definition),
+            compressed: profile.compressed.clone(),
             profile,
             state,
             faults: Vec::new(),

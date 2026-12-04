@@ -17,6 +17,7 @@
   "feature_bits": 0,
   "settings": null,
   "sources": {
+    "definition_xz": "vial.json.xz is vial.json compressed by tools/compress-definition.py (vial-qmk util/vial_generate_definition.py steps: minified JSON, Python lzma defaults), Python 3.15.2. vile-fw checks it against the bytes the harnessed firmware serves.",
     "firmware": "vial-qmk dd43959ae5c08d8a28d38a1acf7b04e86b14a344, keyboards/crkbd/keymaps/vial.",
     "definition": "vial.json is keyboards/crkbd/keymaps/vial/vial.json at that revision, unchanged.",
     "uid": "keyboards/crkbd/keymaps/vial/config.h line 22 (VIAL_KEYBOARD_UID), read as little-endian u64.",

@@ -116,18 +116,13 @@ mod built {
         assert!(a.consistent && a.is_baseline());
         assert_eq!(a.domains, b.domains);
         assert_eq!(a.decoded.document, b.decoded.document);
+        assert_eq!(a.capabilities, b.capabilities);
         assert_eq!(a.capabilities.definition_compressed_bytes, 528);
-        assert_eq!(b.capabilities.definition_compressed_bytes, 596);
-        let mut fw_caps = a.capabilities.clone();
-        fw_caps.definition_compressed_bytes = b.capabilities.definition_compressed_bytes;
-        assert_eq!(fw_caps, b.capabilities);
         assert_eq!(a.definition_digest, b.definition_digest);
         assert_eq!(a.export().unwrap(), b.export().unwrap());
-        // Divergence: the firmware embeds vial_generate_definition.py output
-        // (minified JSON, 528 bytes, 17 pages); SimKeyboard compresses the
-        // unminified file (19 pages). The real Corne answered 614 requests.
+        // The real Corne answered 614 requests too.
         assert_eq!(a.request_count, 614);
-        assert_eq!(b.request_count, 616);
+        assert_eq!(b.request_count, 614);
     }
 
     #[test]
@@ -137,7 +132,7 @@ mod built {
         }
         let mut sim = owner_sim();
         let mut fw = seeded(&sim);
-        sim.set_compressed_definition(definition(&mut fw));
+        assert_eq!(definition(&mut fw), sim.profile().compressed);
         let skip = fw.firmware.log().len();
         let requests_before = fw.requests().len();
         read_snapshot(&mut fw, Connection::default(), ReadLimits::default()).unwrap();
@@ -164,7 +159,7 @@ mod built {
         }
         let mut sim = owner_sim();
         let mut fw = seeded(&sim);
-        sim.set_compressed_definition(definition(&mut fw));
+        assert_eq!(definition(&mut fw), sim.profile().compressed);
         let mut requests = vec![
             R::Identify,
             R::DefinitionSize,
@@ -243,7 +238,7 @@ mod built {
         }
         let mut sim = owner_sim();
         let mut fw = seeded(&sim);
-        sim.set_compressed_definition(definition(&mut fw));
+        assert_eq!(definition(&mut fw), sim.profile().compressed);
         fw.firmware.set_unlock_in_progress(true);
         sim.state_mut().unlock_in_progress = true;
         for request in [
