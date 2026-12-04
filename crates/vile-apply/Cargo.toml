@@ -1,0 +1,27 @@
+[package]
+name = "vile-apply"
+description = "Review, approve and apply a layout to a Vial keyboard: the one apply flow the CLI and the app share"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[dependencies]
+serde = { version = "=1.0.229", features = ["derive"] }
+vile-core = { path = "../vile-core" }
+vile-device = { path = "../vile-device" }
+vile-plan = { path = "../vile-plan" }
+# Simulated keyboards from VILE_SIM; release builds do not enable this feature.
+vile-sim = { path = "../vile-sim", optional = true }
+
+[features]
+sim = ["dep:vile-sim"]
+
+[dev-dependencies]
+serde_json = "=1.0.154"
+tempfile = "=3.27.0"
+vile-sim = { path = "../vile-sim" }

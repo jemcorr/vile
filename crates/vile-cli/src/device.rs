@@ -10,8 +10,8 @@ use std::path::Path;
 use anyhow::{Context as _, Result, anyhow, bail};
 use vile_core::Document;
 use vile_device::{
-    Comparison, DeviceBackend, DeviceDescriptor, DomainComparison, HidBackend, ReadLimits,
-    Recording, Snapshot, compare, read_snapshot, select,
+    Comparison, DeviceBackend, DeviceDescriptor, DomainComparison, ReadLimits, Recording, Snapshot,
+    compare, read_snapshot, select,
 };
 
 use crate::args::DeviceCommand;
@@ -19,55 +19,9 @@ use crate::args::DeviceCommand;
 const CLOSE_VIAL: &str = "Close Vial and any other keyboard tool before reading.";
 
 /// Real HID, or with the `sim` feature and `VILE_SIM` set, simulated
-/// keyboards: `VILE_SIM=profile[=file.vil][,profile[=file.vil]...]`.
-/// `VILE_SIM_UNLOCKED` leaves them unlocked; `VILE_SIM_HOLD_UNLOCK` holds
-/// their unlock keys.
+/// keyboards; see `vile_apply::backend::from_env`.
 pub fn backend() -> Result<Box<dyn DeviceBackend>> {
-    #[cfg(feature = "sim")]
-    if let Ok(spec) = std::env::var("VILE_SIM") {
-        return sim_backend(&spec);
-    }
-    // Without the sim feature, VILE_SIM must not fall through to real HID:
-    // a rehearsal meant for the simulator would reach a real keyboard.
-    #[cfg(not(feature = "sim"))]
-    if std::env::var_os("VILE_SIM").is_some() {
-        bail!(
-            "VILE_SIM is set, but this vile was built without the sim feature; rebuild with --features sim, or unset VILE_SIM to use real keyboards"
-        );
-    }
-    Ok(Box::new(
-        HidBackend::new().map_err(|e| anyhow!("cannot start HID: {e}"))?,
-    ))
-}
-
-#[cfg(feature = "sim")]
-fn sim_backend(spec: &str) -> Result<Box<dyn DeviceBackend>> {
-    use vile_sim::{Profile, SimBackend, SimKeyboard, shared};
-    let mut backend = SimBackend::new();
-    for part in spec.split(',').filter(|p| !p.is_empty()) {
-        let (name, file) = match part.split_once('=') {
-            Some((name, file)) => (name, Some(file)),
-            None => (part, None),
-        };
-        if !Profile::names().contains(&name) {
-            bail!(
-                "unknown simulator profile {name}; known: {}",
-                Profile::names().join(", ")
-            );
-        }
-        let mut keyboard = match file {
-            Some(file) => {
-                let (doc, _) = Document::load(Path::new(file))?;
-                SimKeyboard::from_document(Profile::named(name), &doc).map_err(|e| anyhow!(e))?
-            }
-            None => SimKeyboard::blank(Profile::named(name)),
-        };
-        // As Vial leaves a keyboard after writing a firmware keycode.
-        keyboard.state_mut().unlocked = std::env::var_os("VILE_SIM_UNLOCKED").is_some();
-        keyboard.hold_unlock_keys(std::env::var_os("VILE_SIM_HOLD_UNLOCK").is_some());
-        backend.add(shared(keyboard));
-    }
-    Ok(Box::new(backend))
+    vile_apply::backend::from_env().map_err(|e| anyhow!(e))
 }
 
 fn footer(out: &mut dyn Write, requests: usize) -> Result<()> {

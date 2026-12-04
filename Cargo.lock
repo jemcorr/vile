@@ -4414,6 +4414,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "vile-apply"
+version = "0.4.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tempfile",
+ "vile-core",
+ "vile-device",
+ "vile-plan",
+ "vile-sim",
+]
+
+[[package]]
 name = "vile-cli"
 version = "0.4.0"
 dependencies = [
@@ -4423,9 +4436,9 @@ dependencies = [
  "predicates",
  "serde_json",
  "tempfile",
+ "vile-apply",
  "vile-core",
  "vile-device",
- "vile-plan",
  "vile-sim",
 ]
 
