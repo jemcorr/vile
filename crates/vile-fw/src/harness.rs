@@ -181,9 +181,11 @@ impl Firmware {
             };
             for (i, pair) in state.encoders.iter().enumerate() {
                 let (layer, index) = ((i / encoders) as u8, (i % encoders) as u8);
-                // Direction 0 is clockwise (vial.c vial_get_encoder).
-                check("encoder", i, (api.seed_encoder)(layer, index, 1, pair[0]))?;
-                check("encoder", i, (api.seed_encoder)(layer, index, 0, pair[1]))?;
+                // Direction 0 is counter-clockwise: vial_get_encoder
+                // answers get_encoder(clockwise = false) in reply bytes 0-1
+                // (vial.c 133-138).
+                check("encoder", i, (api.seed_encoder)(layer, index, 0, pair[0]))?;
+                check("encoder", i, (api.seed_encoder)(layer, index, 1, pair[1]))?;
             }
             (api.seed_layout_options)(state.layout_options);
             let mut macros = state.macros.clone();

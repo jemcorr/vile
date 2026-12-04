@@ -110,6 +110,31 @@ mod built {
         assert_eq!(counts[31], 3, "feature byte: Caps Word and Layer Lock");
     }
 
+    /// Every fixture encoder holds one keycode in both directions, so a
+    /// swapped direction hides. Distinct values per direction must read
+    /// back in the same order from the firmware and the simulator.
+    #[test]
+    fn encoder_directions_read_back_in_vial_order() {
+        if harness_missing() {
+            return;
+        }
+        let mut sim = owner_sim();
+        for (i, pair) in sim.state_mut().encoders.iter_mut().enumerate() {
+            *pair = [0x0004 + i as u16, 0x0100 + i as u16];
+        }
+        let mut fw = seeded(&sim);
+        let reply = fw.exchange(R::Encoder { layer: 0, index: 1 }).unwrap();
+        // Bytes 0-1: counter-clockwise, direction 0 in a .vil.
+        assert_eq!(&reply[..4], &[0x00, 0x05, 0x01, 0x01]);
+        let a = read_snapshot(&mut fw, Connection::default(), ReadLimits::default()).unwrap();
+        let b = sim_snapshot(sim);
+        assert_eq!(a.domains, b.domains);
+        assert_eq!(
+            a.decoded.document.encoder_layout,
+            b.decoded.document.encoder_layout
+        );
+    }
+
     #[test]
     fn a_full_snapshot_of_the_firmware_matches_the_simulator() {
         if harness_missing() {
