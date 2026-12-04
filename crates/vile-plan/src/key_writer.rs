@@ -1,7 +1,6 @@
 //! [`KeyWriter`]: the [`StepTarget`] that sends allowlisted key writes over a
-//! transport and reads each key back. M3 runs it on `SimKeyboard` and the
-//! firmware harness only; the real HID transport implements no
-//! `WriteTransport`.
+//! transport and reads each key back. It runs on `SimKeyboard`, the
+//! firmware harness and, through `vile device write-key`, a real keyboard.
 //!
 //! Every operation is mapped to a `vile_device::write::WriteRequest` when the
 //! writer is built, before a journal holds an intent or a packet is sent.
@@ -10,7 +9,7 @@ use crate::image::{Field, Refusal, Shape, Value};
 use crate::plan::{Approved, Operation};
 use vile_device::ReadTransport;
 use vile_device::protocol::{self, ReadRequest};
-use vile_device::write::{WriteRequest, WriteTransport};
+use vile_device::write::{QK_BOOT, WriteRequest, WriteTransport};
 
 /// The most steps a plan may have in this phase: single-key writes come
 /// first on the Corne (roadmap, M3 row). Batches are a later M3 step.
@@ -35,6 +34,12 @@ pub fn write_request(op: &Operation, shape: &Shape) -> Result<WriteRequest, Refu
     let (l, r, c) = (usize::from(layer), usize::from(row), usize::from(col));
     if l >= shape.layers || r >= shape.rows || c >= shape.cols || !shape.keys.contains(&(r, c)) {
         return Err(Refusal::new(at, "the key is outside the keyboard's layout"));
+    }
+    if op.from == Value::Keycode(QK_BOOT) {
+        return Err(Refusal::new(
+            at,
+            "the key holds QK_BOOT, the way into the bootloader; vile never writes over it",
+        ));
     }
     let Value::Keycode(code) = op.to else {
         return Err(Refusal::new(at, "the new value is not a keycode"));

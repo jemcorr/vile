@@ -14,7 +14,7 @@ use std::path::PathBuf;
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use vile_core::{Document, Keycode, Slot};
-use vile_device::write::{WriteRequest, WriteTransport};
+use vile_device::write::{QK_BOOT, WriteRequest, WriteTransport};
 use vile_device::{
     Connection, DeviceBackend, ReadLimits, ReadRequest, ReadTransport, Snapshot, TransportError,
     read_snapshot, select,
@@ -67,13 +67,18 @@ fn footer(out: &mut dyn Write, reads: usize, writes: usize) -> Result<()> {
 }
 
 /// Refuses unless `layer` is a test layer and `(row, col)` is a key of the
-/// layout on it.
+/// layout on it. A key that holds `QK_BOOT`, the owner's way into BOOTSEL,
+/// is never written over; the rest of its layer is not `KC_TRNS`, so that
+/// layer is never a test layer either.
 pub fn check_test_layer(doc: &Document, layer: usize, row: usize, col: usize) -> Result<()> {
     let grid = doc
         .layout
         .get(layer)
         .ok_or_else(|| anyhow!("the keyboard has no layer {layer}"))?;
     match grid.get(row).and_then(|r| r.get(col)) {
+        Some(Slot::Key(k)) if k.0 == QK_BOOT => bail!(
+            "layer {layer} r{row}c{col} holds QK_BOOT, the way into the bootloader; vile never writes over it"
+        ),
         Some(Slot::Key(_)) => {}
         _ => bail!("r{row}c{col} is not a key of the layout"),
     }

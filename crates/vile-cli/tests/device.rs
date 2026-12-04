@@ -219,3 +219,80 @@ fn write_key_refuses_everything_outside_a_test_layer_key() {
     run("10", "0", "1", "KC_F24").stderr(contains("no layer 10"));
     assert!(!j.exists(), "a refusal creates nothing");
 }
+
+/// The owner's board since 2026-12-04: `QK_BOOT` at layer 6 r0c0, reached
+/// through `TO(6)` on layer 0.
+fn with_boot_key(dir: &std::path::Path, extra: impl FnOnce(&mut serde_json::Value)) -> String {
+    let mut vil: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(fixture("corne.vil")).unwrap()).unwrap();
+    assert_eq!(vil["layout"][0][4][6], "TO(6)");
+    vil["layout"][6][0][0] = "QK_BOOT".into();
+    extra(&mut vil);
+    let file = dir.join("boot.vil");
+    std::fs::write(&file, serde_json::to_vec(&vil).unwrap()).unwrap();
+    format!("corne-owner={}", file.display())
+}
+
+fn write_at(sim: &str, at: [&str; 3], code: &str, journal: &std::path::Path) -> Command {
+    let mut cmd = vile(sim);
+    cmd.args([
+        "device",
+        "write-key",
+        "--layer",
+        at[0],
+        "--row",
+        at[1],
+        "--col",
+        at[2],
+        "--code",
+        code,
+        "--journal",
+    ])
+    .arg(journal);
+    cmd
+}
+
+#[test]
+fn write_key_never_writes_over_or_beside_qk_boot() {
+    let dir = tempfile::tempdir().unwrap();
+    let j = dir.path().join("j");
+    let sim = with_boot_key(dir.path(), |_| {});
+    // The bootloader key itself.
+    write_at(&sim, ["6", "0", "0"], "KC_TRNS", &j)
+        .assert()
+        .failure()
+        .stderr(contains("holds QK_BOOT"));
+    // Another key on its layer.
+    write_at(&sim, ["6", "0", "1"], "KC_F24", &j)
+        .assert()
+        .failure()
+        .stderr(contains("holds QK_BOOT"));
+    // A layer that would otherwise be a test layer: all KC_TRNS and
+    // unreachable, but holding QK_BOOT.
+    let sim = with_boot_key(dir.path(), |v| v["layout"][4][0][0] = "QK_BOOT".into());
+    write_at(&sim, ["4", "0", "1"], "KC_F24", &j)
+        .assert()
+        .failure()
+        .stderr(contains("holds QK_BOOT"));
+    // The bootloader key on an otherwise empty, unreachable layer.
+    let sim = with_boot_key(dir.path(), |v| v["layout"][4][0][1] = "QK_BOOT".into());
+    write_at(&sim, ["4", "0", "1"], "KC_TRNS", &j)
+        .assert()
+        .failure()
+        .stderr(contains("vile never writes over it"));
+    assert!(!j.exists(), "a refusal creates nothing");
+}
+
+#[test]
+fn write_key_still_writes_a_test_layer_on_a_board_with_qk_boot() {
+    let dir = tempfile::tempdir().unwrap();
+    let sim = with_boot_key(dir.path(), |_| {});
+    let journal = dir.path().join("journal");
+    let review = write_key(&sim, "KC_F24", &journal).assert().success();
+    let digest = digest(&review.get_output().stdout);
+    write_key(&sim, "KC_F24", &journal)
+        .args(["--approve", &digest])
+        .assert()
+        .success()
+        .stdout(contains("Synchronized"));
+}

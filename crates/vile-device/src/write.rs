@@ -16,6 +16,9 @@ pub const SET_KEYCODE: u8 = 0x05;
 /// The highest `QK_BASIC` keycode (keycodes.h 38). `set_keycode` has no
 /// `QK_BOOT` firewall, so vile admits nothing above this.
 pub const QK_BASIC_MAX: u16 = 0x00ff;
+/// `QK_BOOT`, the bootloader key (keycodes.h 700, 1389). The owner's way
+/// into BOOTSEL; vile never writes over a key that holds it.
+pub const QK_BOOT: u16 = 0x7c00;
 
 /// Every write command vile may send, in the shape of
 /// [`protocol::READ_COMMANDS`]. [`is_write_payload`] also checks the

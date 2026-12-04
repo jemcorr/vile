@@ -355,3 +355,30 @@ fn an_unlock_during_the_read_back_cannot_verify_a_kc_no_write() {
     let r = reconcile(&load(&dir.path().join("j")).unwrap(), Ok(&fresh));
     assert_eq!(r.planned[0].1, FieldState::Unchanged);
 }
+
+#[test]
+fn a_key_holding_qk_boot_is_never_written_over() {
+    // The owner's bootloader key: overwriting it would remove the way into
+    // BOOTSEL, even with a basic keycode.
+    let mut sim = with_trns(&fixture());
+    sim.set_keycode(5, 0, 1, 0x7c00);
+    let kb = shared(sim);
+    let base = read(&kb);
+    let mut want = Image::from_snapshot(&base).unwrap();
+    want.values.insert(target(), Value::Keycode(KC_TRNS));
+    let approved = approve(plan(&base, Staged::Image(&want), &base, &BTreeMap::new()).unwrap());
+    assert_eq!(approved.plan().steps[0].op.from, Value::Keycode(0x7c00));
+    let before = kb.lock().unwrap().log().len();
+    let refused = KeyWriter::new(
+        SimTransport::new(kb.clone()),
+        &approved,
+        &Image::from_snapshot(&base).unwrap().shape,
+    )
+    .err()
+    .expect("refused");
+    assert!(
+        refused[0].to_string().contains("holds QK_BOOT"),
+        "{refused:?}"
+    );
+    assert_eq!(kb.lock().unwrap().log().len(), before, "nothing was sent");
+}
