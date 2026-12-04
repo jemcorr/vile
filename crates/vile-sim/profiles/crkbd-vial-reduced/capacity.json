@@ -8,6 +8,7 @@
   "layers": 4,
   "encoders": 0,
   "encoder_map": false,
+  "layout_options_size": 1,
   "macro_count": 16,
   "macro_buffer_size": 599,
   "tap_dance": 0,
@@ -20,6 +21,7 @@
   "tapping_term": 180,
   "factory_settings": null,
   "sources": {
+    "layout_options_size": "VIA_EEPROM_LAYOUT_OPTIONS_SIZE defaults to 1 (quantum/via.h lines 24-26 at dd43959); keyboards/crkbd does not set it.",
     "factory_settings": "QMK_SETTINGS is off.",
     "tapping_term": "As crkbd-vial; unused, since tap dance is off.",
     "firmware": "Vile-owned variant of crkbd-vial: the same build with TAP_DANCE_ENABLE = no and KEY_OVERRIDE_ENABLE = no added to rules.mk, so combos, tap dance, key overrides, alt repeat and settings are all disabled. Such a build is possible (build_vial.mk lines 5-13 use ?=) but was not built.",

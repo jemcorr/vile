@@ -40,6 +40,9 @@ pub struct Capacity {
     pub encoders: u8,
     /// `ENCODER_MAP_ENABLE`; without it `vial_get_encoder` is compiled out.
     pub encoder_map: bool,
+    /// `VIA_EEPROM_LAYOUT_OPTIONS_SIZE`: bytes of the layout options value
+    /// the firmware stores (1-4); the rest read back as 0.
+    pub layout_options_size: u8,
     pub macro_count: u8,
     pub macro_buffer_size: u16,
     pub tap_dance: u8,
@@ -628,7 +631,34 @@ impl SimKeyboard {
         }
         match msg[0] {
             0x01 => msg[1..3].copy_from_slice(&c.via_protocol.to_be_bytes()),
-            0x02 => msg[2..6].copy_from_slice(&self.state.layout_options.to_be_bytes()),
+            // via.c 157-167, 242-248: the stored low bytes, big-endian.
+            0x02 => {
+                let value = self.state.layout_options & self.layout_mask();
+                msg[2..6].copy_from_slice(&value.to_be_bytes());
+            }
+            // via.c 284-288, 171-180: store the low bytes; the buffer is
+            // returned untouched.
+            write::SET_KEYBOARD_VALUE => {
+                let value = write::receive(&msg)
+                    .and_then(write::Received::layout_options)
+                    .expect("checked by allowed()");
+                self.state.layout_options = value & self.layout_mask();
+            }
+            // via.c 400-411: skipped while locked; otherwise the bytes
+            // inside the buffer are stored (nvm_dynamic_keymap.c 259-268).
+            // The buffer is returned untouched.
+            write::MACRO_SET_BUFFER => {
+                let (offset, bytes) = write::receive(&msg)
+                    .and_then(write::Received::macro_chunk)
+                    .expect("checked by allowed()");
+                if self.state.unlocked {
+                    for (i, b) in bytes.into_iter().enumerate() {
+                        if let Some(slot) = self.state.macros.get_mut(usize::from(offset) + i) {
+                            *slot = b;
+                        }
+                    }
+                }
+            }
             0x0c => msg[1] = c.macro_count,
             0x0d => msg[1..3].copy_from_slice(&c.macro_buffer_size.to_be_bytes()),
             0x0e => read_buffer(&self.state.macros, &mut msg),
@@ -653,6 +683,15 @@ impl SimKeyboard {
             other => unreachable!("read set admitted 0x{other:02x}"),
         }
         msg
+    }
+
+    /// The bits of the layout options value the firmware stores.
+    fn layout_mask(&self) -> u32 {
+        match self.profile.capacity.layout_options_size {
+            0 => 0,
+            n @ 1..=3 => (1u32 << (8 * u32::from(n))) - 1,
+            _ => u32::MAX,
+        }
     }
 
     fn vial(&mut self, msg: &mut [u8; 32]) {
@@ -689,6 +728,24 @@ impl SimKeyboard {
                 msg[2..4].copy_from_slice(&pair[1].to_be_bytes());
             }
             0x03 => {}
+            // vial.c 141-143, nvm_dynamic_keymap.c 159-165: QK_BOOT becomes 0
+            // while locked (vial.c 80-84); a layer or index out of range is
+            // ignored. The buffer is returned untouched. Compiled out
+            // without ENCODER_MAP_ENABLE: echoed.
+            write::SET_ENCODER if c.encoder_map => {
+                let (layer, index, direction, mut code) = write::receive(msg)
+                    .and_then(write::Received::encoder)
+                    .expect("checked by allowed()");
+                if code == write::QK_BOOT && !self.state.unlocked {
+                    code = 0;
+                }
+                let encoders = usize::from(c.encoders);
+                let (layer, index) = (usize::from(layer), usize::from(index));
+                if layer < usize::from(c.layers) && index < encoders {
+                    self.state.encoders[layer * encoders + index][usize::from(direction)] = code;
+                }
+            }
+            write::SET_ENCODER => {}
             0x05 => {
                 *msg = [0xff; 32];
                 msg[0] = u8::from(self.state.unlocked);
