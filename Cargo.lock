@@ -4459,8 +4459,10 @@ dependencies = [
  "cc",
  "libloading",
  "serde_json",
+ "tempfile",
  "vile-core",
  "vile-device",
+ "vile-plan",
  "vile-sim",
 ]
 

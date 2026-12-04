@@ -219,6 +219,76 @@ impl Firmware {
         Ok(fw)
     }
 
+    /// Reruns the firmware's start-up sequence on the current store, as a
+    /// reconnect does: `vial_init` and `qmk_settings_init` reload it.
+    pub fn reboot(&mut self) {
+        // SAFETY: as in `erased`.
+        unsafe { (self.api().boot)() }
+    }
+
+    /// Stores one value through the firmware's own storage functions, the
+    /// ones seeding uses. This is not a HID request: it reaches the store
+    /// the way `dynamic_keymap_set_*` does when a write command lands, and
+    /// lets M2 test plans and restores without any write packet in vile.
+    pub fn store(&mut self, stored: Stored<'_>) -> Result<(), String> {
+        let api = self.api();
+        let check = |what: &str, r: i32| match r {
+            0 => Ok(()),
+            FEATURE_OFF => Err(format!("{} is built without {what}", self.profile())),
+            r => Err(format!("storing {what} returned {r}")),
+        };
+        // SAFETY: as in `seeded`; every pointer is valid for its length and
+        // entry buffers have the firmware's entry sizes.
+        unsafe {
+            match stored {
+                Stored::Keycode {
+                    layer,
+                    row,
+                    col,
+                    code,
+                } => {
+                    (api.seed_keycode)(layer, row, col, code);
+                    Ok(())
+                }
+                // Direction 0 is the firmware's clockwise = false, as in
+                // `seeded`.
+                Stored::Encoder {
+                    layer,
+                    index,
+                    direction,
+                    code,
+                } => check(
+                    "encoders",
+                    (api.seed_encoder)(layer, index, u8::from(direction != 0), code),
+                ),
+                Stored::LayoutOptions(value) => {
+                    (api.seed_layout_options)(value);
+                    Ok(())
+                }
+                Stored::MacroBuffer(bytes) => {
+                    let mut copy = bytes.to_vec();
+                    (api.seed_macro_buffer)(0, copy.len() as u16, copy.as_mut_ptr());
+                    Ok(())
+                }
+                Stored::TapDance(index, e) => {
+                    check("tap dance", (api.seed_tap_dance)(index, e.as_ptr()))
+                }
+                Stored::Combo(index, e) => check("combos", (api.seed_combo)(index, e.as_ptr())),
+                Stored::KeyOverride(index, e) => {
+                    check("key overrides", (api.seed_key_override)(index, e.as_ptr()))
+                }
+                Stored::AltRepeatKey(index, e) => check(
+                    "alt repeat keys",
+                    (api.seed_alt_repeat_key)(index, e.as_ptr()),
+                ),
+                Stored::Setting(qsid, value) => check(
+                    "settings",
+                    (api.seed_setting)(qsid, value.as_ptr(), value.len() as u8),
+                ),
+            }
+        }
+    }
+
     /// Sends one 32-byte packet through `raw_hid_receive` and returns the
     /// buffer the firmware passed to `raw_hid_send`.
     pub fn exchange_payload(&mut self, payload: [u8; 32]) -> Result<[u8; 32], TransportError> {
@@ -282,6 +352,31 @@ impl Firmware {
     pub fn log(&self) -> &[([u8; 32], [u8; 32])] {
         &self.log
     }
+}
+
+/// One stored value for [`Firmware::store`]. Entries carry the firmware's
+/// stored bytes (no status byte); settings their little-endian bytes.
+#[derive(Debug, Clone, Copy)]
+pub enum Stored<'a> {
+    Keycode {
+        layer: u8,
+        row: u8,
+        col: u8,
+        code: u16,
+    },
+    Encoder {
+        layer: u8,
+        index: u8,
+        direction: u8,
+        code: u16,
+    },
+    LayoutOptions(u32),
+    MacroBuffer(&'a [u8]),
+    TapDance(u8, &'a [u8; 10]),
+    Combo(u8, &'a [u8; 10]),
+    KeyOverride(u8, &'a [u8; 10]),
+    AltRepeatKey(u8, &'a [u8; 6]),
+    Setting(u16, &'a [u8]),
 }
 
 /// [`ReadTransport`] over the harnessed firmware. It never retries and never
