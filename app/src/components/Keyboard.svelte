@@ -6,6 +6,7 @@
   import { bounds, hitKey, marqueeKeys, rotate, unrotate, type Point } from "../lib/interactions";
   import { matrixLabel, type GridPosition } from "../lib/matrix";
   import { isMacPlatform } from "../lib/keymap";
+  import { matchShortcut, platformOf } from "../lib/shortcuts";
   import {
     clampCenter,
     clampScale,
@@ -455,13 +456,16 @@
           e.stopPropagation();
           onkeyclick(k.id, e.shiftKey);
         }
-        if (e.key === "Enter") {
+        // Alt+Enter opens the menu, so it must not also start a keycode edit.
+        const menuChord = matchShortcut(e, ["contextMenu"], platformOf(navigator.platform)) === "contextMenu";
+        if (e.key === "Enter" && !menuChord) {
           e.preventDefault();
           e.stopPropagation();
           onedit(k.id);
         }
-        if (((e.key === "F10" && e.shiftKey) || e.key === "ContextMenu") && !locked) {
+        if (((e.key === "F10" && e.shiftKey) || e.key === "ContextMenu" || menuChord) && !locked) {
           e.preventDefault();
+          e.stopPropagation();
           const rect = e.currentTarget.getBoundingClientRect();
           onmenu(k.id, rect.left, rect.bottom);
         }

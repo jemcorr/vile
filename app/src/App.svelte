@@ -70,7 +70,7 @@
   }
   const canvasPanelNames: Record<string, string> = { combos:'Combos', macros:'Macros', tapDances:'Tap dances', keyOverrides:'Key overrides', altRepeat:'Alt repeat' };
   const canvasLedes: Record<string, string> = { combos: 'Press several keys together to send a different key.', macros: 'Send a sequence of keys or text from one key.', tapDances: 'Give one key different actions for tap, hold and double tap.', keyOverrides: "Replace a key when it's pressed with certain modifiers.", altRepeat: 'Choose what the Alt Repeat key sends after each key.' };
-  onMount(() => { const useBoard = () => { canvasPanel = false; ui.sideVisible = true; }; const renameMacro = (event: CustomEvent<number>) => { const index = event.detail; rename = { kind: 'macro', index, name: ui.view?.names.macros[index] ?? '' }; }; window.addEventListener('canvas-board-triggers', useBoard); window.addEventListener('canvas-rename-macro', renameMacro as EventListener); return () => { window.removeEventListener('canvas-board-triggers', useBoard); window.removeEventListener('canvas-rename-macro', renameMacro as EventListener); }; });
+  onMount(() => { const useBoard = () => { canvasPanel = false; ui.sideVisible = true; void tick().then(() => document.querySelector<HTMLElement>('.board [data-key-id][tabindex="0"]')?.focus()); }; const renameMacro = (event: CustomEvent<number>) => { const index = event.detail; rename = { kind: 'macro', index, name: ui.view?.names.macros[index] ?? '' }; }; window.addEventListener('canvas-board-triggers', useBoard); window.addEventListener('canvas-rename-macro', renameMacro as EventListener); return () => { window.removeEventListener('canvas-board-triggers', useBoard); window.removeEventListener('canvas-rename-macro', renameMacro as EventListener); }; });
   onMount(() => {
     const remember = (event: FocusEvent) => {
       const target = event.target;
@@ -432,6 +432,13 @@
     switchPanel(panel);
     ui.sideVisible = true;
   }
+  function finishTriggers(): void {
+    const index = ui.comboEditing;
+    ui.comboEditing = null;
+    if (index === null) return;
+    switchPanel("combos"); ui.sideVisible = true;
+    void tick().then(() => document.querySelector<HTMLElement>(`.slot-cell[data-feature-slot-kind="combo"][data-feature-slot-index="${index}"]`)?.focus());
+  }
   // Each region remembers the element last focused inside it, and returns to it.
   const remembered = new Map<RegionId, Focusable>();
   function focusRegion(step: 1 | -1): void {
@@ -635,6 +642,27 @@
     notify(message);
     return true;
   }
+  /** Enter on an active feature field: the keycode dialog then writes that field on submit. */
+  function editField(path: string): void {
+    if (draftBlocks("Apply or revert the macro draft before assigning keys")) return;
+    ui.inspectorPaths = [path];
+    ui.mode = "insert";
+  }
+  /** Delete on an active feature field writes KC_NO, as the picker's replaceFields assign does. */
+  function clearField(path: string): void {
+    if (draftBlocks("Apply or revert the macro draft before assigning keys")) return;
+    void apply({ type: "replaceFields", paths: [path], keycode: "KC_NO" });
+  }
+  onMount(() => {
+    const edit = ((event: CustomEvent<string>) => editField(event.detail)) as EventListener;
+    const clear = ((event: CustomEvent<string>) => clearField(event.detail)) as EventListener;
+    window.addEventListener("canvas-field-edit", edit);
+    window.addEventListener("canvas-field-clear", clear);
+    return () => {
+      window.removeEventListener("canvas-field-edit", edit);
+      window.removeEventListener("canvas-field-clear", clear);
+    };
+  });
   function assign(key: KeycodeView): void {
     if (draftBlocks("Apply or revert the macro draft before assigning keys")) return;
     if (ui.comboEditing !== null && activeFeaturePath[0] !== `combo[${ui.comboEditing}][4]`) {
@@ -1040,6 +1068,20 @@
       return;
     }
     if (
+      !canvasPanel &&
+      ui.view &&
+      ui.mode === "normal" &&
+      matchShortcut(e, ["selectAll"], p) === "selectAll" &&
+      !(e.target instanceof Element && e.target.closest("input,textarea,select,[contenteditable]"))
+    ) {
+      e.preventDefault();
+      const keys = boardView === "matrix" ? matrixKeys : ui.view.board?.keys ?? [];
+      ui.selection = keys.map((key) => key.id);
+      if (!ui.cursor) ui.anchor = keys[0]?.id ?? null;
+      ui.inspectorPaths = [];
+      return;
+    }
+    if (
       e.key === "Escape" &&
       ui.mode === "normal" &&
       !(e.target instanceof Element && e.target.closest("input,textarea,select,[contenteditable]"))
@@ -1151,7 +1193,7 @@
       ui.inspectorPaths = [];
       ui.swapMark = null;
       ui.baseTarget = false;
-      ui.comboEditing = null;
+      finishTriggers();
     }
     return hadTransient;
   }
@@ -1295,7 +1337,7 @@
 </div></div>
         {#if ui.comboEditing !== null}<p class="notice">
             Editing combo {ui.comboEditing} triggers. Click board keys to toggle their keycodes.
-            <button onclick={() => (ui.comboEditing = null)}>Done</button>
+            <button onclick={finishTriggers}>Done</button>
           </p>{/if}
         <div class="keyboard-viewport">
           <Keyboard

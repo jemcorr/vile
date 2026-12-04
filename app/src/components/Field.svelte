@@ -24,6 +24,24 @@
     ui.inspectorPaths = [path];
     ui.baseTarget = false;
   }
+  function edit(): void {
+    window.dispatchEvent(new CustomEvent("canvas-field-edit", { detail: path }));
+  }
+  // Enter opens the keycode dialog and Delete clears the field, only once the field is the active one.
+  function onkeydown(e: KeyboardEvent): void {
+    if (!active || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    if (e.key === "Enter") {
+      e.preventDefault();
+      edit();
+    } else if (e.key === "Delete" || e.key === "Backspace") {
+      e.preventDefault();
+      window.dispatchEvent(new CustomEvent("canvas-field-clear", { detail: path }));
+    }
+  }
+  function dblclick(): void {
+    select();
+    edit();
+  }
 </script>
 
 {#if plain}
@@ -33,6 +51,8 @@
     aria-pressed={active}
     title={key ? `${key.tooltip}\n${key.wire}` : path}
     onclick={select}
+    onkeydown={onkeydown}
+    ondblclick={dblclick}
   >
     <span>{label}</span>{#if changed}<i class="change-dot" aria-hidden="true"></i>{/if}<strong>{key?.label || key?.description || "No key"}</strong><small
       >{key?.description ?? ""}</small
@@ -48,6 +68,8 @@
     title={key ? `${key.tooltip}\n${key.wire}${changed ? `\nWas ${shortLabel(was)}` : ""}` : path}
     data-kind={kind}
     onclick={select}
+    onkeydown={onkeydown}
+    ondblclick={dblclick}
   >
     <Keycap {kind} label={key?.label ?? ""} {size} selected={active} {changed} />
     <span class="keycap-caption">{label}</span>

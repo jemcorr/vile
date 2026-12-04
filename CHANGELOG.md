@@ -20,6 +20,10 @@
 - In the keycode picker, ↑ and ↓ move the highlight while browsing a category
   too, and Enter picks it. The category bar and the tile grid each take one Tab
   stop with arrow keys, and Escape in the grid goes back to the search field.
+- ⌘A (Ctrl+A) selects every key on the layer, and ⌥Enter (Alt+Enter) opens a
+  key's menu. In the feature editors, Enter on the active key field types a
+  keycode and Delete clears it. Choosing combo triggers on the board starts
+  with focus on a key, and Done or Escape returns to that combo's slot.
 
 ### Fixed
 

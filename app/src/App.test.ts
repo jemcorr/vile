@@ -1783,3 +1783,116 @@ describe("regions", () => {
     expect(document.querySelector(".workspace")?.getAttribute("data-workspace")).toBe("combos");
   });
 });
+
+describe("board and editor keys", () => {
+  const press = (target: EventTarget, init: KeyboardEventInit) =>
+    target.dispatchEvent(new KeyboardEvent("keydown", { key: "a", bubbles: true, cancelable: true, ...init }));
+
+  it("Ctrl+A on the board key selects every key on the layer", async () => {
+    app = mount(App, { target: document.body });
+    await settle();
+    press(document.querySelector('[data-key-id="r0c0"]')!, { ctrlKey: true });
+    await settle();
+    expect(ui.selection.length).toBe(ui.view!.board!.keys.length);
+    expect(ui.selection).toEqual(["r0c0", "r0c1"]);
+  });
+
+  it("Ctrl+A inside an input leaves the selection alone", async () => {
+    app = mount(App, { target: document.body });
+    await settle();
+    ui.selection = ["r0c1"];
+    const input = document.createElement("input");
+    document.body.append(input);
+    press(input, { ctrlKey: true });
+    await settle();
+    expect(ui.selection).toEqual(["r0c1"]);
+    input.remove();
+  });
+
+  it("Enter on an active combo trigger field opens the keycode dialog and writes that field", async () => {
+    app = mount(App, { target: document.body });
+    await settle();
+    button("Combos").click();
+    await settle();
+    fieldButton("Trigger 1").click();
+    await settle();
+    fieldButton("Trigger 1").dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    await settle();
+    expect(ui.mode).toBe("insert");
+    expect(ui.inspectorPaths).toEqual(["combo[0][0]"]);
+    fake.resolveKeycode.mockResolvedValue("KC_B");
+    const input = document.querySelector<HTMLInputElement>('[aria-label="Type keycode"] input')!;
+    input.value = "KC_B";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    await settle();
+    expect(fake.applyOp).toHaveBeenCalledWith({ type: "replaceFields", paths: ["combo[0][0]"], keycode: "KC_B" });
+    expect(ui.mode).toBe("normal");
+  });
+
+  it("Enter on an inactive combo field does not open the keycode dialog", async () => {
+    app = mount(App, { target: document.body });
+    await settle();
+    button("Combos").click();
+    await settle();
+    fieldButton("Trigger 2").dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    await settle();
+    expect(ui.mode).toBe("normal");
+  });
+
+  it("Delete on an active combo trigger field writes KC_NO to that path", async () => {
+    app = mount(App, { target: document.body });
+    await settle();
+    button("Combos").click();
+    await settle();
+    fieldButton("Trigger 1").click();
+    await settle();
+    fieldButton("Trigger 1").dispatchEvent(new KeyboardEvent("keydown", { key: "Delete", bubbles: true, cancelable: true }));
+    await settle();
+    expect(fake.applyOp).toHaveBeenCalledWith({ type: "replaceFields", paths: ["combo[0][0]"], keycode: "KC_NO" });
+  });
+
+  it("Choose triggers on board focuses a board key, and Done returns to the combo's slot", async () => {
+    app = mount(App, { target: document.body });
+    await settle();
+    button("Combos").click();
+    await settle();
+    button("Choose triggers on board").click();
+    await settle();
+    expect(document.activeElement).toBe(document.querySelector('.board [data-key-id][tabindex="0"]'));
+    button("Done").click();
+    await settle();
+    expect(ui.comboEditing).toBeNull();
+    expect(document.querySelector('.workspace[data-workspace="combos"]')).not.toBeNull();
+    expect(document.activeElement).toBe(
+      document.querySelector('.slot-cell[data-feature-slot-kind="combo"][data-feature-slot-index="0"]'),
+    );
+  });
+
+  it("Escape in trigger mode returns to the combo's slot the same way", async () => {
+    app = mount(App, { target: document.body });
+    await settle();
+    button("Combos").click();
+    await settle();
+    button("Choose triggers on board").click();
+    await settle();
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    await settle();
+    expect(ui.comboEditing).toBeNull();
+    expect(document.querySelector('.workspace[data-workspace="combos"]')).not.toBeNull();
+    expect(document.activeElement).toBe(
+      document.querySelector('.slot-cell[data-feature-slot-kind="combo"][data-feature-slot-index="0"]'),
+    );
+  });
+
+  it("Alt+Enter on a focused board key opens the key menu without starting an edit", async () => {
+    app = mount(App, { target: document.body });
+    await settle();
+    document
+      .querySelector('[data-key-id="r0c0"]')!
+      .dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", altKey: true, bubbles: true, cancelable: true }));
+    await settle();
+    expect(document.querySelector('[role="menu"]')).not.toBeNull();
+    expect(ui.mode).toBe("normal");
+  });
+});
