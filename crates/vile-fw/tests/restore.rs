@@ -3,7 +3,10 @@
 //! target stores each value with the firmware's storage functions (the
 //! seeding path), so this proves the plan, the `-1` mapping and the restore
 //! against real firmware storage and reads, not the write commands.
-#![cfg_attr(vile_fw_unavailable, allow(dead_code, unused_imports))]
+#![cfg_attr(
+    vile_fw_unavailable,
+    allow(dead_code, unused_imports, clippy::needless_return)
+)]
 use std::collections::BTreeMap;
 use vile_core::Document;
 use vile_device::protocol::{self, ReadRequest};
