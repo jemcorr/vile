@@ -237,10 +237,39 @@ impl HidBackend {
             .into_iter()
             .find(|info| info.path().to_string_lossy() == path)
             .ok_or_else(|| format!("{path} is not a connected Vial interface"))?;
-        let device = info.open_device(&self.api).map_err(|e| e.to_string())?;
+        let device = info
+            .open_device(&self.api)
+            .map_err(|e| open_error(&e.to_string()))?;
         Ok(HidTransport {
             device,
             timeout: transport::REQUEST_TIMEOUT,
         })
+    }
+}
+
+/// macOS refuses a second open of a HID device that another program, such
+/// as Vial, holds exclusively: `kIOReturnExclusiveAccess`, 0xE00002C5.
+fn open_error(message: &str) -> String {
+    let lower = message.to_ascii_lowercase();
+    if lower.contains("e00002c5") || lower.contains("exclusive access") {
+        format!(
+            "another program holds the keyboard exclusively; close Vial and any other keyboard tool, then run again ({message})"
+        )
+    } else {
+        message.to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::open_error;
+
+    #[test]
+    fn an_exclusive_open_says_to_close_vial() {
+        let hidapi = "hid_open_path: failed to open IOHIDDevice from mach entry: (0xE00002C5) (iokit/common) exclusive access and device already open";
+        let message = open_error(hidapi);
+        assert!(message.contains("close Vial"), "{message}");
+        assert!(message.contains("0xE00002C5"), "{message}");
+        assert_eq!(open_error("no such device"), "no such device");
     }
 }
