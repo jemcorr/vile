@@ -327,7 +327,7 @@ fn a_stopped_write_is_not_synchronized_and_keeps_the_journal() {
         .unwrap();
     let at = clean.lock().unwrap().log()[before..]
         .iter()
-        .position(|p| vile_device::write::is_write_payload(p))
+        .position(vile_device::write::is_write_payload)
         .unwrap()
         + 1;
 
