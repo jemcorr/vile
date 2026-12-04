@@ -1,13 +1,18 @@
-//! `vile device write-key`: the first command that writes to a keyboard.
+//! The commands that write to a keyboard: `vile device write-key` and
+//! `vile device apply`.
 //!
-//! It writes one keycode to one key, and only on a test layer: a
+//! `write-key` writes one keycode to one key, and only on a test layer: a
 //! layer whose every other layout key holds `KC_TRNS` and that no keycode,
-//! dynamic entry or macro refers to, so nothing can switch to it. Without
-//! `--approve` it reads, plans and prints the review and the plan digest,
-//! and sends no write. With `--approve DIGEST` it reads again, refuses
-//! unless the new plan has that digest, writes the recovery journal, sends
-//! the one write through `KeyWriter`, reads the key back, reads the whole
-//! keyboard and reconciles it with the journal. It never retries.
+//! dynamic entry or macro refers to, so nothing can switch to it. `apply`
+//! writes the keymap of a `.vil` file, any number of keys, and nothing else
+//! from the file.
+//!
+//! Both refuse an unlocked keyboard. Without `--approve` they read, plan and
+//! print the review and the plan digest, and send no write. With
+//! `--approve DIGEST` they read again, refuse unless the new plan has that
+//! digest, write the recovery journal, send one write per key through
+//! `KeyWriter`, read each key back, read the whole keyboard and reconcile it
+//! with the journal. They never retry.
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::PathBuf;
@@ -26,12 +31,22 @@ use vile_plan::{
 
 const KC_TRNS: u16 = 0x0001;
 
+/// What to write.
+pub enum Target {
+    /// One key on a test layer.
+    Key {
+        layer: u8,
+        row: u8,
+        col: u8,
+        code: String,
+    },
+    /// The keymap of a `.vil` file.
+    Keymap(PathBuf),
+}
+
 pub struct Request {
     pub path: Option<String>,
-    pub layer: u8,
-    pub row: u8,
-    pub col: u8,
-    pub code: String,
+    pub target: Target,
     pub journal: PathBuf,
     pub approve: Option<String>,
 }
@@ -109,6 +124,39 @@ pub fn check_test_layer(doc: &Document, layer: usize, row: usize, col: usize) ->
     Ok(())
 }
 
+/// `doc` with the keymap of `file`: every layout key of the keyboard takes
+/// the file's value; positions outside the layout keep the keyboard's. The
+/// file must have the keyboard's layer count and matrix.
+pub fn with_keymap_of(doc: &Document, file: &std::path::Path) -> Result<Document> {
+    let (theirs, _) =
+        Document::load(file).map_err(|e| anyhow!("cannot load {}: {e:?}", file.display()))?;
+    if theirs.layout.len() != doc.layout.len() {
+        bail!(
+            "{} has {} layers and the keyboard {}; nothing was written",
+            file.display(),
+            theirs.layout.len(),
+            doc.layout.len()
+        );
+    }
+    let mut staged = doc.clone();
+    for (l, (mine, other)) in staged.layout.iter_mut().zip(&theirs.layout).enumerate() {
+        if mine.len() != other.len() || mine.iter().zip(other).any(|(a, b)| a.len() != b.len()) {
+            bail!(
+                "layer {l} of {} has another matrix than the keyboard; nothing was written",
+                file.display()
+            );
+        }
+        for (row, other_row) in mine.iter_mut().zip(other) {
+            for (slot, other_slot) in row.iter_mut().zip(other_row) {
+                if let (Slot::Key(_), Slot::Key(k)) = (&*slot, other_slot) {
+                    *slot = Slot::Key(*k);
+                }
+            }
+        }
+    }
+    Ok(staged)
+}
+
 fn read(io: &mut dyn ReadTransport, connection: &Connection) -> Result<Snapshot> {
     let snapshot = read_snapshot(io, connection.clone(), ReadLimits::default())
         .map_err(|e| anyhow!("reading the keyboard failed: {e}"))?;
@@ -166,18 +214,33 @@ pub fn run(backend: &mut dyn DeviceBackend, req: &Request, out: &mut dyn Write) 
     let doc = Document::from_vil_bytes(&exported)
         .map_err(|e| anyhow!("{e:?}"))?
         .0;
-    let (l, r, c) = (
-        usize::from(req.layer),
-        usize::from(req.row),
-        usize::from(req.col),
-    );
-    check_test_layer(&doc, l, r, c)?;
-    let code: Keycode = doc
-        .catalog()
-        .parse(&req.code)
-        .map_err(|e| anyhow!("{}: {e:?}", req.code))?;
-    let mut staged = doc.clone();
-    staged.layout[l][r][c] = Slot::Key(code);
+    let staged = match &req.target {
+        Target::Key {
+            layer,
+            row,
+            col,
+            code,
+        } => {
+            let (l, r, c) = (usize::from(*layer), usize::from(*row), usize::from(*col));
+            check_test_layer(&doc, l, r, c)?;
+            let code: Keycode = doc
+                .catalog()
+                .parse(code)
+                .map_err(|e| anyhow!("{code}: {e:?}"))?;
+            let mut staged = doc.clone();
+            staged.layout[l][r][c] = Slot::Key(code);
+            staged
+        }
+        Target::Keymap(file) => {
+            let staged = with_keymap_of(&doc, file)?;
+            writeln!(
+                out,
+                "Applying the keymap of {} only: its encoders, macros, tap dance, combos, key overrides, alt repeat keys, settings and layout options are not written.",
+                file.display()
+            )?;
+            staged
+        }
+    };
     let fresh = read(&mut io, &connection)?;
     let planned = plan(
         &baseline,
@@ -203,7 +266,7 @@ pub fn run(backend: &mut dyn DeviceBackend, req: &Request, out: &mut dyn Write) 
         }
     }
     if planned.is_noop() {
-        writeln!(out, "Nothing to write: the key already holds {}.", req.code)?;
+        writeln!(out, "Nothing to write: the keyboard already holds it.")?;
         footer(out, io.reads, io.writes)?;
         return Ok(());
     }
@@ -264,7 +327,13 @@ pub fn run(backend: &mut dyn DeviceBackend, req: &Request, out: &mut dyn Write) 
         )?;
     }
     footer(out, io.reads, io.writes)?;
-    if outcome == Outcome::Finished && rec.synchronized {
+    if rec.synchronized {
+        if outcome != Outcome::Finished {
+            writeln!(
+                out,
+                "The run stopped, but the read after it shows every planned value."
+            )?;
+        }
         writeln!(out, "Synchronized: the keyboard holds the intended value.")?;
         Ok(())
     } else {

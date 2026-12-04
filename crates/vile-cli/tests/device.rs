@@ -308,3 +308,152 @@ fn write_key_refuses_an_unlocked_keyboard() {
         .stderr(contains("replug it to relock it"));
     assert!(!journal.exists());
 }
+
+/// The batch runbook's keys, as Vial names them.
+const BATCH: &[(usize, &str)] = &[
+    (2, "KC_F21"),
+    (3, "KC_F22"),
+    (4, "LSFT(KC_F23)"),
+    (5, "LCTL_T(KC_F24)"),
+];
+
+/// A copy of `from` with `edit` applied, written to `dir/name`.
+fn vil_with(
+    from: &std::path::Path,
+    dir: &std::path::Path,
+    name: &str,
+    edit: impl FnOnce(&mut serde_json::Value),
+) -> PathBuf {
+    let mut vil: serde_json::Value = serde_json::from_slice(&std::fs::read(from).unwrap()).unwrap();
+    edit(&mut vil);
+    let file = dir.join(name);
+    std::fs::write(&file, serde_json::to_vec(&vil).unwrap()).unwrap();
+    file
+}
+
+fn apply(sim: &str, file: &std::path::Path, journal: &std::path::Path) -> Command {
+    let mut cmd = vile(sim);
+    cmd.args(["device", "apply"])
+        .arg(file)
+        .arg("--journal")
+        .arg(journal);
+    cmd
+}
+
+fn batch_file(dir: &std::path::Path) -> PathBuf {
+    vil_with(&fixture("corne.vil"), dir, "batch.vil", |v| {
+        for &(layer, code) in BATCH {
+            v["layout"][layer][0][1] = code.into();
+        }
+    })
+}
+
+#[test]
+fn apply_reviews_then_writes_a_batch_and_restores_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = batch_file(dir.path());
+    let journal = dir.path().join("journal");
+    let review = apply(&owner(), &file, &journal)
+        .assert()
+        .success()
+        .stdout(contains("Applying the keymap of"))
+        .stdout(contains("4 writes:"))
+        .stdout(contains("Change: layer 2 r0c1: KC_TRNS -> KC_F21"))
+        .stdout(contains("Change: layer 4 r0c1: KC_TRNS -> LSFT(KC_F23)"))
+        .stdout(contains("Change: layer 5 r0c1: KC_TRNS -> LCTL_T(KC_F24)"))
+        .stdout(contains(", 0 write(s)."));
+    let batch_digest = digest(&review.get_output().stdout);
+    assert!(!journal.exists());
+    apply(&owner(), &file, &journal)
+        .args(["--approve", &batch_digest])
+        .assert()
+        .success()
+        .stdout(contains("Write: verified by read-back."))
+        .stdout(contains("layer 5 r0c1: verified"))
+        .stdout(contains(", 4 write(s)."))
+        .stdout(contains("Synchronized"));
+
+    // The keyboard after the batch, restored from the original file.
+    let sim = format!("corne-owner={}", file.display());
+    let restore = dir.path().join("restore");
+    let review = apply(&sim, &fixture("corne.vil"), &restore)
+        .assert()
+        .success()
+        .stdout(contains("Change: layer 3 r0c1: KC_F22 -> KC_TRNS"));
+    let restore_digest = digest(&review.get_output().stdout);
+    apply(&sim, &fixture("corne.vil"), &restore)
+        .args(["--approve", &restore_digest])
+        .assert()
+        .success()
+        .stdout(contains(", 4 write(s)."))
+        .stdout(contains("Synchronized"));
+}
+
+#[test]
+fn apply_writes_only_the_keymap_of_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    // A key and a combo differ; only the key is planned.
+    let file = vil_with(&fixture("corne.vil"), dir.path(), "f.vil", |v| {
+        v["layout"][5][0][1] = "KC_F24".into();
+        v["combo"][0] = serde_json::json!(["KC_A", "KC_B", "KC_NO", "KC_NO", "KC_C"]);
+    });
+    apply(&owner(), &file, &dir.path().join("j"))
+        .assert()
+        .success()
+        .stdout(contains("1 writes:"))
+        .stdout(contains("not written"));
+}
+
+#[test]
+fn apply_writes_nothing_for_the_keyboards_own_keymap() {
+    let dir = tempfile::tempdir().unwrap();
+    apply(&owner(), &fixture("corne.vil"), &dir.path().join("j"))
+        .assert()
+        .success()
+        .stdout(contains("Nothing to write"))
+        .stdout(contains(", 0 write(s)."));
+}
+
+#[test]
+fn apply_refuses_firmware_keycodes_unlocked_keyboards_and_other_shapes() {
+    let dir = tempfile::tempdir().unwrap();
+    let j = dir.path().join("j");
+    // Writing QK_BOOT.
+    let file = vil_with(&fixture("corne.vil"), dir.path(), "boot.vil", |v| {
+        v["layout"][5][0][1] = "QK_BOOT".into();
+    });
+    apply(&owner(), &file, &j)
+        .assert()
+        .failure()
+        .stderr(contains("needs unlock (M4)"));
+    // Overwriting QK_BOOT; a file that keeps it plans nothing for it.
+    let sim = with_boot_key(dir.path(), |_| {});
+    apply(&sim, &fixture("corne.vil"), &j)
+        .assert()
+        .failure()
+        .stderr(contains("needs unlock (M4)"));
+    let keeps = vil_with(&fixture("corne.vil"), dir.path(), "keeps.vil", |v| {
+        v["layout"][6][0][0] = "QK_BOOT".into();
+        v["layout"][5][0][1] = "KC_F24".into();
+    });
+    apply(&sim, &keeps, &j)
+        .assert()
+        .success()
+        .stdout(contains("1 writes:"));
+    // An unlocked keyboard.
+    apply(&owner(), &batch_file(dir.path()), &j)
+        .env("VILE_SIM_UNLOCKED", "1")
+        .assert()
+        .failure()
+        .stderr(contains("replug it to relock it"));
+    // Another layer count.
+    let fewer = vil_with(&fixture("corne.vil"), dir.path(), "fewer.vil", |v| {
+        v["layout"].as_array_mut().unwrap().pop();
+        v["encoder_layout"].as_array_mut().unwrap().pop();
+    });
+    apply(&owner(), &fewer, &j)
+        .assert()
+        .failure()
+        .stderr(contains("layers"));
+    assert!(!j.exists(), "nothing was journaled");
+}

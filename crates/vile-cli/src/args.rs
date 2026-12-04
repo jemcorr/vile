@@ -60,7 +60,7 @@ pub enum Command {
         #[command(subcommand)]
         op: LayerCommand,
     },
-    /// Commands for a connected Vial keyboard; only `write-key` writes
+    /// Commands for a connected Vial keyboard; only `write-key` and `apply` write
     Device {
         #[command(subcommand)]
         op: DeviceCommand,
@@ -112,6 +112,21 @@ pub enum DeviceCommand {
         /// A keycode as Vial writes it, such as KC_F24, LSFT(KC_A) or 0x7e40
         #[arg(long)]
         code: String,
+        /// New directory for the recovery journal; must not exist
+        #[arg(long, value_name = "DIR")]
+        journal: PathBuf,
+        /// The plan digest printed by the run without --approve
+        #[arg(long, value_name = "DIGEST")]
+        approve: Option<String>,
+    },
+    /// Write the keymap of FILE to the keyboard, one key at a time, and
+    /// nothing else from FILE. Without --approve, prints the plan and its
+    /// digest and sends no write
+    Apply {
+        file: PathBuf,
+        /// The interface to write, as `vile device list` prints it
+        #[arg(long)]
+        path: Option<String>,
         /// New directory for the recovery journal; must not exist
         #[arg(long, value_name = "DIR")]
         journal: PathBuf,
