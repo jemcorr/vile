@@ -43,6 +43,7 @@ describe("slot menu items", () => {
       "copy",
       "paste",
       "duplicate",
+      "swap",
       "rename",
       "clear",
     ]);
@@ -51,6 +52,7 @@ describe("slot menu items", () => {
       "copy",
       "paste",
       "duplicate",
+      "swap",
       "clear",
     ]);
     expect(ids(slotMenu(context({ kind: "keyOverride", targets: [0], cells: cells([0], 8) })))).toEqual([
@@ -58,6 +60,7 @@ describe("slot menu items", () => {
       "copy",
       "paste",
       "duplicate",
+      "swap",
       "toggle",
       "clear",
     ]);
@@ -66,6 +69,7 @@ describe("slot menu items", () => {
       "copy",
       "paste",
       "duplicate",
+      "swap",
       "toggle",
       "clear",
     ]);
@@ -149,6 +153,20 @@ describe("slot menu reasons", () => {
     expect(paste(clip({ feature: "combo", count: 2 }), [5])).toBe("");
     expect(paste(clip({ feature: "combo", count: 2 }), [5, 9, 10])).toBe("Select 1 or 2 slots");
     expect(paste(clip({ feature: "combo", count: 2 }), [31])).toBe("Needs 2 slots from 31");
+  });
+
+  it("offers Swap with… for one target only, and waits for a draft", () => {
+    const one = slotMenu(context({ kind: "combo", targets: [0], cells: cells([0], 8) }));
+    expect(item(one, "swap").label).toBe("Swap with…");
+    expect(item(one, "swap").title).toBe("Swap this slot with the next one you choose");
+    expect(item(one, "swap").shortcut).toBe("");
+    expect(item(one, "swap").reason).toBe("");
+    const picked = slotMenu(context({ kind: "combo", targets: [0, 1], cells: cells([0, 1], 8) }));
+    expect(item(picked, "swap").reason).toBe("Choose one slot");
+    const empty = slotMenu(context({ kind: "combo", targets: [5], cells: cells([0], 8) }));
+    expect(item(empty, "swap").reason).toBe("");
+    const draft = slotMenu(context({ kind: "macro", targets: [0], draft: true }));
+    expect(item(draft, "swap").reason).toBe("Apply or revert the draft");
   });
 
   it("explains rename with several targets and toggle without a set target", () => {

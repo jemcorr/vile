@@ -1472,6 +1472,7 @@
 {#if menu}<div
     class="menu"
     use:focusScope={() => (menu = null)}
+    use:roving={{ selector: '[role="menuitem"]', orientation: "vertical", wrap: true }}
     tabindex="-1"
     style:left={`${Math.max(8, Math.min(menu.x, viewportWidth - 270))}px`}
     style:top={`${Math.max(8, Math.min(menu.y, viewportHeight - 380))}px`}

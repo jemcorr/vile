@@ -31,7 +31,15 @@ export interface SlotMenuContext {
   platform: string;
 }
 
-export type SlotMenuId = "cut" | "copy" | "paste" | "duplicate" | "rename" | "toggle" | "clear";
+export type SlotMenuId =
+  | "cut"
+  | "copy"
+  | "paste"
+  | "duplicate"
+  | "swap"
+  | "rename"
+  | "toggle"
+  | "clear";
 
 export interface SlotMenuItem {
   id: SlotMenuId;
@@ -158,6 +166,13 @@ export function slotMenu(ctx: SlotMenuContext): SlotMenuItem[] {
         title: "Copy into the next empty slot",
         reason: off(duplicateReason),
         shortcut: formatShortcut("duplicateSlots", platform),
+      },
+      {
+        id: "swap",
+        label: "Swap with…",
+        title: "Swap this slot with the next one you choose",
+        reason: off(n !== 1 ? "Choose one slot" : ""),
+        shortcut: "",
       },
     ],
   ];

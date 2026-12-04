@@ -7,6 +7,8 @@
     suppressDragClick,
   } from "../lib/pointer-drag.svelte";
   import { focusScope } from "../lib/focus";
+  import { roving } from "../lib/roving";
+  import { matchShortcut, platformOf } from "../lib/shortcuts";
   import {
     duplicateTargets,
     NOUNS,
@@ -65,6 +67,9 @@
   let picked = $state<number[]>([]);
   /** Where Shift+arrow started, when it is not the active slot. */
   let anchor = $state<number | null>(null);
+  /** The source of a "Swap with…" in progress: the next slot clicked is the other half. */
+  let swapFrom: number | null = $state(null);
+  let listEl: HTMLDivElement | undefined = $state();
 
   // The active slot moved without a click here (a reveal, a clamp): forget the picked set.
   $effect(() => {
@@ -158,6 +163,10 @@
         await onoperation({ type: "pasteFeatureSlots", kind, indices }, done);
         return;
       }
+      case "swap":
+        swapFrom = indices[0]!;
+        listEl?.querySelector<HTMLElement>(`[data-slot-index="${indices[0]}"]`)?.focus();
+        return;
       case "duplicate": {
         const sources = indices.filter(isSet);
         const destinations = duplicateTargets(cells(), indices) ?? [];
@@ -217,6 +226,13 @@
   }
   function clicked(e: MouseEvent, index: number): void {
     if (suppressDragClick()) return;
+    if (swapFrom !== null) {
+      // The second click completes the swap; clicking the source again, or a blocked draft, cancels it.
+      const from = swapFrom;
+      swapFrom = null;
+      if (index !== from && guarded()) void swapSlots(from, index);
+      return;
+    }
     if (!(e.shiftKey || e.metaKey || e.ctrlKey)) {
       picked = [];
       anchor = index;
@@ -291,6 +307,45 @@
       e.target.closest("input,textarea,select,[contenteditable=true]")
     )
       return;
+    if (e.key === "Escape" && swapFrom !== null) {
+      e.preventDefault();
+      e.stopPropagation();
+      swapFrom = null;
+      return;
+    }
+    const platform = platformOf(navigator.platform);
+    const cell = e.target instanceof Element ? e.target.closest<HTMLElement>(".slot-cell") : null;
+    if (cell && (e.key === "ContextMenu" || matchShortcut(e, ["contextMenu"], platform) === "contextMenu")) {
+      e.preventDefault();
+      const rect = cell.getBoundingClientRect();
+      menuAt(rect.left, rect.bottom, Number(cell.dataset.slotIndex));
+      return;
+    }
+    if (matchShortcut(e, ["selectAll"], platform) === "selectAll") {
+      e.preventDefault();
+      if (guarded()) picked = items.map((item) => item.index);
+      return;
+    }
+    if (
+      cell &&
+      e.key === "Enter" &&
+      !(e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) &&
+      swapFrom === null &&
+      cell.dataset.state === "set" &&
+      Number(cell.dataset.slotIndex) === selected
+    ) {
+      const first = listEl
+        ?.closest(".slot-editor")
+        ?.querySelector(".slot-form")
+        ?.querySelector<HTMLElement>(
+          'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])',
+        );
+      if (first) {
+        e.preventDefault();
+        first.focus();
+        return;
+      }
+    }
     if ((e.key === "Delete" || e.key === "Backspace") && !(e.metaKey || e.ctrlKey || e.altKey || e.shiftKey)) {
       e.preventDefault();
       void run("clear");
@@ -302,8 +357,7 @@
     e.preventDefault();
     void run(id);
   }
-  function menuAt(e: MouseEvent, index: number): void {
-    e.preventDefault();
+  function menuAt(x: number, y: number, index: number): void {
     // A right-click on a slot outside the picked set selects that slot alone first.
     if (!targets().includes(index)) {
       picked = [];
@@ -312,8 +366,8 @@
     }
     const height = menuItems().length * 30 + 24;
     menu = {
-      x: Math.max(4, Math.min(e.clientX, window.innerWidth - 254)),
-      y: Math.max(4, Math.min(e.clientY, window.innerHeight - height)),
+      x: Math.max(4, Math.min(x, window.innerWidth - 254)),
+      y: Math.max(4, Math.min(y, window.innerHeight - height)),
     };
   }
 </script>
@@ -330,11 +384,14 @@
   role="group"
   style="--per-column:{perColumn}"
   aria-label={label}
+  data-swapping={swapFrom !== null ? "" : undefined}
+  bind:this={listEl}
   onkeydown={onkey}
 >
   {#each items as item (item.index)}
     <button
       class="slot-cell"
+      tabindex={selected === item.index ? 0 : -1}
       data-slot-index={item.index}
       data-feature-slot-kind={kind}
       data-feature-slot-index={item.index}
@@ -342,6 +399,7 @@
       data-state={item.set ? "set" : "empty"}
       class:active={selected === item.index}
       class:picked={picked.includes(item.index)}
+      class:swap-source={swapFrom === item.index}
       class:first-empty={item.index === firstEmpty}
       class:drag-source={pointerDrag.current?.payload.kind === "featureSlot" && pointerDrag.current.payload.feature === kind && pointerDrag.current.payload.index === item.index}
       class:drop-target={pointerDrag.current?.featureTarget?.feature === kind && pointerDrag.current.featureTarget.index === item.index}
@@ -350,7 +408,10 @@
       aria-label={slotAriaLabel(item.index) + (item.set ? "" : ", empty")}
       title={`${item.title ?? (item.text || "Empty")}${item.uses ? `\nUsed by ${item.uses}` : ""}${item.changed ? "\nChanged" : ""}\nDrag to swap · Alt-drag to copy`}
       onclick={(e) => clicked(e, item.index)}
-      oncontextmenu={(e) => menuAt(e, item.index)}
+      oncontextmenu={(e) => {
+        e.preventDefault();
+        menuAt(e.clientX, e.clientY, item.index);
+      }}
       onpointerdown={(e) =>
         startPointerDrag(
           e,
@@ -371,6 +432,7 @@
     style:left="{menu.x}px"
     style:top="{menu.y}px"
     use:focusScope={() => (menu = null)}
+    use:roving={{ selector: '[role="menuitem"]', orientation: "vertical", wrap: true }}
   >
     {#each menuList as entry (entry.id)}
       <button

@@ -509,3 +509,131 @@ describe("slot drag feedback", () => {
     expect(document.querySelector(".drag-action")!.textContent).toBe("Move");
   });
 });
+
+describe("feature slot keyboard work", () => {
+  it("gives the list one tab stop, on the active slot", async () => {
+    mountSlots(Array.from({ length: 4 }, (_, index) => ({ index, set: true, text: `c${index}` })), 2);
+    await settle();
+    const stops = [...document.querySelectorAll<HTMLElement>(".slot-cell[tabindex='0']")];
+    expect(stops.length).toBe(1);
+    expect(stops[0]!.dataset.slotIndex).toBe("2");
+    expect(document.querySelector<HTMLElement>('[data-slot-index="0"]')!.tabIndex).toBe(-1);
+  });
+
+  it("opens the slot menu on Alt+Enter at the cell", async () => {
+    mountSlots([{ index: 0, set: true, text: "a" }]);
+    await settle();
+    document
+      .querySelector<HTMLButtonElement>('[data-slot-index="0"]')!
+      .dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", altKey: true, bubbles: true, cancelable: true }));
+    await settle();
+    expect(document.querySelector(".feature-slot-menu")).not.toBeNull();
+  });
+
+  it("moves through open menu items with ArrowDown, skipping disabled ones", async () => {
+    mountSlots([
+      { index: 0, set: true, text: "a" },
+      { index: 1, set: false, text: "" },
+    ]);
+    await settle();
+    document
+      .querySelector<HTMLButtonElement>('[data-slot-index="0"]')!
+      .dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 20, clientY: 30 }));
+    await settle();
+    const items = [...document.querySelectorAll<HTMLButtonElement>('.feature-slot-menu [role="menuitem"]')];
+    const copy = items.find((button) => button.textContent!.includes("Copy"))!;
+    expect(items.find((button) => button.textContent!.includes("Paste"))!.disabled).toBe(true);
+    copy.focus();
+    copy.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
+    await settle();
+    expect(document.activeElement!.textContent).toContain("Duplicate");
+  });
+
+  it("swaps with the next slot chosen after Swap with…", async () => {
+    const { operation } = mountSlots([
+      { index: 0, set: true, text: "a" },
+      { index: 1, set: true, text: "b" },
+    ]);
+    await settle();
+    document
+      .querySelector<HTMLButtonElement>('[data-slot-index="0"]')!
+      .dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 20, clientY: 30 }));
+    await settle();
+    [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')]
+      .find((button) => button.textContent!.includes("Swap with"))!
+      .click();
+    await settle();
+    expect(document.querySelector(".feature-slot-menu")).toBeNull();
+    expect(document.querySelector(".feature-slot-list")!.hasAttribute("data-swapping")).toBe(true);
+    expect(document.querySelector('[data-slot-index="0"]')!.classList.contains("swap-source")).toBe(true);
+    await clickCell(1);
+    await settle();
+    expect(operation).toHaveBeenCalledTimes(1);
+    expect(operation).toHaveBeenCalledWith({ type: "swapFeatureSlots", kind: "combo", a: 0, b: 1 }, "Swapped combo 0 and combo 1");
+    expect(document.querySelector(".feature-slot-list")!.hasAttribute("data-swapping")).toBe(false);
+  });
+
+  it("cancels a swap on Escape, so the next click only selects", async () => {
+    const { operation, onselect } = mountSlots([
+      { index: 0, set: true, text: "a" },
+      { index: 1, set: true, text: "b" },
+    ]);
+    await settle();
+    document
+      .querySelector<HTMLButtonElement>('[data-slot-index="0"]')!
+      .dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 20, clientY: 30 }));
+    await settle();
+    [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')]
+      .find((button) => button.textContent!.includes("Swap with"))!
+      .click();
+    await settle();
+    pressOn(0, "Escape");
+    await settle();
+    expect(document.querySelector(".feature-slot-list")!.hasAttribute("data-swapping")).toBe(false);
+    await clickCell(1);
+    await settle();
+    expect(operation).not.toHaveBeenCalled();
+    expect(onselect).toHaveBeenLastCalledWith(1);
+  });
+
+  it("moves Enter from the active set slot into the sibling editor", async () => {
+    const wrapper = document.createElement("div");
+    wrapper.className = "slot-editor";
+    document.body.append(wrapper);
+    const form = document.createElement("div");
+    form.className = "slot-form";
+    const button = document.createElement("button");
+    button.textContent = "Edit";
+    form.append(button);
+    mounted = mount(FeatureSlotList, {
+      target: wrapper,
+      props: {
+        kind: "combo",
+        label: "Combo",
+        perColumn: 8,
+        selected: 0,
+        onselect: vi.fn(),
+        onoperation: vi.fn(async () => true),
+        items: [
+          { index: 0, set: true, text: "a" },
+          { index: 1, set: false, text: "" },
+        ],
+      },
+    });
+    wrapper.append(form);
+    await settle();
+    pressOn(0, "Enter");
+    await settle();
+    expect(document.activeElement).toBe(button);
+  });
+
+  it("selects every slot with Ctrl+A", async () => {
+    mountSlots(Array.from({ length: 4 }, (_, index) => ({ index, set: true, text: `c${index}` })), 1);
+    await settle();
+    document
+      .querySelector<HTMLButtonElement>('[data-slot-index="1"]')!
+      .dispatchEvent(new KeyboardEvent("keydown", { key: "a", ctrlKey: true, bubbles: true, cancelable: true }));
+    await settle();
+    expect(pickedIndices()).toEqual([0, 1, 2, 3]);
+  });
+});

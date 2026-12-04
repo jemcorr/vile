@@ -252,6 +252,14 @@ export const SHORTCUT_LIST: Shortcut[] = [
     mac: [{ key: "Enter", alt: true }],
     other: [{ key: "Enter", alt: true }],
   },
+  {
+    id: "selectAll",
+    label: "Select all",
+    scope: "board",
+    inText: false,
+    mac: [{ key: "a", primary: true }],
+    other: [{ key: "a", primary: true }],
+  },
 ];
 
 export function shortcut(id: string): Shortcut {

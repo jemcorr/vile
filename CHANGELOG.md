@@ -13,6 +13,10 @@
   and ⌥Enter (Alt+Enter) opens a layer tab's menu.
 - In the key inspector, arrow keys move between the Hold, Side, modifier and
   layer choices; Space or Enter applies one.
+- Slot lists take one Tab stop. ⌥Enter (Alt+Enter) opens a slot's menu,
+  Enter on the active slot moves into its editor, and ⌘A (Ctrl+A) selects every
+  slot. "Swap with…" in the slot menu swaps two slots from the keyboard.
+  Context menus move with the arrow keys.
 
 ### Fixed
 

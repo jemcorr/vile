@@ -4,6 +4,7 @@ import {
   SHORTCUT_LIST,
   formatShortcut,
   matchShortcut,
+  shortcut,
   type Combo,
   type Platform,
 } from "./shortcuts";
@@ -64,6 +65,9 @@ describe("shortcut registry", () => {
     expect(formatShortcut("renameLayer", "Linux x86_64")).toBe("Ctrl+R");
     expect(formatShortcut("contextMenu", "MacIntel")).toBe("⌥Enter");
     expect(formatShortcut("contextMenu", "Win32")).toBe("Alt+Enter");
+    expect(formatShortcut("selectAll", "MacIntel")).toBe("⌘A");
+    expect(formatShortcut("selectAll", "Linux x86_64")).toBe("Ctrl+A");
+    expect(shortcut("selectAll").label).toBe("Select all");
   });
 
   it("matches nothing for Ctrl+Alt+S on Linux", () => {
