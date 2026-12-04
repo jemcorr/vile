@@ -1,7 +1,7 @@
 //! `vile device`: list, read and compare connected Vial keyboards, and the
 //! two commands that write, after review and approval, with a recovery
 //! journal: `write-key` (one keycode to one key on an unreachable,
-//! all-KC_TRNS test layer) and `apply` (the keymap of a `.vil` file). vile-device cannot build an unlock, lock, reset, save or
+//! all-KC_TRNS test layer) and `apply` (chosen sections of a `.vil` file). vile-device cannot build an unlock, lock, reset, save or
 //! bootloader request.
 use std::io::Write;
 use std::path::Path;
@@ -98,6 +98,7 @@ pub fn run(op: DeviceCommand, backend: &mut dyn DeviceBackend, out: &mut dyn Wri
         ),
         DeviceCommand::Apply {
             file,
+            sections,
             path,
             journal,
             approve,
@@ -105,7 +106,7 @@ pub fn run(op: DeviceCommand, backend: &mut dyn DeviceBackend, out: &mut dyn Wri
             backend,
             &crate::write::Request {
                 path,
-                target: crate::write::Target::Keymap(file),
+                target: crate::write::Target::File { file, sections },
                 journal,
                 approve,
             },

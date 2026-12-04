@@ -119,11 +119,14 @@ pub enum DeviceCommand {
         #[arg(long, value_name = "DIGEST")]
         approve: Option<String>,
     },
-    /// Write the keymap of FILE to the keyboard, one key at a time, and
-    /// nothing else from FILE. Without --approve, prints the plan and its
-    /// digest and sends no write
+    /// Write the chosen sections of FILE to the keyboard, one key, entry or
+    /// setting at a time, and nothing else from FILE. Without --approve,
+    /// prints the plan and its digest and sends no write
     Apply {
         file: PathBuf,
+        /// The sections of FILE to write, comma-separated
+        #[arg(long, value_delimiter = ',', default_value = "keymap")]
+        sections: Vec<Section>,
         /// The interface to write, as `vile device list` prints it
         #[arg(long)]
         path: Option<String>,
@@ -180,6 +183,18 @@ pub enum LayerCommand {
         #[command(flatten)]
         out: OutputArgs,
     },
+}
+
+/// A section of a `.vil` file that `vile device apply` can write.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, ValueEnum)]
+pub enum Section {
+    Keymap,
+    Combos,
+    TapDance,
+    KeyOverrides,
+    AltRepeatKeys,
+    /// QMK settings
+    Settings,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]

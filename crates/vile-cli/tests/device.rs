@@ -490,3 +490,129 @@ fn apply_refuses_firmware_keycodes_unlocked_keyboards_and_other_shapes() {
         .stderr(contains("keycode numbers differ"));
     assert!(!j.exists(), "nothing was journaled");
 }
+
+/// The combo runbook's file: combo 4 is KC_F21 + KC_F22 -> KC_F23.
+fn combo_file(dir: &std::path::Path) -> PathBuf {
+    vil_with(&fixture("corne.vil"), dir, "combo.vil", |v| {
+        v["combo"][4] = serde_json::json!(["KC_F21", "KC_F22", "KC_NO", "KC_NO", "KC_F23"]);
+        // Sections that are not chosen are not written.
+        v["layout"][5][0][1] = "KC_F24".into();
+        v["settings"]["7"] = 151.into();
+    })
+}
+
+#[test]
+fn apply_writes_a_combo_and_restores_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = combo_file(dir.path());
+    let journal = dir.path().join("journal");
+    let review = apply(&owner(), &file, &journal)
+        .args(["--sections", "combos"])
+        .assert()
+        .success()
+        .stdout(contains("Applying the combos of"))
+        .stdout(contains("keymap, tap dance, key overrides, alt repeat keys, settings, encoders, macros, layout options are not written"))
+        .stdout(contains("1 writes:"))
+        .stdout(contains(
+            "Change: combo 4: [] -> KC_NO  =>  [KC_F21 + KC_F22] -> KC_F23",
+        ))
+        .stdout(contains(", 0 write(s)."));
+    let combo_digest = digest(&review.get_output().stdout);
+    apply(&owner(), &file, &journal)
+        .args(["--sections", "combos", "--approve", &combo_digest])
+        .assert()
+        .success()
+        .stdout(contains("combo 4: verified"))
+        .stdout(contains(", 1 write(s)."))
+        .stdout(contains("Synchronized"));
+
+    let sim = format!("corne-owner={}", file.display());
+    let restore = dir.path().join("restore");
+    let review = apply(&sim, &fixture("corne.vil"), &restore)
+        .args(["--sections", "combos"])
+        .assert()
+        .success()
+        .stdout(contains("1 writes:"));
+    let restore_digest = digest(&review.get_output().stdout);
+    apply(&sim, &fixture("corne.vil"), &restore)
+        .args(["--sections", "combos", "--approve", &restore_digest])
+        .assert()
+        .success()
+        .stdout(contains(", 1 write(s)."))
+        .stdout(contains("Synchronized"));
+}
+
+#[test]
+fn apply_writes_settings_and_several_sections() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = combo_file(dir.path());
+    let journal = dir.path().join("journal");
+    apply(&owner(), &file, &journal)
+        .args(["--sections", "settings"])
+        .assert()
+        .success()
+        .stdout(contains("1 writes:"))
+        .stdout(contains("Change: setting 7: 150  =>  151"));
+    let review = apply(&owner(), &file, &journal)
+        .args(["--sections", "keymap,combos,settings"])
+        .assert()
+        .success()
+        .stdout(contains("Applying the keymap, combos, settings of"))
+        .stdout(contains("3 writes:"));
+    let all = digest(&review.get_output().stdout);
+    apply(&owner(), &file, &journal)
+        .args(["--sections", "settings,combos,keymap", "--approve", &all])
+        .assert()
+        .success()
+        .stdout(contains("setting 7: verified"))
+        .stdout(contains(", 3 write(s)."))
+        .stdout(contains("Synchronized"));
+}
+
+#[test]
+fn apply_refuses_firmware_keycodes_in_entries_and_untyped_settings() {
+    let dir = tempfile::tempdir().unwrap();
+    let j = dir.path().join("j");
+    let boot = vil_with(&fixture("corne.vil"), dir.path(), "boot.vil", |v| {
+        v["combo"][4] = serde_json::json!(["KC_F21", "KC_F22", "KC_NO", "KC_NO", "QK_BOOT"]);
+    });
+    apply(&owner(), &boot, &j)
+        .args(["--sections", "combos"])
+        .assert()
+        .failure()
+        .stderr(contains("needs unlock (M4)"));
+    let reboot = vil_with(&fixture("corne.vil"), dir.path(), "reboot.vil", |v| {
+        v["tap_dance"][0][0] = "QK_REBOOT".into();
+    });
+    apply(&owner(), &reboot, &j)
+        .args(["--sections", "tap-dance"])
+        .assert()
+        .failure()
+        .stderr(contains("needs unlock (M4)"));
+    // A setting out of its type's range.
+    let flag = vil_with(&fixture("corne.vil"), dir.path(), "flag.vil", |v| {
+        v["settings"]["22"] = 2.into();
+    });
+    apply(&owner(), &flag, &j)
+        .args(["--sections", "settings"])
+        .assert()
+        .failure()
+        .stderr(contains("setting 22 holds 0-1, not 2"));
+    // An unlocked keyboard.
+    apply(&owner(), &combo_file(dir.path()), &j)
+        .args(["--sections", "combos"])
+        .env("VILE_SIM_UNLOCKED", "1")
+        .assert()
+        .failure()
+        .stderr(contains("replug it to relock it"));
+    // A file without the section.
+    let none = vil_with(&fixture("corne.vil"), dir.path(), "none.vil", |v| {
+        v.as_object_mut().unwrap().remove("combo");
+    });
+    apply(&owner(), &none, &j)
+        .args(["--sections", "combos"])
+        .assert()
+        .failure()
+        .stderr(contains("has no combo section"));
+    assert!(!j.exists(), "nothing was journaled");
+}

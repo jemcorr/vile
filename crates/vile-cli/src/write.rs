@@ -4,21 +4,23 @@
 //! `write-key` writes one keycode to one key, and only on a test layer: a
 //! layer whose every other layout key holds `KC_TRNS` and that no keycode,
 //! dynamic entry or macro refers to, so nothing can switch to it. `apply`
-//! writes the keymap of a `.vil` file, any number of keys, and nothing else
-//! from the file.
+//! writes the chosen sections of a `.vil` file (keymap, combos, tap dance,
+//! key overrides, alt repeat keys, QMK settings), and nothing else from the
+//! file.
 //!
 //! Both refuse an unlocked keyboard. Without `--approve` they read, plan and
 //! print the review and the plan digest, and send no write. With
 //! `--approve DIGEST` they read again, refuse unless the new plan has that
-//! digest, write the recovery journal, send one write per key through
-//! `DeviceWriter`, read each key back, read the whole keyboard and reconcile it
+//! digest, write the recovery journal, send one write per field through
+//! `DeviceWriter`, read each field back, read the whole keyboard and reconcile it
 //! with the journal. They never retry.
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::PathBuf;
 
+use crate::args::Section;
 use anyhow::{Context as _, Result, anyhow, bail};
-use vile_core::{Document, Keycode, Slot};
+use vile_core::{Catalog, Document, Keycode, Slot};
 use vile_device::write::{WriteRequest, WriteTransport, needs_unlock};
 use vile_device::{
     Connection, DeviceBackend, ReadLimits, ReadRequest, ReadTransport, Snapshot, TransportError,
@@ -40,8 +42,11 @@ pub enum Target {
         col: u8,
         code: String,
     },
-    /// The keymap of a `.vil` file.
-    Keymap(PathBuf),
+    /// Sections of a `.vil` file.
+    File {
+        file: PathBuf,
+        sections: Vec<Section>,
+    },
 }
 
 pub struct Request {
@@ -124,12 +129,18 @@ pub fn check_test_layer(doc: &Document, layer: usize, row: usize, col: usize) ->
     Ok(())
 }
 
-/// `doc` with the keymap of `file`: every layout key of the keyboard takes
-/// the file's value; positions outside the layout keep the keyboard's. The
-/// file must be from this keyboard (its UID), use the keyboard's Vial and
-/// VIA protocols (keycode numbering depends on them), and have its layer
-/// count and matrix.
-pub fn with_keymap_of(doc: &Document, file: &std::path::Path) -> Result<Document> {
+/// `doc` with `sections` of `file`. Keymap: every layout key of the
+/// keyboard takes the file's value; positions outside the layout keep the
+/// keyboard's. Entries: the file's whole list of that type. Settings: every
+/// setting the file lists; the others keep the keyboard's value. The file
+/// must be from this keyboard (its UID) and use the keyboard's Vial and VIA
+/// protocols (keycode numbering depends on them); for the keymap it must
+/// have the keyboard's layer count and matrix.
+pub fn with_sections_of(
+    doc: &Document,
+    file: &std::path::Path,
+    sections: &[Section],
+) -> Result<Document> {
     let (theirs, _) =
         Document::load(file).map_err(|e| anyhow!("cannot load {}: {e:?}", file.display()))?;
     if theirs.uid != doc.uid {
@@ -150,15 +161,71 @@ pub fn with_keymap_of(doc: &Document, file: &std::path::Path) -> Result<Document
             doc.via_protocol
         );
     }
-    if theirs.layout.len() != doc.layout.len() {
+    let mut staged = doc.clone();
+    let missing = |what: &str| {
+        anyhow!(
+            "{} has no {what} section; nothing was written",
+            file.display()
+        )
+    };
+    for section in sections {
+        match section {
+            Section::Keymap => copy_keymap(&mut staged, &theirs, file)?,
+            Section::Combos => {
+                staged.combo = Some(theirs.combo.clone().ok_or_else(|| missing("combo"))?)
+            }
+            Section::TapDance => {
+                staged.tap_dance = Some(
+                    theirs
+                        .tap_dance
+                        .clone()
+                        .ok_or_else(|| missing("tap_dance"))?,
+                )
+            }
+            Section::KeyOverrides => {
+                staged.key_override = Some(
+                    theirs
+                        .key_override
+                        .clone()
+                        .ok_or_else(|| missing("key_override"))?,
+                )
+            }
+            Section::AltRepeatKeys => {
+                staged.alt_repeat_key = Some(
+                    theirs
+                        .alt_repeat_key
+                        .clone()
+                        .ok_or_else(|| missing("alt_repeat_key"))?,
+                )
+            }
+            Section::Settings => {
+                let listed = theirs
+                    .settings
+                    .as_ref()
+                    .ok_or_else(|| missing("settings"))?;
+                let mut merged = staged.settings.clone().unwrap_or_default();
+                for setting in listed {
+                    match merged.iter_mut().find(|s| s.qsid == setting.qsid) {
+                        Some(s) => s.value = setting.value,
+                        None => merged.push(setting.clone()),
+                    }
+                }
+                staged.settings = Some(merged);
+            }
+        }
+    }
+    Ok(staged)
+}
+
+fn copy_keymap(staged: &mut Document, theirs: &Document, file: &std::path::Path) -> Result<()> {
+    if theirs.layout.len() != staged.layout.len() {
         bail!(
             "{} has {} layers and the keyboard {}; nothing was written",
             file.display(),
             theirs.layout.len(),
-            doc.layout.len()
+            staged.layout.len()
         );
     }
-    let mut staged = doc.clone();
     for (l, (mine, other)) in staged.layout.iter_mut().zip(&theirs.layout).enumerate() {
         if mine.len() != other.len() || mine.iter().zip(other).any(|(a, b)| a.len() != b.len()) {
             bail!(
@@ -174,7 +241,72 @@ pub fn with_keymap_of(doc: &Document, file: &std::path::Path) -> Result<Document
             }
         }
     }
-    Ok(staged)
+    Ok(())
+}
+
+/// A section's name in review text.
+fn section_name(section: Section) -> &'static str {
+    match section {
+        Section::Keymap => "keymap",
+        Section::Combos => "combos",
+        Section::TapDance => "tap dance",
+        Section::KeyOverrides => "key overrides",
+        Section::AltRepeatKeys => "alt repeat keys",
+        Section::Settings => "settings",
+    }
+}
+
+/// A stored value as review text: keycodes by their Vial names, entries
+/// field by field, settings as numbers.
+fn describe(catalog: &Catalog, field: vile_plan::Field, value: &vile_plan::Value) -> String {
+    use vile_plan::{Field, Value};
+    let name = |w: &[u8], i: usize| {
+        catalog
+            .wire_name(Keycode(u16::from_le_bytes([w[i * 2], w[i * 2 + 1]])))
+            .to_string()
+    };
+    let word = |w: &[u8], i: usize| u16::from_le_bytes([w[i * 2], w[i * 2 + 1]]);
+    match (field, value) {
+        (_, Value::Keycode(code)) => catalog.wire_name(Keycode(*code)).to_string(),
+        (Field::Combo { .. }, Value::Bytes(b)) if b.len() == 10 => {
+            let inputs: Vec<String> = (0..4)
+                .filter(|&i| word(b, i) != 0)
+                .map(|i| name(b, i))
+                .collect();
+            format!("[{}] -> {}", inputs.join(" + "), name(b, 4))
+        }
+        (Field::TapDance { .. }, Value::Bytes(b)) if b.len() == 10 => format!(
+            "tap {}, hold {}, double tap {}, tap-hold {}, term {} ms",
+            name(b, 0),
+            name(b, 1),
+            name(b, 2),
+            name(b, 3),
+            word(b, 4)
+        ),
+        (Field::KeyOverride { .. }, Value::Bytes(b)) if b.len() == 10 => format!(
+            "{} -> {}, layers 0x{:04x}, trigger mods 0x{:02x}, negative 0x{:02x}, suppressed 0x{:02x}, options 0x{:02x}",
+            name(b, 0),
+            name(b, 1),
+            word(b, 2),
+            b[6],
+            b[7],
+            b[8],
+            b[9]
+        ),
+        (Field::AltRepeatKey { .. }, Value::Bytes(b)) if b.len() == 6 => format!(
+            "{} -> {}, mods 0x{:02x}, options 0x{:02x}",
+            name(b, 0),
+            name(b, 1),
+            b[4],
+            b[5]
+        ),
+        (Field::Setting { .. }, Value::Bytes(b)) if b.len() <= 4 => {
+            let mut v = [0; 4];
+            v[..b.len()].copy_from_slice(b);
+            u32::from_le_bytes(v).to_string()
+        }
+        (field, value) => vile_plan::show(field, value),
+    }
 }
 
 fn read(io: &mut dyn ReadTransport, connection: &Connection) -> Result<Snapshot> {
@@ -251,12 +383,32 @@ pub fn run(backend: &mut dyn DeviceBackend, req: &Request, out: &mut dyn Write) 
             staged.layout[l][r][c] = Slot::Key(code);
             staged
         }
-        Target::Keymap(file) => {
-            let staged = with_keymap_of(&doc, file)?;
+        Target::File { file, sections } => {
+            let mut sections = sections.clone();
+            sections.sort();
+            sections.dedup();
+            let staged = with_sections_of(&doc, file, &sections)?;
+            let all = [
+                Section::Keymap,
+                Section::Combos,
+                Section::TapDance,
+                Section::KeyOverrides,
+                Section::AltRepeatKeys,
+                Section::Settings,
+            ];
+            let chosen: Vec<&str> = sections.iter().map(|s| section_name(*s)).collect();
+            let mut skipped: Vec<&str> = all
+                .iter()
+                .filter(|s| !sections.contains(s))
+                .map(|s| section_name(*s))
+                .collect();
+            skipped.extend(["encoders", "macros", "layout options"]);
             writeln!(
                 out,
-                "Applying the keymap of {} only: its encoders, macros, tap dance, combos, key overrides, alt repeat keys, settings and layout options are not written.",
-                file.display()
+                "Applying the {} of {} only: its {} are not written.",
+                chosen.join(", "),
+                file.display(),
+                skipped.join(", ")
             )?;
             staged
         }
@@ -273,16 +425,15 @@ pub fn run(backend: &mut dyn DeviceBackend, req: &Request, out: &mut dyn Write) 
     writeln!(out, "{}", planned.review())?;
     let catalog = doc.catalog();
     for step in &planned.steps {
-        if let (vile_plan::Value::Keycode(from), vile_plan::Value::Keycode(to)) =
-            (&step.op.from, &step.op.to)
-        {
-            writeln!(
-                out,
-                "Change: {}: {} -> {}",
-                step.op.field.name(),
-                catalog.wire_name(Keycode(*from)),
-                catalog.wire_name(Keycode(*to))
-            )?;
+        let (field, from, to) = (step.op.field, &step.op.from, &step.op.to);
+        let (from, to) = (
+            describe(&catalog, field, from),
+            describe(&catalog, field, to),
+        );
+        if matches!(step.op.to, vile_plan::Value::Keycode(_)) {
+            writeln!(out, "Change: {}: {from} -> {to}", field.name())?;
+        } else {
+            writeln!(out, "Change: {}: {from}  =>  {to}", field.name())?;
         }
     }
     if planned.is_noop() {
