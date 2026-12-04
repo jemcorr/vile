@@ -94,8 +94,9 @@ jobs:
 
   firmware:
     # vial-qmk's protocol code built on the host and read through Vile's
-    # reader (crates/vile-fw). The sources are fetched into .cache/, never
-    # committed.
+    # reader (crates/vile-fw), one library per keyboard profile in
+    # vile_fw::BOARDS; tests/boards.rs runs every suite on each. The sources
+    # are fetched into .cache/, never committed.
     name: Firmware harness (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
