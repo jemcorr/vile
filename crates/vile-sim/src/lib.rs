@@ -47,6 +47,9 @@ pub struct Capacity {
     pub feature_bits: u8,
     /// Supported QSIDs, or None when `QMK_SETTINGS` is off.
     pub settings: Option<Vec<u16>>,
+    /// `VIAL_UNLOCK_COMBO_ROWS` and `_COLS` as (row, col) pairs; empty for a
+    /// `VIAL_INSECURE` build.
+    pub unlock_keys: Vec<[u8; 2]>,
     pub sources: BTreeMap<String, String>,
 }
 
@@ -579,6 +582,15 @@ impl SimKeyboard {
                 *msg = [0xff; 32];
                 msg[0] = u8::from(self.state.unlocked);
                 msg[1] = u8::from(self.state.unlock_in_progress);
+                // vial.c 153-158: then the keys to hold, as (row, col) pairs.
+                for (slot, key) in msg[2..]
+                    .as_chunks_mut::<2>()
+                    .0
+                    .iter_mut()
+                    .zip(&c.unlock_keys)
+                {
+                    *slot = *key;
+                }
             }
             0x09 => {
                 // vial.c 200-208, qmk_settings.c 230-247: IDs above `gt` in

@@ -52,18 +52,6 @@ fn sim_snapshot(sim: SimKeyboard) -> Snapshot {
     read_snapshot(&mut t, Connection::default(), ReadLimits::default()).unwrap()
 }
 
-/// Divergence: `vial_get_unlock_status` puts the unlock combo's matrix
-/// positions (row, col pairs, 0xFF-terminated) in bytes 2.. (vial.c,
-/// vial_get_unlock_status); `SimKeyboard` leaves them 0xFF. The harness
-/// combo is the stock crkbd one, (0,0) and (0,1).
-fn is_unlock_keys_divergence(request: R, fw: &[u8; 32], sim: &[u8; 32]) -> bool {
-    request == R::UnlockStatus
-        && fw[..2] == sim[..2]
-        && fw[2..6] == [0, 0, 0, 1]
-        && sim[2..6] == [0xff; 4]
-        && fw[6..] == sim[6..]
-}
-
 #[cfg(not(vile_fw_unavailable))]
 mod built {
     use super::*;
@@ -126,7 +114,7 @@ mod built {
     }
 
     #[test]
-    fn every_snapshot_reply_matches_the_simulator_but_the_unlock_keys() {
+    fn every_snapshot_reply_matches_the_simulator() {
         if harness_missing() {
             return;
         }
@@ -139,17 +127,11 @@ mod built {
         let requests = &fw.requests()[requests_before..];
         let log = &fw.firmware.log()[skip..];
         assert_eq!(requests.len(), log.len());
-        let mut unlock_keys = 0;
         for (request, &(payload, reply)) in requests.iter().zip(log) {
             assert_eq!(request.payload(), payload);
             let expected = sim.handle(payload);
-            if is_unlock_keys_divergence(*request, &reply, &expected) {
-                unlock_keys += 1;
-                continue;
-            }
             assert_eq!(reply, expected, "{request:?}");
         }
-        assert_eq!(unlock_keys, 2, "probe and second-pass unlock status");
     }
 
     #[test]
@@ -225,9 +207,7 @@ mod built {
         for request in requests {
             let reply = fw.exchange(request).unwrap();
             let expected = sim.handle(request.payload());
-            if !is_unlock_keys_divergence(request, &reply, &expected) {
-                assert_eq!(reply, expected, "{request:?}");
-            }
+            assert_eq!(reply, expected, "{request:?}");
         }
     }
 
@@ -266,9 +246,7 @@ mod built {
         ] {
             let reply = fw.exchange(request).unwrap();
             let expected = sim.handle(request.payload());
-            if !is_unlock_keys_divergence(request, &reply, &expected) {
-                assert_eq!(reply, expected, "{request:?}");
-            }
+            assert_eq!(reply, expected, "{request:?}");
         }
         let refused = read_snapshot(&mut fw, Connection::default(), ReadLimits::default());
         assert!(refused.is_err());

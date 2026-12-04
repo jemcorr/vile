@@ -16,6 +16,7 @@
   "alt_repeat_key": 0,
   "feature_bits": 0,
   "settings": null,
+  "unlock_keys": [[0, 0], [0, 1]],
   "sources": {
     "firmware": "Vile-owned variant of crkbd-vial: the same build with TAP_DANCE_ENABLE = no and KEY_OVERRIDE_ENABLE = no added to rules.mk, so combos, tap dance, key overrides, alt repeat and settings are all disabled. Such a build is possible (build_vial.mk lines 5-13 use ?=) but was not built.",
     "definition": "crkbd-vial/vial.json.",

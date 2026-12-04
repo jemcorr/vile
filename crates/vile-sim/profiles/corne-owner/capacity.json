@@ -16,7 +16,9 @@
   "alt_repeat_key": 32,
   "feature_bits": 3,
   "settings": [1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27],
+  "unlock_keys": [[0, 0], [0, 1]],
   "sources": {
+    "unlock_keys": "Assumed from the stock crkbd vial keymap (keyboards/crkbd/keymaps/vial/config.h lines 22-23 at dd43959); the owner keymap is not public. vile decodes only bytes 0-1 of the unlock status, so the M1a reads did not record these bytes.",
     "definition_xz": "vial.json.xz is vial.json compressed by tools/compress-definition.py (vial-qmk util/vial_generate_definition.py steps: minified JSON, Python lzma defaults), Python 3.15.2. vile-fw checks it against the bytes the harnessed firmware serves.",
     "firmware": "The owner's Corne v4.1 standard (RP2040), Vial-enabled crkbd/rev4_1/standard build captured 2026-08-02 (owner's private firmware archive README). Its keymap is not in vial-qmk at dd43959; no source revision is pinned.",
     "definition": "vial.json is the definition Vile's Refresh definition read from that keyboard and cached on 2026-10-26 (definition digest 7851ada640ec48100cff6d877ad7fa6a020bb94f2ebf58e47bb82e2e7c5fdd47).",
