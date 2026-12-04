@@ -71,8 +71,6 @@ struct HarnessProfile {
     definition: &'static str,
     /// Directory in `harness/` with the profile's config.h.
     config: &'static str,
-    /// Extra Vile-owned sources in `harness/`, for test-only experiments.
-    extra_sources: &'static [&'static str],
     /// Feature flags from the keymap's rules.mk and build_vial.mk.
     defines: &'static [&'static str],
     /// Set for vial.c only: `vialrgb.c` needs the RGB Matrix stack.
@@ -134,7 +132,6 @@ const PROFILES: &[HarnessProfile] = &[
         name: "corne-owner",
         definition: "corne-owner",
         config: "corne-owner",
-        extra_sources: &[],
         defines: CORNE_OWNER_DEFINES,
         vialrgb: true,
         qmk_settings: true,
@@ -146,32 +143,9 @@ const PROFILES: &[HarnessProfile] = &[
         name: "crkbd-vial-reduced",
         definition: "crkbd-vial",
         config: "crkbd-vial-reduced",
-        extra_sources: &[],
         defines: &[],
         vialrgb: false,
         qmk_settings: false,
-    },
-    // M2 vendor-extension experiment: corne-owner plus a keyboard-level
-    // raw_hid_receive_kb (harness/vendor_ext.c). Test-only.
-    HarnessProfile {
-        name: "corne-owner-ext",
-        definition: "corne-owner",
-        config: "corne-owner",
-        extra_sources: &["vendor_ext.c"],
-        defines: CORNE_OWNER_DEFINES,
-        vialrgb: true,
-        qmk_settings: true,
-    },
-    // The same, on a keyboard that already overrides raw_hid_receive_kb
-    // and chains to the extension (harness/keyboard_override.c).
-    HarnessProfile {
-        name: "corne-owner-ext-chained",
-        definition: "corne-owner",
-        config: "corne-owner",
-        extra_sources: &["vendor_ext.c", "keyboard_override.c"],
-        defines: CORNE_OWNER_DEFINES,
-        vialrgb: true,
-        qmk_settings: true,
     },
     // Other vial-qmk keyboards, each built from its keymaps/vial
     // config.h and rules.mk plus its keyboard.json features; see
@@ -184,7 +158,6 @@ const PROFILES: &[HarnessProfile] = &[
         name: "bdn9-rev2",
         definition: "bdn9-rev2",
         config: "bdn9-rev2",
-        extra_sources: &[],
         defines: VIAL_DEFAULT_ENCODER_DEFINES,
         vialrgb: true,
         qmk_settings: true,
@@ -195,7 +168,6 @@ const PROFILES: &[HarnessProfile] = &[
         name: "southpaw-fullsize",
         definition: "southpaw-fullsize",
         config: "southpaw-fullsize",
-        extra_sources: &[],
         defines: VIAL_DEFAULT_DEFINES,
         vialrgb: false,
         qmk_settings: true,
@@ -206,7 +178,6 @@ const PROFILES: &[HarnessProfile] = &[
         name: "elora",
         definition: "elora",
         config: "elora",
-        extra_sources: &[],
         defines: VIAL_DEFAULT_ENCODER_DEFINES,
         vialrgb: true,
         qmk_settings: true,
@@ -217,7 +188,6 @@ const PROFILES: &[HarnessProfile] = &[
         name: "bigbae",
         definition: "bigbae",
         config: "bigbae",
-        extra_sources: &[],
         defines: VIAL_DEFAULT_ENCODER_DEFINES,
         vialrgb: false,
         qmk_settings: true,
@@ -229,7 +199,6 @@ const PROFILES: &[HarnessProfile] = &[
         name: "winry315",
         definition: "winry315",
         config: "winry315",
-        extra_sources: &[],
         defines: &[
             "EXTRAKEY_ENABLE",
             "ENCODER_ENABLE",
@@ -374,13 +343,6 @@ fn build_profile(
         main.file(qmk.join("quantum/qmk_settings.c"));
     }
     main.file(harness.join("shim.c"));
-    for source in profile.extra_sources {
-        main.file(harness.join(source));
-    }
-    let chained = profile.extra_sources.contains(&"keyboard_override.c");
-    if chained {
-        main.define("VILE_EXT_NO_HOOK", None);
-    }
     objects.extend(main.compile_intermediates());
 
     let extension = if os == "macos" { "dylib" } else { "so" };
