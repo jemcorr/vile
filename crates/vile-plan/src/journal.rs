@@ -106,7 +106,9 @@ impl Journal {
     /// from. Refused when `dir` already holds a journal.
     pub fn create(dir: &Path, approved: &Approved, fresh: &Snapshot) -> io::Result<Journal> {
         let plan = approved.plan();
-        let before = Image::from_snapshot(fresh).map_err(|r| invalid(r.to_string()))?;
+        // A consistent read, decodable or not: a restore plan may start from
+        // a macro buffer cut off mid-write. The digest binds it to the plan.
+        let before = Image::from_consistent_read(fresh).map_err(|r| invalid(r.to_string()))?;
         if before.digest() != plan.fresh_digest {
             return Err(invalid("the read is not the one the plan was made from"));
         }

@@ -278,7 +278,17 @@ fn new_content_is_written_before_the_keys_that_play_it() {
     assert!(macros < pos(key(0, 0, 2)) && macros < pos(Field::Combo { index: 4 }));
     assert!(td < pos(key(0, 0, 1)));
     assert_eq!(p.steps[pos(key(0, 0, 1))].after, vec![td]);
-    assert_eq!(p.steps[pos(Field::Combo { index: 4 })].after, vec![macros]);
+    // A key that plays M1 waits for the step that turns macros back on.
+    let macros_on = p
+        .steps
+        .iter()
+        .rposition(|s| s.op.field == Field::Macros)
+        .unwrap();
+    assert_eq!(
+        p.steps[pos(Field::Combo { index: 4 })].after,
+        vec![macros_on]
+    );
+    assert_eq!(p.steps[pos(key(0, 0, 2))].after, vec![macros_on]);
     assert!(p.mixed_states.is_empty());
 }
 
@@ -336,7 +346,15 @@ fn the_review_names_the_keyboard_and_every_change_and_approval_is_bound() {
     assert!(review.contains(&format!("UID {}", doc.uid)));
     assert!(review.contains(&snap.definition_digest));
     assert!(review.contains("layer 0 r0c1: 0x0005 -> 0x0014"));
-    assert!(review.contains("macro buffer: 1583 macro bytes -> 1583 macro bytes"));
+    // Macro steps name bytes and the validity byte, never content.
+    assert!(review.contains(
+        "macro buffer: validity byte 0x00 -> 0xff: no macro plays until the validity byte is 0 again"
+    ));
+    assert!(review.contains("macro buffer: validity byte 0xff -> 0x00: macros play again"));
+    assert!(
+        review.contains("Macro buffer: steps 1-3 rewrite it"),
+        "{review}"
+    );
     assert!(!review.contains("secret"));
     let digest = p.digest();
     assert!(review.contains(&digest));

@@ -119,12 +119,20 @@ pub struct Shape {
     pub encoders: usize,
     pub encoder_indices: BTreeSet<usize>,
     pub layout_labels: bool,
+    /// Bits of the layout options value the definition's labels use; 32
+    /// bounds nothing. Older plans and journals lack it.
+    #[serde(default = "all_bits")]
+    pub layout_option_bits: u32,
     pub macro_count: usize,
     pub macro_buffer_size: usize,
     pub tap_dance: usize,
     pub combo: usize,
     pub key_override: usize,
     pub alt_repeat_key: usize,
+}
+
+fn all_bits() -> u32 {
+    32
 }
 
 /// Every stored field of one keyboard.
@@ -262,6 +270,7 @@ impl Image {
             encoders: s.encoders,
             encoder_indices: s.encoder_indices.clone(),
             layout_labels: s.layout_labels,
+            layout_option_bits: s.layout_option_bits,
             macro_count: count(&report.macro_count),
             macro_buffer_size: report
                 .macro_buffer_size
@@ -552,8 +561,19 @@ impl Image {
             // Equal macros keep the stored bytes, trailing bytes included.
             if current != wanted {
                 let mut buffer = Vec::new();
-                for m in &doc.macros {
-                    buffer.extend(protocol::encode_macro(&m.actions));
+                for (i, m) in doc.macros.iter().enumerate() {
+                    let bytes = protocol::encode_macro(&m.actions);
+                    // A NUL inside a macro would split it; anything else
+                    // that does not decode back would read as other macros.
+                    if bytes.contains(&0)
+                        || protocol::decode_macro(&bytes).as_ref() != Ok(&m.actions)
+                    {
+                        refuse(
+                            format!("macro {i}"),
+                            "its bytes do not decode back to the same actions".into(),
+                        );
+                    }
+                    buffer.extend(bytes);
                     buffer.push(0);
                 }
                 // The last byte is the validity flag (dynamic_keymap.c 250-256).

@@ -1,6 +1,8 @@
 //! [`DeviceWriter`]: the [`StepTarget`] that sends allowlisted writes over a
-//! transport and reads each field back: keys, dynamic entries (tap dance,
-//! combos, key overrides, alt repeat keys) and typed QMK settings. It runs
+//! transport and reads each field back: keys, encoders, layout options,
+//! dynamic entries (tap dance, combos, key overrides, alt repeat keys),
+//! typed QMK settings and the macro buffer, one chunk per step (see
+//! [`crate::macros`]). It runs
 //! on `SimKeyboard`, the firmware harness and, through the CLI's writing
 //! commands, a real keyboard.
 //!
@@ -14,6 +16,7 @@
 //! itself unlocked with no unlock in progress, and admits those keycodes.
 use crate::execute::StepTarget;
 use crate::image::{Field, Refusal, Shape, Value};
+use crate::macros::{self, MacroStep};
 use crate::plan::{Approved, Operation};
 use vile_device::ReadTransport;
 use vile_device::protocol::{self, ReadRequest};
@@ -66,8 +69,13 @@ fn holds_firmware_keycode(at: &str, held: &[u16]) -> Result<(), Refusal> {
 }
 
 /// True when writing `op` needs an unlocked keyboard: it writes a firmware
-/// or reset keycode into a key or an entry, or overwrites one.
+/// or reset keycode into a key, an encoder or an entry, or overwrites one,
+/// or it writes the macro buffer, which the firmware stores only while
+/// unlocked (via.c 402-404).
 pub fn op_needs_unlock(op: &Operation) -> bool {
+    if op.field == Field::Macros {
+        return true;
+    }
     let codes = |field: Field, v: &Value| match (entry_of(field), v) {
         (Some((kind, _)), Value::Bytes(b)) if b.len() == kind.width() => kind.keycodes(b),
         (None, Value::Keycode(c)) => vec![*c],
@@ -193,14 +201,80 @@ fn build(op: &Operation, shape: &Shape, gate: Gate<'_>) -> Result<Option<WriteRe
             value[..to.len()].copy_from_slice(to);
             built(WriteRequest::set_setting(qsid, u32::from_le_bytes(value)))
         }
-        Field::Macros => Err(Refusal::new(
-            at,
-            "vile does not write the macro buffer yet (M4 step 4)",
-        )),
-        Field::Encoder { .. } | Field::LayoutOptions => Err(Refusal::new(
-            at,
-            "vile does not write encoders or layout options yet",
-        )),
+        Field::Encoder {
+            layer,
+            index,
+            direction,
+        } => {
+            if usize::from(layer) >= shape.layers
+                || !shape.encoder_indices.contains(&usize::from(index))
+            {
+                return Err(Refusal::new(
+                    at,
+                    "the encoder is not one the definition declares",
+                ));
+            }
+            let Value::Keycode(code) = op.to else {
+                return Err(Refusal::new(at, "the new value is not a keycode"));
+            };
+            match gate {
+                Gate::Unlocked(proof) => {
+                    return built(WriteRequest::set_encoder_unlocked(
+                        proof, layer, index, direction, code,
+                    ));
+                }
+                Gate::Check if op_needs_unlock(op) => return Ok(None),
+                _ => {}
+            }
+            if let Value::Keycode(held) = op.from {
+                holds_firmware_keycode(&at, &[held])?;
+            }
+            built(WriteRequest::set_encoder(layer, index, direction, code))
+        }
+        Field::LayoutOptions => {
+            let Value::Options(value) = op.to else {
+                return Err(Refusal::new(
+                    at,
+                    "the new value is not a layout options value",
+                ));
+            };
+            let bits = shape.layout_option_bits;
+            if bits < 32 && value >> bits != 0 {
+                return Err(Refusal::new(
+                    at,
+                    format!(
+                        "0x{value:08x} sets bits above the {bits} the definition's layout options use"
+                    ),
+                ));
+            }
+            Ok(Some(WriteRequest::set_layout_options(value)))
+        }
+        Field::Macros => {
+            let (Value::Bytes(from), Value::Bytes(to)) = (&op.from, &op.to) else {
+                return Err(Refusal::new(
+                    at,
+                    "the macro buffer is written as stored bytes",
+                ));
+            };
+            let step = macros::step(from, to, shape.macro_buffer_size)
+                .map_err(|e| Refusal::new(&at, e))?;
+            let (offset, bytes) = match step {
+                MacroStep::Validity { to, .. } => (shape.macro_buffer_size - 1, vec![to]),
+                MacroStep::Bytes { offset, bytes } => (offset, bytes),
+            };
+            let offset = u16::try_from(offset)
+                .map_err(|_| Refusal::new(&at, "the macro buffer is above 65535 bytes"))?;
+            match gate {
+                Gate::Unlocked(proof) => {
+                    built(WriteRequest::set_macro_chunk(proof, offset, &bytes))
+                }
+                Gate::Check => Ok(None),
+                Gate::Locked => Err(Refusal::new(
+                    at,
+                    "needs unlock: the firmware stores the macro buffer only while unlocked (via.c 402-404), so vile writes it only to a keyboard it unlocked (--unlock)",
+                )),
+            }
+        }
         Field::TapDance { .. }
         | Field::Combo { .. }
         | Field::KeyOverride { .. }
@@ -311,6 +385,35 @@ impl<T: DeviceIo> StepTarget for DeviceWriter<T> {
                 let request = ReadRequest::KeymapBuffer { offset, size: 2 };
                 let reply = self.checked(request)?;
                 Value::Keycode(u16::from_be_bytes([reply[4], reply[5]]))
+            }
+            Field::Encoder {
+                layer,
+                index,
+                direction,
+            } => {
+                // vial.c 130-139: clockwise 0 in bytes 0-1, clockwise 1 in 2-3.
+                let reply = self.checked(ReadRequest::Encoder { layer, index })?;
+                let at = usize::from(direction) * 2;
+                Value::Keycode(u16::from_be_bytes([reply[at], reply[at + 1]]))
+            }
+            Field::LayoutOptions => {
+                let reply = self.checked(ReadRequest::LayoutOptions)?;
+                Value::Options(u32::from_be_bytes([reply[2], reply[3], reply[4], reply[5]]))
+            }
+            Field::Macros => {
+                let size = self.shape.macro_buffer_size;
+                let mut buffer = Vec::with_capacity(size);
+                while buffer.len() < size {
+                    let offset = u16::try_from(buffer.len())
+                        .map_err(|_| "the macro buffer is above 65535 bytes".to_string())?;
+                    let chunk = (size - buffer.len()).min(usize::from(protocol::MAX_CHUNK));
+                    let reply = self.checked(ReadRequest::MacroBuffer {
+                        offset,
+                        size: chunk as u8,
+                    })?;
+                    buffer.extend_from_slice(&reply[4..4 + chunk]);
+                }
+                Value::Bytes(buffer)
             }
             Field::Setting { qsid } => {
                 let width = setting_type(qsid)

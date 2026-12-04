@@ -212,7 +212,7 @@ pub fn plan(
             to: staged_value.clone(),
         });
     }
-    let (steps, mixed_states) = order(ops);
+    let (steps, mixed_states) = expand_macros(order(ops));
     Ok(Plan {
         format: PLAN_FORMAT,
         target: now.identity.clone(),
@@ -438,6 +438,115 @@ fn order(mut ops: Vec<Operation>) -> (Vec<Step>, Vec<MixedState>) {
     (steps, mixed_states)
 }
 
+/// Replaces the one macro buffer step with its chunk steps
+/// ([`crate::macros::chunk_steps`]), each after the one before it. A step
+/// that depended on the buffer depends on its last chunk step, which
+/// enables the macros again; mixed states point at it too.
+fn expand_macros((steps, mixed): (Vec<Step>, Vec<MixedState>)) -> (Vec<Step>, Vec<MixedState>) {
+    // (first, last) new id of each old step.
+    let mut ids: Vec<(usize, usize)> = Vec::with_capacity(steps.len());
+    let mut out: Vec<Step> = Vec::new();
+    for step in steps {
+        let mapped: Vec<usize> = step.after.iter().map(|a| ids[*a].1).collect();
+        let first = out.len();
+        match (&step.op.field, &step.op.from, &step.op.to) {
+            (Field::Macros, Value::Bytes(from), Value::Bytes(to)) => {
+                for (k, (a, b)) in crate::macros::chunk_steps(from, to).into_iter().enumerate() {
+                    let id = out.len();
+                    out.push(Step {
+                        id,
+                        op: Operation {
+                            field: Field::Macros,
+                            from: Value::Bytes(a),
+                            to: Value::Bytes(b),
+                        },
+                        after: if k == 0 { mapped.clone() } else { vec![id - 1] },
+                    });
+                }
+            }
+            _ => out.push(Step {
+                id: first,
+                op: step.op,
+                after: mapped,
+            }),
+        }
+        ids.push((first, out.len().saturating_sub(1).max(first)));
+    }
+    let mixed = mixed
+        .into_iter()
+        .map(|m| MixedState {
+            content_step: ids[m.content_step].1,
+            field_step: m.field_step.map(|f| ids[f].0),
+            ..m
+        })
+        .collect();
+    (out, mixed)
+}
+
+/// The first and last step of the macro buffer rewrite, if the plan has one.
+pub fn macro_span(steps: &[Step]) -> Option<(usize, usize)> {
+    let mut ids = steps
+        .iter()
+        .filter(|s| s.op.field == Field::Macros)
+        .map(|s| s.id);
+    let first = ids.next()?;
+    Some((first, ids.next_back().unwrap_or(first)))
+}
+
+/// Plans the restore of every field `record`'s run planned to the value
+/// its backup holds, against `fresh`, a consistent read of the same
+/// keyboard. Fields outside that run keep what `fresh` holds: a restore
+/// does not roll back another writer. `fresh` need not decode, so a macro
+/// buffer cut off mid-write can be restored byte for byte; the restored
+/// buffer is the backup's bytes, whatever they decode to.
+pub fn restore(record: &crate::journal::Record, fresh: &Snapshot) -> Result<Plan, PlanError> {
+    let before = &record.header.before;
+    let now = Image::from_consistent_read(fresh).map_err(PlanError::Snapshot)?;
+    same_keyboard(before, &now)?;
+    let mut want = now.clone();
+    let mut fields: Vec<Field> = record
+        .header
+        .plan
+        .steps
+        .iter()
+        .map(|s| s.op.field)
+        .collect();
+    fields.sort();
+    fields.dedup();
+    let mut ops = Vec::new();
+    for field in fields {
+        let (Some(backup), Some(held)) = (before.values.get(&field), now.values.get(&field)) else {
+            return Err(PlanError::DeviceChanged(format!(
+                "{} is not in both the backup and the read",
+                field.name()
+            )));
+        };
+        want.values.insert(field, backup.clone());
+        if backup != held {
+            ops.push(Operation {
+                field,
+                from: held.clone(),
+                to: backup.clone(),
+            });
+        }
+    }
+    let (steps, mixed_states) = expand_macros(order(ops));
+    Ok(Plan {
+        format: PLAN_FORMAT,
+        target: now.identity.clone(),
+        baseline_digest: before.digest(),
+        staged_digest: want.digest(),
+        fresh_digest: now.digest(),
+        steps,
+        conflicts: Vec::new(),
+        satisfied: Vec::new(),
+        kept_device: Vec::new(),
+        resolved_keep: Vec::new(),
+        mixed_states,
+        kept_outside_layout: 0,
+    })
+}
+
 /// Proof that a plan was reviewed and approved. Only [`Plan::approve`]
 /// makes one.
 #[derive(Debug, Clone)]
@@ -512,12 +621,18 @@ impl Plan {
         line(format!("Plan {}", self.digest()));
         line(format!("{} writes:", self.steps.len()));
         for step in &self.steps {
+            let change = match (step.op.field, &step.op.from, &step.op.to) {
+                (Field::Macros, Value::Bytes(a), Value::Bytes(b)) => {
+                    crate::macros::step(a, b, a.len())
+                        .map_or_else(|e| format!("not writable: {e}"), |s| s.describe())
+                }
+                (field, from, to) => format!("{} -> {}", show(field, from), show(field, to)),
+            };
             line(format!(
-                "  {}. {}: {} -> {}{}",
+                "  {}. {}: {}{}",
                 step.id + 1,
                 step.op.field.name(),
-                show(step.op.field, &step.op.from),
-                show(step.op.field, &step.op.to),
+                change,
                 if step.after.is_empty() {
                     String::new()
                 } else {
@@ -559,6 +674,24 @@ impl Plan {
                 m.field_step
                     .map_or("the end".into(), |s| (s + 1).to_string())
             ));
+        }
+        if let Some((first, last)) = macro_span(&self.steps) {
+            line(format!(
+                "Macro buffer: steps {}-{} rewrite it; no macro plays from step {} until step {} reads back. A stop in between leaves macros off until the buffer is restored from the journal",
+                first + 1,
+                last + 1,
+                first + 1,
+                last + 1
+            ));
+        }
+        if self
+            .steps
+            .iter()
+            .any(|s| s.op.field == Field::LayoutOptions)
+        {
+            line(
+                "Layout options: the firmware stores the value one byte at a time (via.c 171-180); a stop during the write can leave a mix of old and new bytes".into(),
+            );
         }
         if self.kept_outside_layout > 0 {
             line(format!(

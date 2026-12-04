@@ -119,8 +119,11 @@ pub enum FieldState {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Reconciliation {
-    /// Every planned field, in step order.
+    /// Every planned field once, in the order of its first step, classified
+    /// against its value before the first step and after the last.
     pub planned: Vec<(Field, FieldState)>,
+    /// How far a planned macro buffer rewrite got, when the read holds it.
+    pub macro_buffer: Option<crate::macros::MacroBuffer>,
     /// Fields outside the plan that differ from the backup, or that only one
     /// of the two reads holds: another writer.
     pub unplanned_changes: Vec<Field>,
@@ -138,11 +141,21 @@ pub struct Reconciliation {
 pub fn reconcile(record: &Record, fresh: Result<&Image, String>) -> Reconciliation {
     let header = &record.header;
     let steps = &header.plan.steps;
+    // Each field from its first step's old value to its last step's new one:
+    // the macro buffer takes several steps.
+    let mut spans: Vec<(Field, &Value, &Value)> = Vec::new();
+    for s in steps {
+        match spans.iter_mut().find(|(f, _, _)| *f == s.op.field) {
+            Some(span) => span.2 = &s.op.to,
+            None => spans.push((s.op.field, &s.op.from, &s.op.to)),
+        }
+    }
     let unknown = |reason: String| Reconciliation {
-        planned: steps
+        planned: spans
             .iter()
-            .map(|s| (s.op.field, FieldState::Unknown(reason.clone())))
+            .map(|(f, _, _)| (*f, FieldState::Unknown(reason.clone())))
             .collect(),
+        macro_buffer: None,
         unplanned_changes: Vec::new(),
         in_flight: record.in_flight(),
         torn: record.torn.is_some(),
@@ -161,18 +174,30 @@ pub fn reconcile(record: &Record, fresh: Result<&Image, String>) -> Reconciliati
     {
         return unknown("the read is of another keyboard or connection".into());
     }
-    let planned: Vec<(Field, FieldState)> = steps
+    let planned: Vec<(Field, FieldState)> = spans
         .iter()
-        .map(|s| {
-            let state = match image.values.get(&s.op.field) {
+        .map(|(field, from, to)| {
+            let state = match image.values.get(field) {
                 None => FieldState::Unknown("not in the read".into()),
-                Some(v) if *v == s.op.to => FieldState::Verified,
-                Some(v) if *v == s.op.from => FieldState::Unchanged,
+                Some(v) if v == *to => FieldState::Verified,
+                Some(v) if v == *from => FieldState::Unchanged,
                 Some(v) => FieldState::Divergent(v.clone()),
             };
-            (s.op.field, state)
+            (*field, state)
         })
         .collect();
+    let macro_buffer =
+        spans
+            .iter()
+            .find(|(f, _, _)| *f == Field::Macros)
+            .and_then(
+                |(_, from, to)| match (from, to, image.values.get(&Field::Macros)) {
+                    (Value::Bytes(a), Value::Bytes(b), Some(Value::Bytes(now))) => {
+                        Some(crate::macros::classify(a, b, now))
+                    }
+                    _ => None,
+                },
+            );
     let in_plan: std::collections::BTreeSet<Field> = steps.iter().map(|s| s.op.field).collect();
     let fields: std::collections::BTreeSet<Field> = header
         .before
@@ -189,6 +214,7 @@ pub fn reconcile(record: &Record, fresh: Result<&Image, String>) -> Reconciliati
         unplanned_changes.is_empty() && planned.iter().all(|(_, s)| *s == FieldState::Verified);
     Reconciliation {
         planned,
+        macro_buffer,
         unplanned_changes,
         in_flight: record.in_flight(),
         torn: record.torn.is_some(),

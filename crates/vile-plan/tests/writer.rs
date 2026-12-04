@@ -307,7 +307,7 @@ fn writes_outside_the_allowlist_are_refused_before_anything_is_sent() {
             .insert(key(5, r0 as u8, c0 as u8), Value::Keycode(KC_F24));
     });
     assert!(r[0].contains("outside the keyboard's layout"), "{r:?}");
-    // Not a key.
+    // A firmware keycode in an encoder, as in a key.
     let r = refusals(|i| {
         i.values.insert(
             Field::Encoder {
@@ -315,15 +315,21 @@ fn writes_outside_the_allowlist_are_refused_before_anything_is_sent() {
                 index: 0,
                 direction: 0,
             },
-            Value::Keycode(KC_F24),
+            Value::Keycode(0x7c00),
         );
     });
-    assert!(r[0].contains("does not write encoders"), "{r:?}");
-    // The macro buffer is not written yet (M4 step 4).
+    assert!(r[0].contains("needs unlock"), "{r:?}");
+    // The macro buffer: the firmware stores it only while unlocked.
     let r = refusals(|i| {
         i.values.insert(Field::Macros, Value::Bytes(vec![0; 1583]));
     });
-    assert!(r[0].contains("does not write the macro buffer"), "{r:?}");
+    assert!(r[0].contains("macro buffer: needs unlock"), "{r:?}");
+    // Layout options past the bits the definition's labels use (8 on the
+    // Corne: four lists of three choices).
+    let r = refusals(|i| {
+        i.values.insert(Field::LayoutOptions, Value::Options(0x100));
+    });
+    assert!(r[0].contains("bits above the 8"), "{r:?}");
     // A firmware keycode in any keycode of an entry.
     let mut combo = vec![0; 10];
     combo[8..10].copy_from_slice(&0x7c00u16.to_le_bytes());

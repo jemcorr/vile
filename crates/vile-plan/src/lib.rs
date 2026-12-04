@@ -12,15 +12,17 @@
 pub mod execute;
 pub mod image;
 pub mod journal;
+pub mod macros;
 pub mod plan;
 pub mod writer;
 
 pub use execute::{FieldState, Outcome, Reconciliation, StepTarget, Stop, execute, reconcile};
 pub use image::{Field, Identity, Image, Refusal, Shape, Value};
 pub use journal::{Event, Header, Journal, Record, load};
+pub use macros::{MacroBuffer, MacroStep};
 pub use plan::{
-    Approved, Conflict, MixedState, Operation, Plan, PlanError, Resolution, Staged, Step, plan,
-    show,
+    Approved, Conflict, MixedState, Operation, Plan, PlanError, Resolution, Staged, Step,
+    macro_span, plan, restore, show,
 };
 pub use writer::{
     DeviceIo, DeviceWriter, check_unlocked, op_needs_unlock, write_request, write_request_with,

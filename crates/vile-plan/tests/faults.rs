@@ -87,6 +87,9 @@ fn the_scenario_covers_every_kind_of_field_in_dependency_order() {
     assert_eq!(
         fields,
         vec![
+            // Macros off, one chunk, macros on (vile_plan::macros).
+            Field::Macros,
+            Field::Macros,
             Field::Macros,
             Field::TapDance { index: 0 },
             Field::Setting { qsid: 1 },
@@ -147,13 +150,31 @@ fn every_fault_at_every_step_is_classified_and_stops_the_plan() {
             }
             assert_eq!(r.applied, if continues { steps } else { k + 1 }, "{label}");
 
-            // Every planned field is classified, as the store says.
+            // Every planned field is classified once, as the store says,
+            // from its first step's old value to its last step's new one.
             let rec = &r.reconciliation;
-            assert_eq!(rec.planned.len(), steps, "{label}");
+            let mut spans: Vec<(Field, Value, Value, usize, usize)> = Vec::new();
+            for (i, (field, from, to)) in r.steps.iter().enumerate() {
+                match spans.iter_mut().find(|s| s.0 == *field) {
+                    Some(span) => {
+                        span.2 = to.clone();
+                        span.4 = i;
+                    }
+                    None => spans.push((*field, from.clone(), to.clone(), i, i)),
+                }
+            }
+            assert_eq!(rec.planned.len(), spans.len(), "{label}");
+            // The last step whose write landed.
+            let landed = if fault.lands() {
+                k as isize
+            } else {
+                k as isize - 1
+            };
             let kb = r.keyboard.lock().unwrap();
-            for (i, ((field, from, to), (classified, state))) in
-                r.steps.iter().zip(&rec.planned).enumerate()
+            for (i, ((field, from, to, first, last), (classified, state))) in
+                spans.iter().zip(&rec.planned).enumerate()
             {
+                let (first, last) = (*first as isize, *last as isize);
                 assert_eq!(field, classified);
                 let now = stored(&kb, *field);
                 let truth = if now == *to {
@@ -164,16 +185,20 @@ fn every_fault_at_every_step_is_classified_and_stops_the_plan() {
                     FieldState::Divergent(now.clone())
                 };
                 assert_eq!(*state, truth, "{label}: step {i}");
-                let expected = if i < k || (continues && i > k) {
+                let k = k as isize;
+                let expected = if last < k || continues {
                     FieldState::Verified
-                } else if i > k {
+                } else if first > k {
                     FieldState::Unchanged
                 } else if fault == StepFault::Overwritten {
                     FieldState::Divergent(now.clone())
-                } else if fault.lands() {
+                } else if landed >= last {
                     FieldState::Verified
-                } else {
+                } else if landed < first {
                     FieldState::Unchanged
+                } else {
+                    // Partway through the macro buffer's steps.
+                    FieldState::Divergent(now.clone())
                 };
                 assert_eq!(*state, expected, "{label}: step {i}");
             }
