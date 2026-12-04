@@ -130,3 +130,20 @@ fn a_backup_that_is_not_the_plans_read_is_refused() {
         "{error}"
     );
 }
+
+#[test]
+fn a_field_only_the_fresh_read_holds_is_an_unplanned_change() {
+    let (approved, snap) = approved_change();
+    let dir = tempfile::tempdir().unwrap();
+    Journal::create(dir.path(), &approved, &snap).unwrap();
+    let mut record = load(dir.path()).unwrap();
+    let field = vile_plan::Field::Key {
+        layer: 9,
+        row: 0,
+        col: 1,
+    };
+    record.header.before.values.remove(&field);
+    let fresh = vile_plan::Image::from_snapshot(&snap).unwrap();
+    let rec = vile_plan::reconcile(&record, Ok(&fresh));
+    assert_eq!(rec.unplanned_changes, vec![field]);
+}

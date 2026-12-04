@@ -121,7 +121,8 @@ pub enum FieldState {
 pub struct Reconciliation {
     /// Every planned field, in step order.
     pub planned: Vec<(Field, FieldState)>,
-    /// Fields outside the plan that differ from the backup: another writer.
+    /// Fields outside the plan that differ from the backup, or that only one
+    /// of the two reads holds: another writer.
     pub unplanned_changes: Vec<Field>,
     /// Steps that had an intent and no outcome in the journal.
     pub in_flight: Vec<usize>,
@@ -173,12 +174,16 @@ pub fn reconcile(record: &Record, fresh: Result<&Image, String>) -> Reconciliati
         })
         .collect();
     let in_plan: std::collections::BTreeSet<Field> = steps.iter().map(|s| s.op.field).collect();
-    let unplanned_changes: Vec<Field> = header
+    let fields: std::collections::BTreeSet<Field> = header
         .before
         .values
-        .iter()
-        .filter(|(f, v)| !in_plan.contains(f) && image.values.get(f) != Some(v))
-        .map(|(f, _)| *f)
+        .keys()
+        .chain(image.values.keys())
+        .copied()
+        .collect();
+    let unplanned_changes: Vec<Field> = fields
+        .into_iter()
+        .filter(|f| !in_plan.contains(f) && image.values.get(f) != header.before.values.get(f))
         .collect();
     let synchronized =
         unplanned_changes.is_empty() && planned.iter().all(|(_, s)| *s == FieldState::Verified);
