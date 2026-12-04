@@ -7,7 +7,8 @@
   import { effectiveTheme, nextThemeMode, readThemeMode, writeThemeMode, type ThemeMode } from "./lib/theme";
   import { neighbor } from "./lib/grid";
   import { emptyMatrixCells, matrixGeometry, readBoardView, writeBoardView, type BoardView } from "./lib/matrix";
-  import { actionFor, isMacPlatform, layerTabName, primaryModifierDown, type Action } from "./lib/keymap";
+  import { actionFor, isMacPlatform, layerTabName, type Action } from "./lib/keymap";
+  import { cycle, entryPoint, mainRegion, regionElements, regionOf, type Focusable, type RegionId } from "./lib/regions";
   import { formatShortcut, matchShortcut, platformOf } from "./lib/shortcuts";
   import { nextStep, readZoom, writeZoom, type ZoomSetting } from "./lib/zoom";
   import { keyboardRange, matrixRange } from "./lib/range";
@@ -68,6 +69,16 @@
   const canvasPanelNames: Record<string, string> = { combos:'Combos', macros:'Macros', tapDances:'Tap dances', keyOverrides:'Key overrides', altRepeat:'Alt repeat' };
   const canvasLedes: Record<string, string> = { combos: 'Press several keys together to send a different key.', macros: 'Send a sequence of keys or text from one key.', tapDances: 'Give one key different actions for tap, hold and double tap.', keyOverrides: "Replace a key when it's pressed with certain modifiers.", altRepeat: 'Choose what the Alt Repeat key sends after each key.' };
   onMount(() => { const useBoard = () => { canvasPanel = false; ui.sideVisible = true; }; const renameMacro = (event: CustomEvent<number>) => { const index = event.detail; rename = { kind: 'macro', index, name: ui.view?.names.macros[index] ?? '' }; }; window.addEventListener('canvas-board-triggers', useBoard); window.addEventListener('canvas-rename-macro', renameMacro as EventListener); return () => { window.removeEventListener('canvas-board-triggers', useBoard); window.removeEventListener('canvas-rename-macro', renameMacro as EventListener); }; });
+  onMount(() => {
+    const remember = (event: FocusEvent) => {
+      const target = event.target;
+      if (!(target instanceof Element)) return;
+      const id = regionOf(target, regionElements(document, canvasPanel));
+      if (id && (target instanceof HTMLElement || target instanceof SVGElement)) remembered.set(id, target);
+    };
+    document.addEventListener('focusin', remember);
+    return () => document.removeEventListener('focusin', remember);
+  });
   let canvasBoardMenu = $state(false);
   const canvasMenuLabels: Record<string, string> = { clearKeys: 'Clear keys', transparentKeys: 'Make transparent', copyKeys: 'Copy', cutKeys: 'Cut', pasteKeys: 'Paste', swapKeys: 'Swap with…', editKey: 'Type keycode…', renameLayer: 'Rename…', copyLayer: 'Copy layer', pasteLayer: 'Paste layer', clearLayer: 'Clear layer', transparentLayer: 'Make layer transparent', swapLayer: 'Swap layer with…', moveLayer: 'Move layer to…', mirrorLeftToRight: 'Mirror left to right', mirrorRightToLeft: 'Mirror right to left', mirrorSwap: 'Swap halves' };
   let viewportWidth = $state(1280);
@@ -408,6 +419,45 @@
     ui.inspectorPaths = [];
     ui.baseTarget = false;
     ui.comboEditing = null;
+  }
+  function showKeymap(): void {
+    canvasPanel = false;
+    ui.inspectorPaths = [];
+    ui.baseTarget = false;
+    ui.comboEditing = null;
+  }
+  function openPanel(panel: Panel): void {
+    switchPanel(panel);
+    ui.sideVisible = true;
+  }
+  // Each region remembers the element last focused inside it, and returns to it.
+  const remembered = new Map<RegionId, Focusable>();
+  function focusRegion(step: 1 | -1): void {
+    const regions = regionElements(document, canvasPanel);
+    let current: RegionId | null = regionOf(document.activeElement, regions) ?? mainRegion(canvasPanel);
+    for (let tries = 0; tries < regions.length; tries++) {
+      const next = cycle(regions, current, step);
+      if (!next) return;
+      const target = entryPoint(next.id, next.el, remembered.get(next.id));
+      if (target) {
+        target.focus();
+        return;
+      }
+      current = next.id;
+    }
+  }
+  function focusMain(): void {
+    void tick().then(() => {
+      const id = mainRegion(canvasPanel);
+      const region = regionElements(document, canvasPanel).find((candidate) => candidate.id === id);
+      if (!region) return;
+      entryPoint(id, region.el, remembered.get(id))?.focus();
+    });
+  }
+  function showWorkspace(n: number): void {
+    if (n === 1) showKeymap();
+    else openPanel(PANELS[n - 2]!);
+    focusMain();
   }
   const inspected = $derived(
     selectedPaths.map((path) => ui.view?.keycodes[path]).filter((key): key is KeycodeView => !!key),
@@ -962,6 +1012,31 @@
       return;
     }
     if (modalOpen()) return;
+    const p = platformOf(navigator.platform);
+    const regionKey = matchShortcut(
+      e,
+      ["nextRegion", "previousRegion", "workspace1", "workspace2", "workspace3", "workspace4", "workspace5", "workspace6"],
+      p,
+    );
+    if (regionKey && ui.view) {
+      e.preventDefault();
+      if (regionKey === "nextRegion") focusRegion(1);
+      else if (regionKey === "previousRegion") focusRegion(-1);
+      else showWorkspace(Number(regionKey.slice(-1)));
+      return;
+    }
+    if (
+      e.key === "Escape" &&
+      ui.mode === "normal" &&
+      !(e.target instanceof Element && e.target.closest("input,textarea,select,[contenteditable]"))
+    ) {
+      const here = regionOf(document.activeElement, regionElements(document, canvasPanel));
+      if (here && here !== mainRegion(canvasPanel)) {
+        e.preventDefault();
+        focusMain();
+        return;
+      }
+    }
     const target = e.target;
     if (target instanceof Element) {
       if (target.closest("[role=dialog],input,textarea,select,[contenteditable]")) return;
@@ -971,7 +1046,7 @@
         control &&
         !target.closest("[data-key-id]") &&
         !e.key.startsWith("Arrow") &&
-        (!primaryModifierDown(e, navigator.platform) || !["s", "o", "k", "z", "=", "+", "-", "_", "0"].includes(e.key.toLowerCase()))
+        !matchShortcut(e, ["open", "save", "saveAs", "undo", "redo", "palette", "zoomIn", "zoomOut", "zoomFit"], p)
       )
         return;
     }
@@ -1001,6 +1076,7 @@
       return;
     }
     if (action.kind === "layer") {
+      if (canvasPanel) return;
       if (action.layer < (ui.view?.layerCount ?? 0)) selectLayer(action.layer);
       return;
     }
@@ -1135,7 +1211,7 @@
       dismissInteraction(true);
   }}
 >
-  <header class="toolbar canvas-toolbar">
+  <header class="toolbar canvas-toolbar" data-region="toolbar">
     <strong class="brand">vile<span class="brand-dot">.</span></strong>
     <div class="document-title" title={keyboardTitle}><Icon name="file"/><span>{ui.view?.path?.split(/[\\/]/).pop() || (ui.view?.keyboard ? keyboardName : 'No layout open')}</span><span class="document-type">{ui.view && !ui.view.path && ui.view.keyboard ? 'Read from keyboard' : 'Vial layout'}</span></div>
     <div class="history-actions">
@@ -1156,9 +1232,9 @@
   {#if ui.view && ui.view.board}
     <div class="canvas-context">
       <div class="context-actions">
-        <nav class="workspace-switcher" aria-label="Workspace panels">
-          <button class:active={!canvasPanel} aria-pressed={!canvasPanel} onclick={() => { canvasPanel = false; ui.inspectorPaths = []; ui.baseTarget = false; ui.comboEditing = null; }}>Keymap</button>
-          {#each PANELS as panel}<button class:active={canvasPanel && ui.panel === panel} aria-pressed={canvasPanel && ui.panel === panel} onclick={() => { switchPanel(panel as Panel); ui.sideVisible = true; }}>{canvasPanelNames[panel]}</button>{/each}
+        <nav class="workspace-switcher" aria-label="Workspace panels" data-region="workspaces">
+          <button class:active={!canvasPanel} aria-pressed={!canvasPanel} onclick={showKeymap}>Keymap</button>
+          {#each PANELS as panel}<button class:active={canvasPanel && ui.panel === panel} aria-pressed={canvasPanel && ui.panel === panel} onclick={() => openPanel(panel as Panel)}>{canvasPanelNames[panel]}</button>{/each}
         </nav>
       </div>
     </div>
@@ -1166,7 +1242,7 @@
       class="workspace" class:feature-workspace={canvasPanel} data-workspace={canvasPanel ? ui.panel : "keymap"}
       bind:this={workspaceEl}
     >
-      <main class="board" class:hidden={canvasPanel}>
+      <main class="board" class:hidden={canvasPanel} data-region="board">
         <div class="board-heading"><div><span class="canvas-eyebrow">Layer {ui.layer}</span><div class="layer-title"><h2>{ui.view.names.layers[ui.layer] || 'Layer ' + ui.layer}</h2><button class="icon-button layer-rename" aria-label="Rename layer" title="Rename layer" onclick={() => (rename = { kind: "layer", index: ui.layer, name: ui.view?.names.layers[ui.layer] ?? "" })}><Icon name="pencil" size={14} /></button></div></div><div class="canvas-layer-switcher">      <LayerBar
       layerCount={ui.view.layerCount}
       current={ui.layer}
@@ -1257,7 +1333,7 @@
               />{/each}
           </details>{/if}
       </main>
-      <div class="floating-picker-host" class:hidden={canvasPanel && !activeFeaturePath.length}><Picker view={ui.view} onchoose={assign} choosingBase={ui.baseTarget} target={targetLabel} /></div>
+      <div class="floating-picker-host" class:hidden={canvasPanel && !activeFeaturePath.length} data-region="picker"><Picker view={ui.view} onchoose={assign} choosingBase={ui.baseTarget} target={targetLabel} /></div>
       {#if !canvasPanel && !inspectorCollapsed}<div class="inspector-edge" style:right={`${sideWidth + 16 - 4}px`}><ResizeHandle
             orientation="vertical"
             label="Resize editor panel"
@@ -1269,6 +1345,7 @@
           /></div>{/if}
       <aside
         bind:this={asideEl}
+        data-region="inspector"
         class:hidden={!ui.sideVisible}
         class:floating-card={!canvasPanel}
         class:collapsed={!canvasPanel && inspectorCollapsed}

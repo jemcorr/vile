@@ -56,6 +56,10 @@ describe("shortcut registry", () => {
     expect(formatShortcut("redo", "Win32")).toBe("Ctrl+Shift+Z");
     expect(formatShortcut("zoomOut", "MacIntel")).toBe("⌘−");
     expect(formatShortcut("clearKeys", "MacIntel")).toBe("Delete");
+    expect(formatShortcut("nextRegion", "MacIntel")).toBe("⌃Tab");
+    expect(formatShortcut("nextRegion", "Linux x86_64")).toBe("Ctrl+Tab");
+    expect(formatShortcut("previousRegion", "Win32")).toBe("Ctrl+Shift+Tab");
+    expect(formatShortcut("workspace3", "MacIntel")).toBe("⌘3");
   });
 
   it("matches nothing for Ctrl+Alt+S on Linux", () => {

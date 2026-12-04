@@ -1649,3 +1649,101 @@ describe("keyboard navigation fixes", () => {
     expect(ui.selection).toEqual(["r0c0"]);
   });
 });
+
+describe("regions", () => {
+  // Region keys dispatch on the focused element and bubble to the window, as real key presses do.
+  function press(init: KeyboardEventInit, target: EventTarget = document.activeElement ?? document.body): void {
+    target.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init }));
+  }
+  function keyEl(id: string): SVGElement {
+    const found = document.querySelector<SVGElement>(`[data-key-id="${id}"]`);
+    if (!found) throw new Error(`Key missing: ${id}`);
+    return found;
+  }
+  async function mountKeymap(): Promise<void> {
+    app = mount(App, { target: document.body });
+    await settle();
+  }
+
+  it("Ctrl+Tab moves from the board key to the inspector", async () => {
+    await mountKeymap();
+    keyEl("r0c0").focus();
+    press({ key: "Tab", ctrlKey: true });
+    await settle();
+    expect(document.activeElement?.closest("aside")).not.toBeNull();
+  });
+
+  it("Ctrl+Shift+Tab moves from the board key to the layer ribbon", async () => {
+    await mountKeymap();
+    keyEl("r0c0").focus();
+    press({ key: "Tab", ctrlKey: true, shiftKey: true });
+    await settle();
+    expect(document.activeElement?.closest(".canvas-layer-switcher")).not.toBeNull();
+  });
+
+  it("returns to the element last focused in a region", async () => {
+    await mountKeymap();
+    keyEl("r0c1").focus();
+    press({ key: "Tab", ctrlKey: true });
+    await settle();
+    expect(document.activeElement?.closest("aside")).not.toBeNull();
+    press({ key: "Tab", ctrlKey: true, shiftKey: true });
+    await settle();
+    // r0c0 holds the roving tab stop, so landing on r0c1 proves the remembered element was used.
+    expect(document.activeElement).toBe(keyEl("r0c1"));
+  });
+
+  it("Escape on an inspector control focuses the board's tab stop", async () => {
+    await mountKeymap();
+    const inspectorButton = document.querySelector<HTMLButtonElement>("aside button")!;
+    inspectorButton.focus();
+    press({ key: "Escape" }, inspectorButton);
+    await settle();
+    expect(document.activeElement).toBe(document.querySelector('[data-key-id][tabindex="0"]'));
+  });
+
+  it("Ctrl+3 opens Macros and focuses a slot", async () => {
+    const withMacros = view();
+    withMacros.macros = [
+      { index: 0, actions: [{ kind: "text", keys: [], text: "a", delay: 0 }] },
+      { index: 1, actions: [] },
+    ];
+    withMacros.macroBytes = 2;
+    fake.getView.mockResolvedValue(withMacros);
+    await mountKeymap();
+    press({ key: "3", ctrlKey: true }, document.body);
+    await settle();
+    expect(document.querySelector(".workspace")?.getAttribute("data-workspace")).toBe("macros");
+    expect(document.activeElement?.classList.contains("slot-cell")).toBe(true);
+  });
+
+  it("Ctrl+Tab does not leave an open rename dialog", async () => {
+    await mountKeymap();
+    document.querySelector<HTMLButtonElement>("button[aria-label='Rename layer']")!.click();
+    await settle();
+    const dialog = document.querySelector('[aria-modal="true"]');
+    expect(dialog).not.toBeNull();
+    press({ key: "Tab", ctrlKey: true });
+    await settle();
+    expect(dialog!.contains(document.activeElement)).toBe(true);
+  });
+
+  it("a digit does not change the layer in a feature workspace", async () => {
+    const layered = view();
+    layered.layerCount = 3;
+    layered.layers = [layered.layers[0]!, layered.layers[0]!, layered.layers[0]!];
+    fake.getView.mockResolvedValue(layered);
+    await mountKeymap();
+    press({ key: "1" }, document.body);
+    await settle();
+    expect(ui.layer).toBe(1);
+    press({ key: "0" }, document.body);
+    await settle();
+    press({ key: "2", ctrlKey: true }, document.body);
+    await settle();
+    expect(ui.panel).toBe("combos");
+    press({ key: "1" }, document.body);
+    await settle();
+    expect(ui.layer).toBe(0);
+  });
+});

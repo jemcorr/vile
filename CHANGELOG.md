@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+### Added
+
+- ⌃Tab and ⌃⇧Tab (Ctrl+Tab, Ctrl+Shift+Tab) move between areas of the
+  window and return to the last focused control in each. Escape goes back to
+  the board or slot list. ⌘1–⌘6 (Ctrl+1–Ctrl+6) switch workspace. Digits
+  change layers only in Keymap.
+
 ### Fixed
 
 - Keys no longer edit the layout while a dialog is open, including while a
