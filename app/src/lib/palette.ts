@@ -45,14 +45,31 @@ export const COMMANDS: PaletteCommand[] = [
   { id: "restartToUpdate", title: "Restart to update", arg: "none" },
   { id: "autoUpdatesOff", title: "Updates: turn off automatic checks", arg: "none" },
   { id: "autoUpdatesOn", title: "Updates: turn on automatic checks", arg: "none" },
+  { id: "panelKeymap", title: "Panel: keymap", arg: "none" },
+  { id: "themeSystem", title: "Theme: follow system", arg: "none" },
+  { id: "themeLight", title: "Theme: light", arg: "none" },
+  { id: "themeDark", title: "Theme: dark", arg: "none" },
+  { id: "viewKeyboard", title: "View: keyboard layout", arg: "none" },
+  { id: "viewMatrix", title: "View: matrix", arg: "none" },
+  { id: "toggleInspector", title: "View: show or hide the inspector", arg: "none" },
+  { id: "goToLayer", title: "Layer: go to…", arg: "layer" },
+  { id: "findKeycode", title: "Find a keycode", arg: "none" },
+  { id: "shortcuts", title: "Help: keyboard shortcuts", arg: "none" },
 ];
 
-/** Update and journal commands work without a layout, so they never get the "Open a layout first" reason. */
-const UPDATE_COMMANDS = new Set([
+/**
+ * Commands that work without a layout, so they never get the "Open a layout first" reason:
+ * update and journal commands, theme commands, and the keyboard shortcut help.
+ */
+const NO_LAYOUT_COMMANDS = new Set([
   "checkUpdates",
   "restartToUpdate",
   "autoUpdatesOff",
   "autoUpdatesOn",
+  "themeSystem",
+  "themeLight",
+  "themeDark",
+  "shortcuts",
 ]);
 
 COMMANDS.push(
@@ -83,7 +100,7 @@ export function commandReason(
   } | null,
   hasSelection: boolean,
 ): string {
-  if (id === "open" || id === "openKeyboard" || id === "cleanJournals" || UPDATE_COMMANDS.has(id)) return "";
+  if (id === "open" || id === "openKeyboard" || id === "cleanJournals" || NO_LAYOUT_COMMANDS.has(id)) return "";
   if (!view) return "Open a layout first";
   if (id === "diffDevice" && !view.keyboard) return "Read the keyboard first";
   if (id === "undo" && !view.canUndo) return "Nothing to undo";

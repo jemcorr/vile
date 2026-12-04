@@ -68,6 +68,25 @@ describe("shortcut registry", () => {
     expect(formatShortcut("selectAll", "MacIntel")).toBe("⌘A");
     expect(formatShortcut("selectAll", "Linux x86_64")).toBe("Ctrl+A");
     expect(shortcut("selectAll").label).toBe("Select all");
+    expect(formatShortcut("findKeycode", "MacIntel")).toBe("⌘F");
+    expect(formatShortcut("findKeycode", "Linux x86_64")).toBe("Ctrl+F");
+    expect(formatShortcut("shortcuts", "MacIntel")).toBe("⌘/");
+    expect(formatShortcut("shortcuts", "Win32")).toBe("Ctrl+/");
+    expect(shortcut("findKeycode")).toMatchObject({ label: "Find a keycode", inText: true, scope: "global" });
+    expect(shortcut("shortcuts").label).toBe("Keyboard shortcuts");
+  });
+
+  it("matches Cmd+F and Ctrl+/ on their platforms only", () => {
+    const cmdF: KeyLike = { key: "f", metaKey: true, ctrlKey: false, shiftKey: false, altKey: false };
+    const ctrlF: KeyLike = { key: "f", metaKey: false, ctrlKey: true, shiftKey: false, altKey: false };
+    const cmdSlash: KeyLike = { key: "/", metaKey: true, ctrlKey: false, shiftKey: false, altKey: false };
+    const ctrlSlash: KeyLike = { key: "/", metaKey: false, ctrlKey: true, shiftKey: false, altKey: false };
+    expect(matchShortcut(cmdF, ids, "mac")).toBe("findKeycode");
+    expect(matchShortcut(ctrlF, ids, "mac")).toBeNull();
+    expect(matchShortcut(ctrlF, ids, "other")).toBe("findKeycode");
+    expect(matchShortcut(cmdSlash, ids, "mac")).toBe("shortcuts");
+    expect(matchShortcut(ctrlSlash, ids, "other")).toBe("shortcuts");
+    expect(matchShortcut(ctrlSlash, ids, "mac")).toBeNull();
   });
 
   it("matches nothing for Ctrl+Alt+S on Linux", () => {

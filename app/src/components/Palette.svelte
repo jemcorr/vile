@@ -9,6 +9,7 @@
   import { ui } from "../lib/state.svelte";
   import { updateReason } from "../lib/updater.svelte";
   import { focusScope } from "../lib/focus";
+  import { formatShortcut } from "../lib/shortcuts";
 
   interface Props {
     layerCount: number;
@@ -24,15 +25,33 @@
   let active = $state(0);
   let error = $state("");
   let input: HTMLInputElement | undefined = $state();
+  let notice = $state("");
 
   const list = $derived(filterCommands(query));
+  const activeId = $derived(list[active]?.id);
 
   $effect(() => {
     void stage;
     input?.focus();
   });
 
+  // Keeps the active row visible while arrow keys move it. jsdom has no scrollIntoView.
+  $effect(() => {
+    const id = list[active]?.id;
+    if (id === undefined) return;
+    document.getElementById(`palette-option-${id}`)?.scrollIntoView?.({ block: "nearest" });
+  });
+
+  function reasonOf(command: PaletteCommand): string {
+    return updateReason(command.id) || commandReason(command.id, ui.view, ui.selection.length > 0);
+  }
+
   function choose(command: PaletteCommand): void {
+    const reason = reasonOf(command);
+    if (reason) {
+      notice = reason;
+      return;
+    }
     if (command.arg === "none") {
       onrun(command.id, null);
       return;
@@ -63,9 +82,11 @@
     if (stage === "command") {
       if (e.key === "ArrowDown") {
         e.preventDefault();
+        notice = "";
         active = Math.max(Math.min(active + 1, list.length - 1), 0);
       } else if (e.key === "ArrowUp") {
         e.preventDefault();
+        notice = "";
         active = Math.max(active - 1, 0);
       } else if (e.key === "Enter") {
         e.preventDefault();
@@ -92,23 +113,36 @@
       <input
         bind:this={input}
         bind:value={query}
-        oninput={() => (active = 0)}
+        oninput={() => {
+          active = 0;
+          notice = "";
+        }}
         onkeydown={keydown}
         type="text"
         spellcheck="false"
         autocomplete="off"
         aria-label="command"
         placeholder="Type a command"
+        role="combobox"
+        aria-expanded="true"
+        aria-controls="palette-list"
+        aria-activedescendant={activeId ? `palette-option-${activeId}` : undefined}
       />
-      <ul>
+      {#if notice !== ""}
+        <p class="palette-notice" role="alert">{notice}</p>
+      {/if}
+      <ul id="palette-list" role="listbox" aria-label="Commands">
         {#each list as command, i (command.id)}
-          {@const disabledReason =
-            updateReason(command.id) || commandReason(command.id, ui.view, ui.selection.length > 0)}
-          <li>
+          {@const disabledReason = reasonOf(command)}
+          <li role="presentation">
             <button
               type="button"
+              role="option"
+              id={`palette-option-${command.id}`}
               class:active={i === active}
-              disabled={!!disabledReason}
+              aria-selected={i === active}
+              aria-disabled={!!disabledReason}
+              tabindex="-1"
               title={disabledReason}
               aria-describedby={disabledReason ? `palette-reason-${command.id}` : undefined}
               onclick={() => choose(command)}
@@ -122,6 +156,7 @@
           </li>
         {/each}
       </ul>
+      <p class="palette-footer">All shortcuts · <kbd>{formatShortcut("shortcuts", navigator.platform)}</kbd></p>
     {:else}
       <p class="chosen">{chosen?.title ?? ""}</p>
       <input
@@ -191,7 +226,7 @@
     color: inherit;
     cursor: pointer;
   }
-  ul button:disabled {
+  ul button[aria-disabled="true"] {
     color: var(--muted);
     cursor: default;
     opacity: 1;
@@ -230,15 +265,20 @@
   ul button.active {
     background: var(--selected);
   }
-  ul button:disabled.active {
+  ul button[aria-disabled="true"].active {
     color: color-mix(in srgb, var(--muted) 50%, var(--fg));
   }
-  ul button:disabled.active .command-reason {
+  ul button[aria-disabled="true"].active .command-reason {
     color: inherit;
   }
   .chosen {
     margin: 0;
     font-weight: 600;
+  }
+  .palette-footer {
+    margin: 0;
+    color: var(--muted);
+    font-size: 0.82em;
   }
   p[role="alert"] {
     color: var(--changed);

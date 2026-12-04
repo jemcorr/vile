@@ -1896,3 +1896,52 @@ describe("board and editor keys", () => {
     expect(ui.mode).toBe("normal");
   });
 });
+
+describe("palette view, theme and layer commands", () => {
+  afterEach(() => {
+    localStorage.removeItem("vile.theme");
+    document.documentElement.removeAttribute("data-theme");
+  });
+
+  it("switches the board to the matrix from the palette", async () => {
+    app = mount(App, { target: document.body });
+    await settle();
+    expect(button("Matrix").getAttribute("aria-pressed")).toBe("false");
+    await runCommand("View: matrix");
+    expect(button("Matrix").getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("sets the dark theme from the palette and stores it", async () => {
+    localStorage.removeItem("vile.theme");
+    app = mount(App, { target: document.body });
+    await settle();
+    await runCommand("Theme: dark");
+    expect(localStorage.getItem("vile.theme")).toBe("dark");
+    expect(document.documentElement.dataset.theme).toBe("dark");
+  });
+
+  it("goes to a layer from the palette with its number", async () => {
+    fake.getView.mockResolvedValue(threeLayers());
+    app = mount(App, { target: document.body });
+    await settle();
+    await runCommand("Layer: go to");
+    const layerInput = document.querySelector<HTMLInputElement>('input[aria-label="layer"]')!;
+    expect(layerInput).not.toBeNull();
+    typeName(layerInput, "2");
+    layerInput.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    await settle();
+    expect(ui.layer).toBe(2);
+  });
+
+  it("Ctrl+F on the board asks for the keycode finder and suppresses the default", async () => {
+    app = mount(App, { target: document.body });
+    await settle();
+    const dispatch = vi.spyOn(window, "dispatchEvent");
+    const event = new KeyboardEvent("keydown", { key: "f", ctrlKey: true, bubbles: true, cancelable: true });
+    document.querySelector<SVGElement>('[data-key-id="r0c0"]')!.dispatchEvent(event);
+    await settle();
+    expect(event.defaultPrevented).toBe(true);
+    expect(dispatch.mock.calls.some(([e]) => (e as Event).type === "canvas-find-keycode")).toBe(true);
+    dispatch.mockRestore();
+  });
+});

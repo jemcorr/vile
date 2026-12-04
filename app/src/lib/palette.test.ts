@@ -91,3 +91,44 @@ describe("update commands", () => {
     expect(commandReason("save", null, false)).toBe("Open a layout first");
   });
 });
+
+describe("view, theme and help commands", () => {
+  const expected: [string, string, "none" | "layer"][] = [
+    ["panelKeymap", "Panel: keymap", "none"],
+    ["themeSystem", "Theme: follow system", "none"],
+    ["themeLight", "Theme: light", "none"],
+    ["themeDark", "Theme: dark", "none"],
+    ["viewKeyboard", "View: keyboard layout", "none"],
+    ["viewMatrix", "View: matrix", "none"],
+    ["toggleInspector", "View: show or hide the inspector", "none"],
+    ["goToLayer", "Layer: go to…", "layer"],
+    ["findKeycode", "Find a keycode", "none"],
+    ["shortcuts", "Help: keyboard shortcuts", "none"],
+  ];
+
+  it("lists each new command with its exact title and argument", () => {
+    for (const [id, title, arg] of expected) {
+      expect(COMMANDS.find((command) => command.id === id)).toMatchObject({ id, title, arg });
+    }
+  });
+
+  it("works without a layout for theme and shortcut help only", () => {
+    expect(commandReason("themeSystem", null, false)).toBe("");
+    expect(commandReason("themeLight", null, false)).toBe("");
+    expect(commandReason("themeDark", null, false)).toBe("");
+    expect(commandReason("shortcuts", null, false)).toBe("");
+    expect(commandReason("viewMatrix", null, false)).toBe("Open a layout first");
+    expect(commandReason("goToLayer", null, false)).toBe("Open a layout first");
+    expect(commandReason("findKeycode", null, false)).toBe("Open a layout first");
+  });
+
+  it("labels find and shortcut help from the registry", () => {
+    updateShortcutLabels("MacIntel");
+    expect(COMMANDS.find((command) => command.id === "findKeycode")?.shortcut).toBe("⌘F");
+    expect(COMMANDS.find((command) => command.id === "shortcuts")?.shortcut).toBe("⌘/");
+    updateShortcutLabels("Win32");
+    expect(COMMANDS.find((command) => command.id === "findKeycode")?.shortcut).toBe("Ctrl+F");
+    expect(COMMANDS.find((command) => command.id === "shortcuts")?.shortcut).toBe("Ctrl+/");
+    updateShortcutLabels("MacIntel");
+  });
+});

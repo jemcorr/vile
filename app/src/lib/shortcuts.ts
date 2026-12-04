@@ -260,6 +260,22 @@ export const SHORTCUT_LIST: Shortcut[] = [
     mac: [{ key: "a", primary: true }],
     other: [{ key: "a", primary: true }],
   },
+  {
+    id: "findKeycode",
+    label: "Find a keycode",
+    scope: "global",
+    inText: true,
+    mac: [{ key: "f", primary: true }],
+    other: [{ key: "f", primary: true }],
+  },
+  {
+    id: "shortcuts",
+    label: "Keyboard shortcuts",
+    scope: "global",
+    inText: true,
+    mac: [{ key: "/", primary: true }],
+    other: [{ key: "/", primary: true }],
+  },
 ];
 
 export function shortcut(id: string): Shortcut {

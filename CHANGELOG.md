@@ -24,6 +24,10 @@
   key's menu. In the feature editors, Enter on the active key field types a
   keycode and Delete clears it. Choosing combo triggers on the board starts
   with focus on a key, and Done or Escape returns to that combo's slot.
+- ⌘F (Ctrl+F) opens the all-keycodes search, and Escape returns to where you
+  were. The command palette gains commands for the Keymap panel, theme, board
+  view, the inspector and going to a layer. It scrolls to the highlighted
+  command, and a command that cannot run says why instead of closing.
 
 ### Fixed
 

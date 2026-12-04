@@ -905,6 +905,39 @@
       notify(id === "autoUpdatesOn" ? "Automatic update checks are on" : "Automatic update checks are off");
       return;
     }
+    if (id === "panelKeymap") {
+      showKeymap();
+      return;
+    }
+    if (id === "themeSystem" || id === "themeLight" || id === "themeDark") {
+      themeMode = id === "themeSystem" ? "system" : id === "themeLight" ? "light" : "dark";
+      writeThemeMode(themeMode);
+      return;
+    }
+    if (id === "viewKeyboard" || id === "viewMatrix") {
+      setBoardView(id === "viewKeyboard" ? "keyboard" : "matrix");
+      return;
+    }
+    if (id === "toggleInspector") {
+      if (canvasPanel) showKeymap();
+      setInspectorCollapsed(!inspectorCollapsed);
+      return;
+    }
+    if (id === "goToLayer") {
+      if (arg !== null && arg < (ui.view?.layerCount ?? 0)) {
+        if (canvasPanel) showKeymap();
+        selectLayer(arg);
+      }
+      return;
+    }
+    if (id === "findKeycode") {
+      window.dispatchEvent(new Event("canvas-find-keycode"));
+      return;
+    }
+    if (id === "shortcuts") {
+      notify("Keyboard shortcuts arrive in the next step");
+      return;
+    }
     if (id === "exportPng" && ui.view) {
       const view = ui.view;
       busy = true;
@@ -1043,6 +1076,12 @@
     }
     if (modalOpen()) return;
     const p = platformOf(navigator.platform);
+    // Find works from text fields too. Its default (the WebView find bar) is suppressed here.
+    if (ui.view && matchShortcut(e, ["findKeycode"], p) === "findKeycode") {
+      e.preventDefault();
+      void command("findKeycode");
+      return;
+    }
     const regionKey = matchShortcut(
       e,
       ["nextRegion", "previousRegion", "workspace1", "workspace2", "workspace3", "workspace4", "workspace5", "workspace6"],
