@@ -1,5 +1,43 @@
 # Changelog
 
+## [Unreleased]
+
+vile now talks to Vial keyboards over USB: it reads a keyboard's whole
+configuration and writes changes back, with a backup journal for every write.
+Writes are tested on the firmware harness, the simulator, and one real board
+(a Corne v4.1 RP2040); other boards are covered by the harness and simulator
+only.
+
+### Added
+
+- Open a layout straight from a connected keyboard, or compare an open file
+  with the keyboard (`d7a6dbd`, `33cee4a`, `8788505`).
+- Write to keyboard: review the planned changes, approve, and vile writes them
+  one by one, reads everything back, and reports whether the keyboard holds
+  the layout. Covers keys, combos, tap dances, key overrides, alternate repeat
+  keys, QMK settings, encoders, layout options and macros (`c5379db`,
+  `92d9d72`).
+- Changes that need the keyboard unlocked (macros, and firmware or reset keys
+  such as `QK_BOOT`) ask you to hold the unlock keys, then lock the keyboard
+  again (`5507397`, `9e722b5`).
+- Every write keeps a journal with a backup, so it can be undone even after a
+  write cut off mid-way. "Clean up journals…" in the command menu moves old
+  journals to the Trash (`e282174`, `59777f0`).
+- Command line: `vile device list`, `read`, `compare`, `apply` and `restore`.
+  `apply` writes only the sections named with `--sections` (`9cb78d4`,
+  `d3e3bcf`, `8ffc236`, `c5a90b9`).
+- Macro and tap dance editors show a small keyboard with the keys that use the
+  slot (`3cbe074`).
+- A pencil beside the layer name renames the layer (`7a8b514`).
+
+### Fixed
+
+- After a write, the layout counts as saved once the keyboard holds it
+  (`65888b8`).
+- Enter picks the highlighted result in keycode search and the picker
+  (`ec596d5`, `10d4e6d`).
+- Encoder directions are labelled the right way round (`d4b2667`).
+
 ## [0.4.0] - 2026-11-15
 
 0.3.1 and older cannot update themselves. Install 0.4.0 once from this release;
