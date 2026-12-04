@@ -12,3 +12,6 @@
 /docs/vial-replacement-roadmap.md
 /CLAUDE.local.md
 /USER_GUIDE.local.md
+
+# Fetched GPL firmware sources for the test-only vile-fw crate.
+/.cache
