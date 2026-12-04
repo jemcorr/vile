@@ -27,6 +27,14 @@ pub fn backend() -> Result<Box<dyn DeviceBackend>> {
     if let Ok(spec) = std::env::var("VILE_SIM") {
         return sim_backend(&spec);
     }
+    // Without the sim feature, VILE_SIM must not fall through to real HID:
+    // a rehearsal meant for the simulator would reach a real keyboard.
+    #[cfg(not(feature = "sim"))]
+    if std::env::var_os("VILE_SIM").is_some() {
+        bail!(
+            "VILE_SIM is set, but this vile was built without the sim feature; rebuild with --features sim, or unset VILE_SIM to use real keyboards"
+        );
+    }
     Ok(Box::new(
         HidBackend::new().map_err(|e| anyhow!("cannot start HID: {e}"))?,
     ))
