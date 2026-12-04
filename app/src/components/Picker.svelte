@@ -4,6 +4,7 @@
   import type { KeycodeView, SearchHitDto, KeyParts, ViewModel } from "../lib/types";
   import { startPointerDrag, suppressDragClick } from "../lib/pointer-drag.svelte";
   import { createPendingTracker } from "../lib/pending";
+  import { roving } from "../lib/roving";
   import Modifiers from "./Modifiers.svelte";
   let {
     view,
@@ -67,10 +68,23 @@
   let floatingRoot: HTMLElement;
   let searchInput = $state<HTMLInputElement>();
   let floatingTrigger: HTMLButtonElement | null = null;
+  let returnFocus: HTMLElement | SVGElement | null = null;
   const shortCategories: Record<string,string> = { 'Numbers and F-keys':'Numbers', 'Modifiers':'Mods' };
   function hidePicker(restore = false): void {
     floatingOpen = false;
-    if (restore) floatingTrigger?.focus();
+    if (restore) {
+      if (returnFocus?.isConnected) returnFocus.focus();
+      else floatingTrigger?.focus();
+    }
+    returnFocus = null;
+  }
+  function windowKeydown(e: KeyboardEvent): void {
+    if (e.key !== 'Escape' || !floatingOpen) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    // Escape inside the results grid returns to the search input and keeps the popup open.
+    if (floatingRoot?.querySelector('.results')?.contains(document.activeElement)) { searchInput?.focus(); return; }
+    hidePicker(true);
   }
   function positionPicker(): void {
     if (!floatingOpen || !floatingTrigger) return;
@@ -86,6 +100,7 @@
   }
   async function showPicker(next: string, trigger: HTMLButtonElement): Promise<void> {
     if (floatingOpen && (next === 'Search' ? floatingSearching : !floatingSearching && category === next) && trigger === floatingTrigger) { hidePicker(); return; }
+    returnFocus = null;
     floatingTrigger = trigger;
     floatingAnchor = trigger.dataset.category || 'Search';
     floatingSearching = next === 'Search';
@@ -98,6 +113,20 @@
   }
   onMount(() => {
     const open = () => void showPicker('Basic', floatingRoot.querySelector('button[data-category="Basic"]')!);
+    const findKeycode = () => {
+      if (floatingOpen && floatingSearching) {
+        searchInput?.focus();
+        searchInput?.select();
+        return;
+      }
+      const active = document.activeElement;
+      // From inside the popup, keep where the user came from before it opened.
+      const previous = returnFocus;
+      void showPicker('Search', floatingRoot.querySelector<HTMLButtonElement>('button.finder-search')!);
+      returnFocus = active && floatingRoot.contains(active)
+        ? previous
+        : active instanceof HTMLElement || active instanceof SVGElement ? active : null;
+    };
     const observer = new ResizeObserver(positionPicker);
     const board = document.querySelector('.board');
     if (board) observer.observe(board);
@@ -105,11 +134,13 @@
     if (workspace) observer.observe(workspace);
     observer.observe(floatingRoot);
     window.addEventListener('canvas-find-key', open);
+    window.addEventListener('canvas-find-keycode', findKeycode);
     window.addEventListener('resize', positionPicker);
     window.addEventListener('scroll', positionPicker, true);
     return () => {
       observer.disconnect();
       window.removeEventListener('canvas-find-key', open);
+      window.removeEventListener('canvas-find-keycode', findKeycode);
       window.removeEventListener('resize', positionPicker);
       window.removeEventListener('scroll', positionPicker, true);
     };
@@ -158,21 +189,20 @@
   const visible = $derived(
     hits.filter((hit) => hit.complete && (floatingSearching || hit.category === category)),
   );
-  // While searching, Enter picks the highlighted result: the first one until
-  // the arrow keys move it.
+  // Enter picks the highlighted tile: the first one until the arrow keys move it.
   let highlight = $state(0);
   $effect(() => {
     void query;
-    void visible;
+    void ordered;
     highlight = 0;
   });
   function searchKeydown(e: KeyboardEvent): void {
-    if (!query.trim() || !visible.length) return;
+    if (building || !ordered.length) return;
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();
       const step = e.key === "ArrowDown" ? 1 : -1;
-      highlight = Math.min(Math.max(highlight + step, 0), visible.length - 1);
-      const name = visible[highlight]!.name;
+      highlight = Math.min(Math.max(highlight + step, 0), ordered.length - 1);
+      const name = ordered[highlight]!.name;
       queueMicrotask(() =>
         floatingRoot
           ?.querySelector<HTMLElement>(`.results .tile[data-hit="${CSS.escape(name)}"]`)
@@ -180,7 +210,7 @@
       );
     } else if (e.key === "Enter") {
       e.preventDefault();
-      const hit = visible[highlight];
+      const hit = ordered[highlight];
       if (hit) void choose(hit);
     }
   }
@@ -196,6 +226,8 @@
     }
     return [...groups].map(([name, hits]) => ({ name, hits }));
   });
+  // The tiles in DOM order, which is the order the arrow keys walk.
+  const ordered = $derived(sections.flatMap((s) => s.hits));
   const building = $derived(!floatingSearching && !query.trim() && (category === "Layers" || category === "Modifiers"));
   $effect(() => {
     const kind = buildKind;
@@ -267,10 +299,10 @@
 
 <svelte:window
   onpointerdown={(e) => { if (floatingOpen && e.target instanceof Node && !floatingRoot?.contains(e.target)) hidePicker(); }}
-  onkeydown={(e) => { if (e.key === 'Escape' && floatingOpen) { e.preventDefault(); e.stopImmediatePropagation(); hidePicker(true); } }}
+  onkeydown={windowKeydown}
 />
 <section class="floating-picker" bind:this={floatingRoot} data-picker-open={floatingOpen} aria-label="Key finder">
-  <nav class="floating-category-bar" aria-label="Keycode categories">
+  <nav class="floating-category-bar" aria-label="Keycode categories" use:roving={{ selector: "button", orientation: "horizontal", wrap: true }}>
     <button class="finder-search" class:active={floatingOpen && floatingAnchor === 'Search'} aria-label="Search all keycodes" aria-expanded={floatingOpen && floatingAnchor === 'Search'} aria-controls="floating-keycodes" title="Search all keys, names and aliases" onclick={(e) => void showPicker('Search',e.currentTarget)}><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/></svg></button>
     <span class="category-divider"></span>
     {#each categories as name}<button data-category={name} class:active={floatingOpen && floatingAnchor === name} aria-expanded={floatingOpen && floatingAnchor === name} aria-controls="floating-keycodes" title={name === 'Numbers and F-keys' ? 'Numbers and function keys' : name === 'Modifiers' ? 'Modifiers, mod-tap and modifier builders' : name === 'Layers' ? 'Layer keys and layer-tap builders' : name} onclick={(e) => void showPicker(name,e.currentTarget)}>{shortCategories[name] || name}</button>{/each}
@@ -348,7 +380,7 @@
   {#if !searching && !error && visible.length === 0}<p>
       {#if floatingSearching}No matching keycodes. Try a name, alias, or wire code.{:else}No matches in {category}. <button type="button" class="search-all" onclick={() => (floatingSearching = true)}>Search all keycodes</button>{/if}
     </p>{/if}
-  <div class="results">
+  <div class="results" use:roving={{ selector: ".tile", orientation: "grid", wrap: false, current: () => floatingRoot?.querySelector<HTMLElement>(".results .tile.highlighted") ?? null }}>
     {#each sections as section (section.name)}
       <section class="key-group" aria-label={section.name || "Search results"}>
         {#if section.name}<h3>{section.name}</h3>{/if}
@@ -356,7 +388,7 @@
           {#each section.hits as hit (hit.name)}<button
               class="tile"
               data-hit={hit.name}
-              class:highlighted={query.trim() !== "" && visible[highlight] === hit}
+              class:highlighted={ordered[highlight] === hit}
               class:no-key={hit.code === 0}
               class:transparent-key={hit.code === 1}
               class:word-label={hit.pickerLabel.length > 5}

@@ -17,6 +17,9 @@
   Enter on the active slot moves into its editor, and ⌘A (Ctrl+A) selects every
   slot. "Swap with…" in the slot menu swaps two slots from the keyboard.
   Context menus move with the arrow keys.
+- In the keycode picker, ↑ and ↓ move the highlight while browsing a category
+  too, and Enter picks it. The category bar and the tile grid each take one Tab
+  stop with arrow keys, and Escape in the grid goes back to the search field.
 
 ### Fixed
 

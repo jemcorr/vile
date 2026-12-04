@@ -55,7 +55,7 @@ const restore = hit(
   "Restore keys",
   "Key remapping",
 );
-async function picker(results: SearchHitDto[] = [swap, audio, restore]) {
+async function picker(results: SearchHitDto[] = [swap, audio, restore], open = true) {
   const key: KeycodeView = {
     code: 0x7000,
     wire: swap.name,
@@ -83,10 +83,12 @@ async function picker(results: SearchHitDto[] = [swap, audio, restore]) {
     },
   });
   await settle();
-  [...document.querySelectorAll<HTMLButtonElement>("nav button")]
-    .find((button) => button.textContent === "Quantum")!
-    .click();
-  await settle();
+  if (open) {
+    [...document.querySelectorAll<HTMLButtonElement>("nav button")]
+      .find((button) => button.textContent === "Quantum")!
+      .click();
+    await settle();
+  }
   return { choose, key };
 }
 
@@ -184,5 +186,71 @@ describe("picker presentation", () => {
     input.dispatchEvent(new Event("input", { bubbles: true }));
     await settle();
     expect(highlighted()).toEqual([audio.name]);
+  });
+});
+
+describe("picker keyboard", () => {
+  it("opens the search popup on canvas-find-keycode and focuses its input", async () => {
+    await picker(undefined, false);
+    expect(document.querySelector('[data-picker-open="true"]')).toBeNull();
+
+    window.dispatchEvent(new Event("canvas-find-keycode"));
+    await settle();
+    expect(document.querySelector('[data-picker-open="true"]')).not.toBeNull();
+    expect(document.activeElement).toBe(document.querySelector('input[type="search"]'));
+  });
+
+  it("returns focus to the element focused before canvas-find-keycode on Escape", async () => {
+    await picker(undefined, false);
+    const outside = document.createElement("button");
+    document.body.append(outside);
+    outside.focus();
+
+    window.dispatchEvent(new Event("canvas-find-keycode"));
+    await settle();
+    const input = document.querySelector<HTMLInputElement>('input[type="search"]')!;
+    expect(document.activeElement).toBe(input);
+
+    input.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+    );
+    await settle();
+    expect(document.querySelector('[data-picker-open="true"]')).toBeNull();
+    expect(document.activeElement).toBe(outside);
+  });
+
+  it("walks a browsed category with arrows and picks the second tile in DOM order", async () => {
+    const { choose, key } = await picker();
+    const tiles = [...document.querySelectorAll<HTMLElement>(".results .tile")].map(
+      (tile) => tile.dataset.hit,
+    );
+    expect(tiles).toEqual([swap.name, restore.name, audio.name]);
+
+    const input = document.querySelector<HTMLInputElement>('input[type="search"]')!;
+    const press = (k: string) =>
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true }));
+    press("ArrowDown");
+    await settle();
+    press("Enter");
+    await settle();
+    expect(api.keycodeView).toHaveBeenLastCalledWith(restore.name);
+    expect(choose).toHaveBeenCalledExactlyOnceWith(key);
+  });
+
+  it("gives the category bar exactly one tab stop", async () => {
+    await picker();
+    expect(document.querySelectorAll('.floating-category-bar button[tabindex="0"]')).toHaveLength(1);
+  });
+
+  it("keeps the popup open on Escape inside the results grid and returns focus to the input", async () => {
+    await picker();
+    const tile = document.querySelector<HTMLButtonElement>(".results .tile")!;
+    tile.focus();
+    tile.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+    );
+    await settle();
+    expect(document.querySelector('[data-picker-open="true"]')).not.toBeNull();
+    expect(document.activeElement).toBe(document.querySelector('input[type="search"]'));
   });
 });
