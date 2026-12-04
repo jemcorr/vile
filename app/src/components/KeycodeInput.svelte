@@ -15,9 +15,13 @@
   let text = $state(untrack(() => initial));
   let hits: SearchHitDto[] = $state([]);
   let active = $state(0);
+  /** The arrow keys moved the highlight since the last search. */
+  let moved = false;
   let error = $state("");
   let input: HTMLInputElement | undefined = $state();
   let request = 0;
+  /** The latest search, so Enter waits for the results of what was typed. */
+  let pending: Promise<void> = Promise.resolve();
 
   type Resolved = { ok: true; wire: string } | { ok: false; error: string };
 
@@ -34,13 +38,19 @@
     return open === -1 ? "" : value.slice(0, open + 1);
   }
 
-  async function search(): Promise<void> {
+  function search(): Promise<void> {
+    pending = runSearch().catch(() => {});
+    return pending;
+  }
+
+  async function runSearch(): Promise<void> {
     error = "";
     const id = ++request;
     const found = await api.searchKeycodes(token(text), 12);
     if (id !== request) return;
     hits = found;
     active = 0;
+    moved = false;
   }
 
   async function resolve(value: string): Promise<Resolved> {
@@ -51,12 +61,25 @@
     }
   }
 
+  /** Enter: the highlighted result once the arrows moved it; otherwise the
+   * typed text when it is a keycode, else the highlighted (first) result. A
+   * result that is only the start of a keycode, such as `LT(`, is completed
+   * into the text instead. */
   async function submit(): Promise<void> {
-    const first = await resolve(text);
-    if (first.ok) {
+    await pending;
+    const hit = hits[active];
+    const first = moved && hit ? null : await resolve(text);
+    if (first?.ok) {
       onsubmit(first.wire);
       return;
     }
+    if (hit) {
+      const picked = await resolve(prefix(text) + hit.insert);
+      if (picked.ok) onsubmit(picked.wire);
+      else complete(hit);
+      return;
+    }
+    if (!first) return;
     error = first.error;
   }
 
@@ -70,9 +93,11 @@
     if (e.key === "ArrowDown") {
       e.preventDefault();
       active = Math.max(Math.min(active + 1, hits.length - 1), 0);
+      moved = true;
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
       active = Math.max(active - 1, 0);
+      moved = true;
     } else if (e.key === "Tab") {
       e.preventDefault();
       const hit = hits[active];

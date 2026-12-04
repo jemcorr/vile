@@ -12,10 +12,10 @@ vi.mock("../lib/api", () => ({
 }));
 let mounted: ReturnType<typeof mount> | undefined;
 async function settle() {
-  await Promise.resolve();
-  await tick();
-  await Promise.resolve();
-  await tick();
+  for (let i = 0; i < 8; i++) {
+    await Promise.resolve();
+    await tick();
+  }
 }
 afterEach(async () => {
   if (mounted) await unmount(mounted);
@@ -44,19 +44,60 @@ describe("explicit keycode completion", () => {
       text === "KC_ESCAPE" ? Promise.resolve("KC_ESCAPE") : Promise.reject("Unknown keycode"),
     );
   });
-  it("does not assign a fuzzy hit when typed input fails validation", async () => {
+  it("assigns the highlighted (first) suggestion when typed input is not a keycode", async () => {
     const submit = vi.fn();
     mounted = mount(KeycodeInput, {
       target: document.body,
       props: { initial: "escpe", onsubmit: submit, oncancel: vi.fn() },
     });
     await settle();
+    expect(document.querySelector(".hits button.active")?.textContent).toContain("KC_ESCAPE");
     document
       .querySelector("input")!
       .dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
     await settle();
+    expect(submit).toHaveBeenCalledWith("KC_ESCAPE");
+  });
+  it("assigns the hit the arrows chose, and typed keycodes before an unmoved highlight", async () => {
+    const tab: SearchHitDto = { ...hit, name: "KC_TAB", insert: "KC_TAB", matched: "KC_TAB" };
+    mocks.search.mockResolvedValue([hit, tab]);
+    mocks.resolve.mockImplementation((text: string) =>
+      ["KC_ESCAPE", "KC_TAB"].includes(text) ? Promise.resolve(text) : Promise.reject("Unknown keycode"),
+    );
+    const submit = vi.fn();
+    mounted = mount(KeycodeInput, {
+      target: document.body,
+      props: { initial: "KC_TAB", onsubmit: submit, oncancel: vi.fn() },
+    });
+    await settle();
+    const input = document.querySelector("input")!;
+    const key = (k: string) => input.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true }));
+    // The typed text is a keycode; the first hit does not replace it.
+    key("Enter");
+    await settle();
+    expect(submit).toHaveBeenLastCalledWith("KC_TAB");
+    // Once the arrows move the highlight, Enter takes it.
+    key("ArrowDown");
+    key("ArrowUp");
+    await settle();
+    key("Enter");
+    await settle();
+    expect(submit).toHaveBeenLastCalledWith("KC_ESCAPE");
+  });
+  it("completes a template hit into the text instead of assigning it", async () => {
+    const lt: SearchHitDto = { ...hit, name: "LT", insert: "LT(", matched: "LT" };
+    mocks.search.mockResolvedValue([lt]);
+    const submit = vi.fn();
+    mounted = mount(KeycodeInput, {
+      target: document.body,
+      props: { initial: "lt", onsubmit: submit, oncancel: vi.fn() },
+    });
+    await settle();
+    const input = document.querySelector("input")!;
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    await settle();
     expect(submit).not.toHaveBeenCalled();
-    expect(document.querySelector('[role="alert"]')?.textContent).toContain("Unknown keycode");
+    expect(input.value).toBe("LT(");
   });
   it("assigns a suggestion only after explicit selection", async () => {
     const submit = vi.fn();
