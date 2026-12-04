@@ -4,6 +4,7 @@ use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use libloading::Library;
 use vile_device::protocol::{self, ReadRequest};
+use vile_device::write::{self, WriteRequest, WriteTransport};
 use vile_device::{ReadTransport, TransportError};
 use vile_sim::{Profile, SimState};
 
@@ -319,6 +320,26 @@ impl Firmware {
         Ok(reply)
     }
 
+    /// Sends one allowlisted write through `raw_hid_receive`, so vial-qmk's
+    /// own handler, unlock-in-progress filter and bounds checks decide what
+    /// is stored. Panics on any packet `write::is_write_payload` refuses.
+    pub fn exchange_write(&mut self, payload: [u8; 32]) -> Result<[u8; 32], TransportError> {
+        assert!(
+            write::is_write_payload(&payload),
+            "the harness received a write outside the write allowlist: {payload:02x?}"
+        );
+        let mut reply = [0u8; 32];
+        // SAFETY: both buffers are 32 bytes.
+        let sends = unsafe { (self.api().exchange)(payload.as_ptr(), reply.as_mut_ptr()) };
+        if sends != 1 {
+            return Err(TransportError::Io(format!(
+                "firmware called raw_hid_send {sends} times for one request"
+            )));
+        }
+        self.log.push((payload, reply));
+        Ok(reply)
+    }
+
     /// Sends a packet for the vendor-extension experiment. Allowed: read
     /// payloads, unknown top-level command IDs, and unknown sub-IDs of
     /// `id_get_keyboard_value`. Every known write, unlock, lock, reset,
@@ -442,11 +463,13 @@ pub enum Stored<'a> {
     Setting(u16, &'a [u8]),
 }
 
-/// [`ReadTransport`] over the harnessed firmware. It never retries and never
-/// sends anything but a [`ReadRequest`] payload.
+/// [`ReadTransport`] and [`WriteTransport`] over the harnessed firmware. It
+/// never retries and sends nothing but [`ReadRequest`] and allowlisted
+/// [`WriteRequest`] payloads.
 pub struct FirmwareTransport {
     pub firmware: Firmware,
     requests: Vec<ReadRequest>,
+    writes: Vec<WriteRequest>,
 }
 
 impl FirmwareTransport {
@@ -454,11 +477,30 @@ impl FirmwareTransport {
         FirmwareTransport {
             firmware,
             requests: Vec::new(),
+            writes: Vec::new(),
         }
     }
 
     pub fn requests(&self) -> &[ReadRequest] {
         &self.requests
+    }
+
+    /// Every write sent through this transport.
+    pub fn writes(&self) -> &[WriteRequest] {
+        &self.writes
+    }
+
+    /// The firmware, for a simulated reconnect: a new transport over the
+    /// same running firmware, without a reboot.
+    pub fn into_firmware(self) -> Firmware {
+        self.firmware
+    }
+}
+
+impl WriteTransport for FirmwareTransport {
+    fn write(&mut self, request: WriteRequest) -> Result<[u8; 32], TransportError> {
+        self.writes.push(request);
+        self.firmware.exchange_write(request.payload())
     }
 }
 

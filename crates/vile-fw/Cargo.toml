@@ -1,6 +1,6 @@
 [package]
 name = "vile-fw"
-description = "Test-only host build of vial-qmk's protocol code behind ReadTransport; GPL-combined, never shipped"
+description = "Test-only host build of vial-qmk's protocol code behind ReadTransport and WriteTransport; GPL-combined, never shipped"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

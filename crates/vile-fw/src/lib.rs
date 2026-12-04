@@ -2,16 +2,17 @@
 //! docs/vial-replacement-roadmap.md): vial-qmk's own `via.c`, `vial.c`,
 //! `dynamic_keymap.c`, `qmk_settings.c` and EEPROM layer, built for the host
 //! by `build.rs` and driven through `FirmwareTransport`, a
-//! `vile_device::ReadTransport`.
+//! `vile_device::ReadTransport` and `vile_device::write::WriteTransport`.
 //!
 //! Test-only. This crate links GPL-2.0-or-later vial-qmk code, so every
 //! binary that contains it is a combined work under the GPL. Neither the app
 //! nor a release build of the CLI may depend on it.
 //!
-//! Only `ReadRequest` payloads reach the firmware from Vile. The
-//! configuration is seeded through the firmware's own storage functions
-//! (`dynamic_keymap_set_*`, `via_set_layout_options`, `qmk_settings_set`),
-//! never through a HID request.
+//! Only `ReadRequest` payloads and allowlisted `WriteRequest` payloads reach
+//! `raw_hid_receive` from vile; writes run through vial-qmk's own handlers
+//! (M3). The configuration is seeded through the firmware's own storage
+//! functions (`dynamic_keymap_set_*`, `via_set_layout_options`,
+//! `qmk_settings_set`), never through a HID request.
 //!
 //! # Build
 //!
