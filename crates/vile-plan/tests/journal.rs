@@ -147,3 +147,39 @@ fn a_field_only_the_fresh_read_holds_is_an_unplanned_change() {
     let rec = vile_plan::reconcile(&record, Ok(&fresh));
     assert_eq!(rec.unplanned_changes, vec![field]);
 }
+
+/// A replug gives the keyboard a new HID path; the journal's reconcile and
+/// restore still take it for the same keyboard, and another serial is not.
+#[test]
+fn a_journal_is_bound_to_the_keyboard_not_its_hid_path() {
+    let (approved, snap) = approved_change();
+    let dir = tempfile::tempdir().unwrap();
+    Journal::create(dir.path(), &approved, &snap).unwrap();
+    let record = load(dir.path()).unwrap();
+    let mut staged = fixture();
+    staged.layout[0][0][1] = Slot::Key(Keycode(0x14));
+    let read_as = |connection: vile_device::Connection| {
+        let mut t = vile_sim::SimTransport::new(vile_sim::shared(keyboard(&staged)));
+        vile_device::read_snapshot(&mut t, connection, Default::default()).unwrap()
+    };
+    let replugged = read_as(vile_device::Connection {
+        path: Some("DevSrvsID:4295054902".into()),
+        ..connection()
+    });
+    let image = vile_plan::Image::from_snapshot(&replugged).unwrap();
+    let rec = vile_plan::reconcile(&record, Ok(&image));
+    assert!(rec.synchronized, "{rec:?}");
+    let restore = vile_plan::restore(&record, &replugged).unwrap();
+    assert_eq!(restore.steps.len(), 1);
+
+    let other = read_as(vile_device::Connection {
+        serial: Some("vial:00000000".into()),
+        ..connection()
+    });
+    let image = vile_plan::Image::from_snapshot(&other).unwrap();
+    assert!(!vile_plan::reconcile(&record, Ok(&image)).synchronized);
+    assert!(matches!(
+        vile_plan::restore(&record, &other),
+        Err(vile_plan::PlanError::DeviceChanged(why)) if why.starts_with("connection")
+    ));
+}

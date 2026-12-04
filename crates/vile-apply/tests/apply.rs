@@ -449,3 +449,113 @@ fn the_app_receives_camel_case_json() {
         serde_json::to_value(vile_apply::ApplyError::new(ErrorKind::UnlockTimedOut, "m")).unwrap();
     assert_eq!(error["kind"], "unlock_timed_out");
 }
+
+/// The simulator listed under a HID path that changes on every replug, as
+/// macOS does; the serial stays.
+struct Replugged {
+    inner: SimBackend,
+    path: String,
+}
+
+impl vile_device::DeviceBackend for Replugged {
+    fn name(&self) -> &'static str {
+        "sim"
+    }
+    fn list(&mut self) -> Result<Vec<vile_device::DeviceDescriptor>, String> {
+        let mut list = self.inner.list()?;
+        list[0].path = self.path.clone();
+        Ok(list)
+    }
+    fn open(&mut self, path: &str) -> Result<Box<dyn vile_device::ReadTransport>, String> {
+        assert_eq!(path, self.path);
+        self.inner.open("sim:0")
+    }
+    fn open_writer(
+        &mut self,
+        path: &str,
+    ) -> Result<Box<dyn vile_device::write::ReadWrite>, String> {
+        assert_eq!(path, self.path);
+        self.inner.open_writer("sim:0")
+    }
+}
+
+fn replugged(kb: &SharedKeyboard, n: u32) -> Replugged {
+    Replugged {
+        inner: backend(kb),
+        path: format!("DevSrvsID:{n}"),
+    }
+}
+
+#[test]
+fn a_replug_between_review_approve_and_restore_is_the_same_keyboard() {
+    let kb = keyboard(&fixture());
+    let req = request(edited(), &[Section::Keymap]);
+    let digest = review(&mut replugged(&kb, 1), &req, &mut |_| {})
+        .unwrap()
+        .review()
+        .digest
+        .clone();
+    // Approved after a replug: same plan, same digest.
+    let dir = tempfile::tempdir().unwrap();
+    let journal = dir.path().join("j");
+    let verdict = review(&mut replugged(&kb, 2), &req, &mut |_| {})
+        .unwrap()
+        .approve(&digest, &journal, &mut |_| {})
+        .unwrap();
+    assert!(verdict.synchronized);
+    // Restored after another replug.
+    let restore = Request {
+        path: None,
+        target: Target::Journal {
+            dir: journal.clone(),
+        },
+        unlock: UnlockMode::Auto,
+    };
+    let reviewed = review(&mut replugged(&kb, 3), &restore, &mut |_| {}).unwrap();
+    assert_eq!(reviewed.review().changes.len(), 1);
+    let digest = reviewed.review().digest.clone();
+    let verdict = reviewed
+        .approve(&digest, &dir.path().join("r"), &mut |_| {})
+        .unwrap();
+    assert!(verdict.synchronized);
+    assert_eq!(
+        kb.lock().unwrap().state(),
+        keyboard(&fixture()).lock().unwrap().state()
+    );
+}
+
+#[test]
+fn a_restore_on_another_keyboard_is_refused() {
+    let kb = keyboard(&fixture());
+    let dir = tempfile::tempdir().unwrap();
+    let journal = dir.path().join("j");
+    let reviewed = review(
+        &mut backend(&kb),
+        &request(edited(), &[Section::Keymap]),
+        &mut |_| {},
+    )
+    .unwrap();
+    let digest = reviewed.review().digest.clone();
+    reviewed.approve(&digest, &journal, &mut |_| {}).unwrap();
+    // A second simulator: its serial differs, as another board's would.
+    let other = keyboard(&fixture());
+    let mut two = SimBackend::new();
+    two.add(keyboard(&fixture()));
+    two.add(other);
+    let error = review(
+        &mut two,
+        &Request {
+            path: Some("sim:1".into()),
+            target: Target::Journal { dir: journal },
+            unlock: UnlockMode::Auto,
+        },
+        &mut |_| {},
+    )
+    .err()
+    .expect("refused");
+    assert!(
+        error.message.contains("connection was"),
+        "{}",
+        error.message
+    );
+}

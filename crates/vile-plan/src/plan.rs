@@ -98,7 +98,9 @@ impl std::fmt::Display for PlanError {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Plan {
     pub format: u32,
-    /// The keyboard of the fresh read. Execution is bound to it.
+    /// The keyboard of the fresh read. Execution is bound to its identity
+    /// (UID, protocols, definition, capacities, backend, serial); the path
+    /// is shown, not bound.
     pub target: crate::image::Identity,
     /// SHA-256 of the baseline, staged and fresh images.
     pub baseline_digest: String,
@@ -252,11 +254,13 @@ fn same_keyboard(base: &Image, now: &Image) -> Result<(), PlanError> {
     if a.capabilities_digest != b.capabilities_digest || base.shape != now.shape {
         return Err(PlanError::DeviceChanged("capacities differ".into()));
     }
-    if (&a.backend, &a.path, &a.serial) != (&b.backend, &b.path, &b.serial) {
+    // The HID path is not identity: macOS gives the keyboard a new one on
+    // every replug. The backend and the serial are.
+    if (&a.backend, &a.serial) != (&b.backend, &b.serial) {
         return differs(
             "connection",
-            &(&a.backend, &a.path, &a.serial),
-            &(&b.backend, &b.path, &b.serial),
+            &(&a.backend, &a.serial),
+            &(&b.backend, &b.serial),
         );
     }
     Ok(())
@@ -565,9 +569,13 @@ impl Approved {
 }
 
 impl Plan {
-    /// SHA-256 of the plan. The review shows it; approval must quote it.
+    /// SHA-256 of the plan without the HID path, so a replug between the
+    /// review and the approval does not change it. The review shows it;
+    /// approval must quote it.
     pub fn digest(&self) -> String {
-        digest(self)
+        let mut plan = self.clone();
+        plan.target.path = None;
+        digest(&plan)
     }
 
     /// True when there is nothing to write and nothing to resolve.

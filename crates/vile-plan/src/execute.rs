@@ -169,10 +169,10 @@ pub fn reconcile(record: &Record, fresh: Result<&Image, String>) -> Reconciliati
     if a.uid != b.uid
         || a.definition_digest != b.definition_digest
         || a.capabilities_digest != b.capabilities_digest
-        || (&a.backend, &a.path, &a.serial) != (&b.backend, &b.path, &b.serial)
+        || (&a.backend, &a.serial) != (&b.backend, &b.serial)
         || header.before.shape != image.shape
     {
-        return unknown("the read is of another keyboard or connection".into());
+        return unknown("the read is of another keyboard".into());
     }
     let planned: Vec<(Field, FieldState)> = spans
         .iter()

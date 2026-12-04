@@ -247,7 +247,7 @@ fn an_unreadable_or_different_keyboard_leaves_every_field_unknown() {
     let elsewhere = read_snapshot(
         &mut t,
         vile_device::Connection {
-            path: Some("sim:7".into()),
+            serial: Some("vial:00000000".into()),
             ..connection()
         },
         ReadLimits::default(),

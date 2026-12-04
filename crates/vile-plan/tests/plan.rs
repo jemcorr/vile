@@ -222,16 +222,15 @@ fn another_keyboard_or_an_inconsistent_read_yields_no_plan() {
     let doc = fixture();
     let base = snapshot(keyboard(&doc));
 
-    let mut t = vile_sim::SimTransport::new(vile_sim::shared(keyboard(&doc)));
-    let other = vile_device::read_snapshot(
-        &mut t,
-        Connection {
-            path: Some("sim:1".into()),
-            ..connection()
-        },
-        Default::default(),
-    )
-    .unwrap();
+    let read_as = |connection: Connection| {
+        let mut t = vile_sim::SimTransport::new(vile_sim::shared(keyboard(&doc)));
+        vile_device::read_snapshot(&mut t, connection, Default::default()).unwrap()
+    };
+    // Another serial is another keyboard.
+    let other = read_as(Connection {
+        serial: Some("vial:00000000".into()),
+        ..connection()
+    });
     assert!(matches!(
         plan(&base, Staged::Document(&doc), &other, &none()),
         Err(PlanError::DeviceChanged(why)) if why.starts_with("connection")
@@ -361,4 +360,29 @@ fn the_review_names_the_keyboard_and_every_change_and_approval_is_bound() {
     assert!(p.clone().approve("0000").is_err());
     let approved = p.approve(&digest).unwrap();
     assert_eq!(approved.digest(), digest);
+}
+
+/// macOS gives the keyboard a new HID path on every replug: the plan, its
+/// digest and the approval do not depend on it.
+#[test]
+fn a_new_hid_path_after_a_replug_is_the_same_keyboard() {
+    let doc = fixture();
+    let base = snapshot(keyboard(&doc));
+    let mut t = vile_sim::SimTransport::new(vile_sim::shared(keyboard(&doc)));
+    let replugged = vile_device::read_snapshot(
+        &mut t,
+        Connection {
+            path: Some("DevSrvsID:4295054902".into()),
+            ..connection()
+        },
+        Default::default(),
+    )
+    .unwrap();
+    let mut staged = doc.clone();
+    staged.layout[0][0][1] = vile_core::Slot::Key(vile_core::Keycode(KC_A));
+    let before = plan(&base, Staged::Document(&staged), &base, &none()).unwrap();
+    let after = plan(&base, Staged::Document(&staged), &replugged, &none()).unwrap();
+    assert_eq!(after.target.path.as_deref(), Some("DevSrvsID:4295054902"));
+    assert_eq!(after.digest(), before.digest());
+    assert!(after.approve(&before.digest()).is_ok());
 }

@@ -229,9 +229,12 @@ fn identity(snapshot: &Snapshot) -> Identity {
 }
 
 impl Image {
-    /// SHA-256 of the image's JSON form.
+    /// SHA-256 of the image's JSON form, without the HID path, which
+    /// changes on a replug.
     pub fn digest(&self) -> String {
-        vile_core::metadata::fingerprint(&serde_json::to_vec(self).expect("images serialize"))
+        let mut image = self.clone();
+        image.identity.path = None;
+        vile_core::metadata::fingerprint(&serde_json::to_vec(&image).expect("images serialize"))
     }
 
     /// The stored values of a baseline snapshot: both passes equal and every
