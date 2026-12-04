@@ -27,6 +27,8 @@ const fake = vi.hoisted(() => ({
   compareDevice: vi.fn(),
   applyReview: vi.fn(),
   applyApprove: vi.fn(),
+  listJournals: vi.fn(),
+  trashJournals: vi.fn(),
 }));
 const renderSheet = vi.hoisted(() => vi.fn());
 // jsdom has no ResizeObserver. The floating picker observes board and workspace size.
@@ -1539,6 +1541,16 @@ describe("keyboard reads", () => {
     await settle();
     expect(fake.compareDevice).toHaveBeenCalledWith("hid:2");
     expect(document.querySelector(".apply-dialog")).toBeNull();
+  });
+
+  it("opens the journal clean-up sheet from the palette without a layout", async () => {
+    fake.listJournals.mockResolvedValue([]);
+    app = mount(App, { target: document.body });
+    await settle();
+    await runCommand("Clean up journals…");
+    expect(fake.listJournals).toHaveBeenCalledOnce();
+    expect(document.querySelector('[aria-label="Journals"]')).not.toBeNull();
+    expect(document.body.textContent).toContain("No journals.");
   });
 
   it("picks the layout's keyboard before writing a file", async () => {

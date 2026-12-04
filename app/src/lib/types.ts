@@ -337,6 +337,22 @@ export interface DeviceDto {
   error: string | null;
 }
 
+/** One write's journal folder, as `list_journals` reports it (`JournalDto` in main.rs). */
+export interface JournalDto {
+  /** The folder name, `apply-<ms>` or `apply-<ms>-<n>`. Pass back to `trash_journals`. */
+  name: string;
+  createdMs: number;
+  product: string;
+  uid: string;
+  /** Changes in the plan. */
+  steps: number;
+  /** False for an interrupted write, which may be needed to restore the keyboard. */
+  finished: boolean;
+  bytes: number;
+  /** False when `plan.json` could not be read. */
+  readable: boolean;
+}
+
 /** What was read from the keyboard (`KeyboardDto` in dto.rs). */
 export interface KeyboardDto {
   product: string | null;

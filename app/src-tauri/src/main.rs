@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
 
+use serde::de::IgnoredAny;
+use serde::{Deserialize, Serialize};
 use tauri::utils::config::BundleType;
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_dialog::DialogExt;
@@ -365,13 +367,17 @@ async fn apply_review(
         .map_err(|e| ApplyError::new(ErrorKind::Device, e.to_string()))?
 }
 
+/// The folder that holds one journal per write, under the app data dir.
+fn journals_root(app: &AppHandle) -> Result<PathBuf, String> {
+    app.path()
+        .app_data_dir()
+        .map(|dir| dir.join("journals"))
+        .map_err(|e| e.to_string())
+}
+
 /// A new journal directory under the app data dir, one per apply.
 fn journal_dir(app: &AppHandle) -> Result<PathBuf, ApplyError> {
-    let root = app
-        .path()
-        .app_data_dir()
-        .map_err(|e| ApplyError::new(ErrorKind::Journal, e.to_string()))?
-        .join("journals");
+    let root = journals_root(app).map_err(|e| ApplyError::new(ErrorKind::Journal, e))?;
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis());
@@ -382,6 +388,168 @@ fn journal_dir(app: &AppHandle) -> Result<PathBuf, ApplyError> {
         n += 1;
     }
     Ok(dir)
+}
+
+/// One journal folder, as the clean-up sheet lists it.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct JournalDto {
+    name: String,
+    created_ms: u64,
+    product: String,
+    uid: String,
+    steps: usize,
+    finished: bool,
+    bytes: u64,
+    readable: bool,
+}
+
+/// The fields of `plan.json` that the list needs. Other fields are ignored.
+#[derive(Deserialize)]
+struct JournalFile {
+    created_unix_ms: u64,
+    plan: JournalPlan,
+}
+
+#[derive(Deserialize)]
+struct JournalPlan {
+    target: JournalTarget,
+    steps: Vec<IgnoredAny>,
+}
+
+#[derive(Deserialize)]
+struct JournalTarget {
+    product: Option<String>,
+    uid: String,
+}
+
+/// The number after `apply-` in a journal folder name, if it has one.
+fn folder_stamp(name: &str) -> Option<u64> {
+    name.strip_prefix("apply-")?.split('-').next()?.parse().ok()
+}
+
+/// Whether `name` is `apply-<ms>` or `apply-<ms>-<n>`, with nothing else.
+fn is_journal_name(name: &str) -> bool {
+    let Some(rest) = name.strip_prefix("apply-") else {
+        return false;
+    };
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let mut parts = rest.splitn(2, '-');
+    let stamp = parts.next().unwrap_or("");
+    let copy = parts.next();
+    digits(stamp) && copy.is_none_or(digits)
+}
+
+/// Whether the last non-empty line of `events.jsonl` is a `finished` event.
+fn journal_finished(dir: &Path) -> bool {
+    let Ok(text) = std::fs::read_to_string(dir.join("events.jsonl")) else {
+        return false;
+    };
+    text.lines()
+        .rev()
+        .find(|line| !line.trim().is_empty())
+        .and_then(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .and_then(|event| event.get("event")?.as_str().map(|s| s == "finished"))
+        .unwrap_or(false)
+}
+
+/// The total size of the files directly inside `dir`.
+fn journal_bytes(dir: &Path) -> u64 {
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| entry.metadata().ok())
+        .filter(|meta| meta.is_file())
+        .map(|meta| meta.len())
+        .sum()
+}
+
+/// Describes one journal folder. A folder whose `plan.json` cannot be read is still listed.
+fn read_journal(dir: &Path) -> JournalDto {
+    let name = dir
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let finished = journal_finished(dir);
+    let bytes = journal_bytes(dir);
+    let plan = std::fs::read(dir.join("plan.json"))
+        .ok()
+        .and_then(|raw| serde_json::from_slice::<JournalFile>(&raw).ok());
+    match plan {
+        Some(file) => JournalDto {
+            name,
+            created_ms: file.created_unix_ms,
+            product: file
+                .plan
+                .target
+                .product
+                .filter(|p| !p.is_empty())
+                .unwrap_or_else(|| "Unknown keyboard".to_string()),
+            uid: file.plan.target.uid,
+            steps: file.plan.steps.len(),
+            finished,
+            bytes,
+            readable: true,
+        },
+        None => JournalDto {
+            created_ms: folder_stamp(&name).unwrap_or(0),
+            name,
+            product: "Unreadable journal".to_string(),
+            uid: String::new(),
+            steps: 0,
+            finished,
+            bytes,
+            readable: false,
+        },
+    }
+}
+
+/// Lists the journal folders, newest first. A missing journals folder is an empty list.
+#[tauri::command]
+fn list_journals(app: AppHandle) -> Result<Vec<JournalDto>, String> {
+    let root = journals_root(&app)?;
+    let entries = match std::fs::read_dir(&root) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(format!("could not read the journals folder: {e}")),
+    };
+    let mut journals: Vec<JournalDto> = entries
+        .flatten()
+        .filter(|entry| entry.file_name().to_string_lossy().starts_with("apply-"))
+        .map(|entry| entry.path())
+        .filter(|path| path.is_dir())
+        .map(|path| read_journal(&path))
+        .collect();
+    journals.sort_by(|a, b| {
+        b.created_ms
+            .cmp(&a.created_ms)
+            .then_with(|| b.name.cmp(&a.name))
+    });
+    Ok(journals)
+}
+
+/// Moves the named journal folders to the system Trash. Returns how many moved.
+/// Every name is checked before the first move. A failed move stops the rest;
+/// the moves before it stay done.
+#[tauri::command]
+fn trash_journals(app: AppHandle, names: Vec<String>) -> Result<usize, String> {
+    if let Some(bad) = names.iter().find(|name| !is_journal_name(name)) {
+        return Err(format!("not a journal name: {bad}"));
+    }
+    let root = journals_root(&app)?;
+    let mut moved = 0;
+    for name in &names {
+        let path = root.join(name);
+        if !path.is_dir() {
+            return Err(format!(
+                "journal {name} is not a folder in the journals folder"
+            ));
+        }
+        trash::delete(&path).map_err(|e| format!("could not move {name} to the Trash: {e}"))?;
+        moved += 1;
+    }
+    Ok(moved)
 }
 
 /// Reviews again and writes the plan if its digest is still `digest`.
@@ -578,7 +746,9 @@ fn main() {
             apply_approve,
             smoke_report,
             update_support,
-            restart_app
+            restart_app,
+            list_journals,
+            trash_journals
         ])
         .build(tauri::generate_context!())
         .expect("error while building vile");
@@ -646,5 +816,72 @@ mod tests {
             windows_update_reason(Some(BundleType::Msi)),
             Some(UNSUPPORTED_REASON)
         );
+    }
+
+    #[test]
+    fn journal_names_accept_only_the_writer_forms() {
+        assert!(is_journal_name("apply-1796401590888"));
+        assert!(is_journal_name("apply-1796401590888-2"));
+        assert!(!is_journal_name("apply-"));
+        assert!(!is_journal_name("apply-12/../x"));
+        assert!(!is_journal_name("../apply-1"));
+        assert!(!is_journal_name("apply-1x"));
+        assert!(!is_journal_name("apply-1-"));
+        assert!(!is_journal_name("apply-1-2-3"));
+        assert!(!is_journal_name("backup"));
+    }
+
+    fn journal_folder(root: &Path, name: &str) -> PathBuf {
+        let dir = root.join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    const PLAN: &str = r#"{"format":"vile.journal","plan_digest":"d1",
+        "plan":{"target":{"product":"Corne v4","uid":"501abc","serial":"s"},
+                "steps":[{"write":1},{"write":2},{"write":3}]},
+        "before":{},"intended":{},"created_unix_ms":1796401590888}"#;
+
+    #[test]
+    fn finished_journal_is_described_from_its_plan() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = journal_folder(temp.path(), "apply-1796401590888");
+        std::fs::write(dir.join("plan.json"), PLAN).unwrap();
+        std::fs::write(dir.join("backup.vil"), vec![0u8; 10]).unwrap();
+        let events = "{\"event\":\"started\"}\n{\"event\":\"finished\"}\n\n";
+        std::fs::write(dir.join("events.jsonl"), events).unwrap();
+        let journal = read_journal(&dir);
+        assert_eq!(journal.name, "apply-1796401590888");
+        assert_eq!(journal.created_ms, 1796401590888);
+        assert_eq!(journal.product, "Corne v4");
+        assert_eq!(journal.uid, "501abc");
+        assert_eq!(journal.steps, 3);
+        assert!(journal.finished);
+        assert!(journal.readable);
+        assert_eq!(journal.bytes, (PLAN.len() + 10 + events.len()) as u64);
+    }
+
+    #[test]
+    fn unfinished_journal_is_not_finished() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = journal_folder(temp.path(), "apply-1796401590888-2");
+        std::fs::write(dir.join("plan.json"), PLAN).unwrap();
+        std::fs::write(dir.join("events.jsonl"), "{\"event\":\"written\"}\n").unwrap();
+        let journal = read_journal(&dir);
+        assert!(!journal.finished);
+        assert!(journal.readable);
+    }
+
+    #[test]
+    fn journal_with_unreadable_plan_is_listed_as_unreadable() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = journal_folder(temp.path(), "apply-1796401590888");
+        std::fs::write(dir.join("plan.json"), "{ not json").unwrap();
+        let journal = read_journal(&dir);
+        assert!(!journal.readable);
+        assert_eq!(journal.product, "Unreadable journal");
+        assert_eq!(journal.created_ms, 1796401590888);
+        assert_eq!(journal.steps, 0);
+        assert!(!journal.finished);
     }
 }

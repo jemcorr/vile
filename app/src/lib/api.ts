@@ -2,6 +2,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
   DeviceDto,
+  JournalDto,
   DiffBase,
   OpDto,
   SearchHitDto,
@@ -53,6 +54,9 @@ export const api = {
   macroUsage: (actions: MacroActionDto[]): Promise<MacroUsage> =>
     invoke("macro_usage", { actions }),
   listDevices: (): Promise<DeviceDto[]> => invoke<DeviceDto[]>("list_devices"),
+  listJournals: (): Promise<JournalDto[]> => invoke<JournalDto[]>("list_journals"),
+  /** Moves the named journal folders to the Trash. Returns how many moved. */
+  trashJournals: (names: string[]): Promise<number> => invoke<number>("trash_journals", { names }),
   openDevice: (path: string, discard = false): Promise<ViewModel> =>
     mutation<ViewModel>("open_device", { path, discard }),
   compareDevice: (path: string): Promise<ViewModel> =>

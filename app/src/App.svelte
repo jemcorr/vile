@@ -46,6 +46,7 @@
   import Inspector from "./components/Inspector.svelte";
   import KeycodeInput from "./components/KeycodeInput.svelte";
   import ChangesSheet from "./components/ChangesSheet.svelte";
+  import JournalsSheet from "./components/JournalsSheet.svelte";
   import Palette from "./components/Palette.svelte";
   import ComboEditor from "./components/ComboEditor.svelte";
   import MacroEditor from "./components/MacroEditor.svelte";
@@ -253,6 +254,8 @@
   let picker: { mode: "open" | "compare" | "apply"; discard: boolean; error: string } | null = $state(null);
   /** The keyboard the open layout is being written to, while the apply sheet is open. */
   let applying: { path: string; name: string } | null = $state(null);
+  /** The journal clean-up sheet is open. */
+  let cleaningJournals = $state(false);
   let rename: { kind: "layer" | "macro" | "combo"; index: number; name: string } | null =
     $state(null);
   // Whether the pointer went down on the rename scrim, so a drag out of the name field does not cancel.
@@ -786,6 +789,10 @@
     }
     if (id === "compareKeyboard") {
       picker = { mode: "compare", discard: false, error: "" };
+      return;
+    }
+    if (id === "cleanJournals") {
+      cleaningJournals = true;
       return;
     }
     if (id === "writeKeyboard") {
@@ -1369,6 +1376,7 @@
     onsaveas={() => { if (review) review = { ...review, saveAs: true }; }}
     onwrite={() => { review = null; afterSave = null; void command("writeKeyboard"); }}
     oncancel={() => { review = null; afterSave = null; }} />{/if}
+{#if cleaningJournals}<JournalsSheet oncancel={() => (cleaningJournals = false)} />{/if}
 {#if applying}<ApplySheet
     path={applying.path}
     keyboardName={applying.name}

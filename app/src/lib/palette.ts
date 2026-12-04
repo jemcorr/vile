@@ -12,6 +12,7 @@ export const COMMANDS: PaletteCommand[] = [
   { id: "openKeyboard", title: "Open from keyboard…", arg: "none" },
   { id: "compareKeyboard", title: "Compare with keyboard…", arg: "none" },
   { id: "writeKeyboard", title: "Write to keyboard…", arg: "none" },
+  { id: "cleanJournals", title: "Clean up journals…", arg: "none" },
   { id: "save", title: "Save", arg: "none" },
   { id: "saveAs", title: "Save as…", arg: "none" },
   { id: "exportPng", title: "Export PNG…", arg: "none" },
@@ -46,7 +47,7 @@ export const COMMANDS: PaletteCommand[] = [
   { id: "autoUpdatesOn", title: "Updates: turn on automatic checks", arg: "none" },
 ];
 
-/** Update commands work without a layout, so they never get the "Open a layout first" reason. */
+/** Update and journal commands work without a layout, so they never get the "Open a layout first" reason. */
 const UPDATE_COMMANDS = new Set([
   "checkUpdates",
   "restartToUpdate",
@@ -101,7 +102,7 @@ export function commandReason(
   } | null,
   hasSelection: boolean,
 ): string {
-  if (id === "open" || id === "openKeyboard" || UPDATE_COMMANDS.has(id)) return "";
+  if (id === "open" || id === "openKeyboard" || id === "cleanJournals" || UPDATE_COMMANDS.has(id)) return "";
   if (!view) return "Open a layout first";
   if (id === "diffDevice" && !view.keyboard) return "Read the keyboard first";
   if (id === "undo" && !view.canUndo) return "Nothing to undo";
