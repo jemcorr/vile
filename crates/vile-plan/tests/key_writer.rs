@@ -67,7 +67,8 @@ fn run_with(
     fault: impl FnOnce(usize) -> Vec<Fault>,
 ) -> (Outcome, FieldState, SharedKeyboard, Vec<WriteRequest>) {
     let (kb, base, approved) = f24_plan();
-    // KeyWriter sends: unlock status, the write, unlock status, read-back.
+    // KeyWriter sends: unlock status, the write, unlock status, read-back,
+    // unlock status.
     let write_at = kb.lock().unwrap().log().len() + 2;
     for f in fault(write_at) {
         kb.lock().unwrap().add_fault(f);
@@ -308,4 +309,49 @@ fn writes_outside_the_allowlist_are_refused_before_anything_is_sent() {
         i.values.insert(key(5, 0, 2), Value::Keycode(KC_F24));
     });
     assert!(r.iter().any(|r| r.contains("at most 1")), "{r:?}");
+}
+
+#[test]
+fn an_unlock_during_the_read_back_cannot_verify_a_kc_no_write() {
+    // The write is skipped (echo without effect) and an unlock starts just
+    // before the read-back, so the firmware echoes the read with zero bytes:
+    // without the second unlock check that reads as KC_NO, the target.
+    let doc = fixture();
+    let kb = shared(with_trns(&doc));
+    let base = read(&kb);
+    let mut staged = doc.clone();
+    staged.layout[5][0][1] = Slot::Key(Keycode(0x0000));
+    let approved =
+        approve(plan(&base, Staged::Document(&staged), &base, &BTreeMap::new()).unwrap());
+    let write_at = kb.lock().unwrap().log().len() + 2;
+    {
+        let mut k = kb.lock().unwrap();
+        k.add_fault(Fault::EchoWithoutEffect { at: write_at });
+        k.add_fault(Fault::ConcurrentWrite {
+            at: write_at + 2,
+            change: Change::UnlockInProgress(true),
+        });
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let mut journal = Journal::create(&dir.path().join("j"), &approved, &base).unwrap();
+    let shape = Image::from_snapshot(&base).unwrap().shape;
+    let mut w = KeyWriter::new(SimTransport::new(kb.clone()), &approved, &shape).unwrap();
+    let outcome = execute(&approved, &mut journal, &mut w).unwrap();
+    assert!(
+        matches!(
+            outcome,
+            Outcome::Stopped {
+                stop: Stop::ReadFailed(_),
+                ..
+            }
+        ),
+        "{outcome:?}"
+    );
+    let mut k = kb.lock().unwrap();
+    k.clear_faults();
+    k.state_mut().unlock_in_progress = false;
+    drop(k);
+    let fresh = Image::from_consistent_read(&read(&kb)).unwrap();
+    let r = reconcile(&load(&dir.path().join("j")).unwrap(), Ok(&fresh));
+    assert_eq!(r.planned[0].1, FieldState::Unchanged);
 }

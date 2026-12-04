@@ -120,6 +120,9 @@ impl<T: DeviceIo> StepTarget for KeyWriter<T> {
         request
             .validate_reply(&reply)
             .map_err(|e| format!("{e:?}"))?;
+        // An unlock that started after the first check makes the firmware
+        // echo the read with zero bytes, which would verify a KC_NO write.
+        self.check_not_unlocking()?;
         Ok(Value::Keycode(u16::from_be_bytes([reply[4], reply[5]])))
     }
 }
