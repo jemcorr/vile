@@ -50,6 +50,10 @@ fn connection() -> Connection {
 /// The fixture as the owner's Corne stores it: KC_TRNS at every matrix
 /// position outside the layout.
 fn owner_state() -> SimState {
+    owner_keyboard().state().clone()
+}
+
+fn owner_keyboard() -> SimKeyboard {
     let doc = fixture();
     let profile = Profile::named("corne-owner");
     let shape = vile_core::geometry::definition_shape(
@@ -66,7 +70,7 @@ fn owner_state() -> SimState {
             }
         }
     }
-    kb.state().clone()
+    kb
 }
 
 fn approve(p: Plan) -> Approved {
@@ -260,6 +264,20 @@ fn the_single_key_cycle_writes_verifies_persists_and_restores() {
     }
     #[cfg(not(vile_fw_unavailable))]
     cycle(&owner_state());
+}
+
+/// The owner's Corne since 2026-12-04 holds `QK_BOOT` at layer 6 r0c0,
+/// reached through `TO(6)` on layer 0. The cycle on layer 5 leaves it as it
+/// is: the final EEPROM equals the baseline byte for byte.
+#[test]
+fn the_single_key_cycle_keeps_the_bootloader_key() {
+    if harness_missing() {
+        return;
+    }
+    let mut kb = owner_keyboard();
+    kb.set_keycode(6, 0, 0, vile_device::write::QK_BOOT);
+    #[cfg(not(vile_fw_unavailable))]
+    cycle(kb.state());
 }
 
 /// The same cycle on a harness seeded from a read of the owner's Corne
