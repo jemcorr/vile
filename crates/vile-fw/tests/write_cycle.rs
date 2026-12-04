@@ -2,10 +2,17 @@
 //! the write going through vial-qmk's own `raw_hid_receive` handler:
 //! backup, plan, approve, journal, write, read back, reconnect, reboot,
 //! restore, and an untouched baseline. The key is layer 5 r0c1, KC_TRNS to
-//! KC_F24, as in the runbook.
+//! KC_F24, as in the first runbook. Then the batch cycle of the batch
+//! runbook ([`BATCH`]), with an interruption at every step boundary.
 #![cfg_attr(
     vile_fw_unavailable,
-    allow(dead_code, unused_imports, clippy::needless_return)
+    allow(
+        dead_code,
+        unused_imports,
+        unused_mut,
+        unused_variables,
+        clippy::needless_return
+    )
 )]
 use std::collections::BTreeMap;
 use vile_core::{Document, Keycode, Slot};
@@ -143,6 +150,37 @@ mod harness {
                 step: 0,
                 stop: Stop::EchoWithoutWrite,
             }
+    }
+
+    /// Fails write number `at` (from 0): without sending it (a disconnect),
+    /// or after the firmware handled it (a lost acknowledgement).
+    pub struct FailWrite {
+        pub inner: FirmwareTransport,
+        pub at: usize,
+        pub lost_ack: bool,
+        pub count: usize,
+    }
+
+    impl ReadTransport for FailWrite {
+        fn exchange(&mut self, r: ReadRequest) -> Result<[u8; 32], TransportError> {
+            self.inner.exchange(r)
+        }
+    }
+
+    impl WriteTransport for FailWrite {
+        fn write(&mut self, w: WriteRequest) -> Result<[u8; 32], TransportError> {
+            let n = self.count;
+            self.count += 1;
+            if n != self.at {
+                return self.inner.write(w);
+            }
+            if self.lost_ack {
+                self.inner.write(w)?;
+                Err(TransportError::Timeout)
+            } else {
+                Err(TransportError::Disconnected)
+            }
+        }
     }
 
     pub fn seeded() -> FirmwareTransport {
@@ -293,7 +331,13 @@ fn the_single_key_cycle_runs_on_the_owner_read() {
         eprintln!("skipped: set VILE_FW_OWNER_READ to a `vile device read` directory");
         return;
     };
-    let dir = std::path::PathBuf::from(dir);
+    #[cfg(not(vile_fw_unavailable))]
+    cycle(&owner_read_state(std::path::Path::new(&dir)));
+}
+
+/// A `vile device read` directory as harness state: its `layout.vil`, with
+/// the keymap replaced by the read's raw bytes.
+fn owner_read_state(dir: &std::path::Path) -> SimState {
     let doc = Document::from_vil_bytes(&std::fs::read(dir.join("layout.vil")).unwrap())
         .unwrap()
         .0;
@@ -307,8 +351,7 @@ fn the_single_key_cycle_runs_on_the_owner_read() {
         .collect();
     assert_eq!(raw.len(), kb.state().keymap.len(), "keymap size");
     kb.state_mut().keymap = raw;
-    #[cfg(not(vile_fw_unavailable))]
-    cycle(kb.state());
+    kb.state().clone()
 }
 
 #[test]
@@ -372,4 +415,199 @@ fn a_write_skipped_by_the_firmware_is_echo_without_write() {
         assert_eq!(t.0.writes().len(), 1, "the write was sent and echoed");
         assert_eq!(t.0.firmware.eeprom(), eeprom);
     }
+}
+
+/// The batch runbook's keys: one per test layer, in the planner's order
+/// (layer, row, column), with keycodes past `QK_BASIC`.
+pub const BATCH: &[(u8, u8, u8, u16, &str)] = &[
+    (2, 0, 1, 0x0070, "KC_F21"),
+    (3, 0, 1, 0x0071, "KC_F22"),
+    (4, 0, 1, 0x0272, "LSFT(KC_F23)"),
+    (5, 0, 1, 0x2173, "LCTL_T(KC_F24)"),
+];
+
+/// The batch runbook's preconditions on a backup export: every batch key
+/// holds KC_TRNS and nothing can switch to layers 2-5.
+fn check_batch_keys(exported: &[u8]) {
+    let doc = Document::from_vil_bytes(exported).unwrap().0;
+    for &(layer, row, col, _, _) in BATCH {
+        assert_eq!(
+            doc.layout[usize::from(layer)][usize::from(row)][usize::from(col)],
+            Slot::Key(Keycode(0x0001)),
+            "layer {layer} r{row}c{col} no longer holds KC_TRNS"
+        );
+    }
+    let mut all = Vec::new();
+    strings(&serde_json::from_slice(exported).unwrap(), &mut all);
+    for layer in 2..=5 {
+        let names = [
+            format!("MO({layer})"),
+            format!("TG({layer})"),
+            format!("TO({layer})"),
+            format!("TT({layer})"),
+            format!("OSL({layer})"),
+            format!("DF({layer})"),
+            format!("PDF({layer})"),
+            format!("LT{layer}("),
+            format!("LM({layer},"),
+        ];
+        let refs: Vec<&String> = all
+            .iter()
+            .filter(|s| names.iter().any(|p| s.contains(p.as_str())))
+            .collect();
+        assert!(refs.is_empty(), "layer {layer} is reachable: {refs:?}");
+    }
+}
+
+fn batch_image(base: &Image) -> Image {
+    let mut want = base.clone();
+    for &(layer, row, col, code, _) in BATCH {
+        want.values.insert(
+            vile_plan::Field::Key { layer, row, col },
+            vile_plan::Value::Keycode(code),
+        );
+    }
+    want
+}
+
+#[cfg(not(vile_fw_unavailable))]
+fn batch_cycle(state: &SimState) {
+    use harness::*;
+    use vile_fw::{Firmware, FirmwareTransport};
+    use vile_plan::{FieldState, Outcome};
+    let dir = tempfile::tempdir().unwrap();
+    let mut t =
+        FirmwareTransport::new(Firmware::seeded(&Profile::named("corne-owner"), state).unwrap());
+    let backup = read(&mut t);
+    assert!(backup.is_baseline());
+    assert_eq!(image(&backup), image(&read(&mut t)));
+    check_batch_keys(&backup.export().unwrap());
+    let base = image(&backup);
+    let want = batch_image(&base);
+    let eeprom_before = t.firmware.eeprom();
+
+    let (outcome, states, synchronized, t) =
+        apply(t, &backup, Staged::Image(&want), &dir.path().join("w"));
+    assert_eq!(outcome, Outcome::Finished);
+    assert_eq!(states, vec![FieldState::Verified; BATCH.len()]);
+    assert!(synchronized);
+    assert_eq!(t.writes().len(), BATCH.len(), "one packet per key");
+
+    // Persisted across a reboot, and untouched elsewhere: every field but
+    // the batch keys equals the baseline, and at most two EEPROM bytes per
+    // key changed.
+    let mut t = FirmwareTransport::new(t.into_firmware());
+    t.firmware.reboot();
+    let after = read(&mut t);
+    assert_eq!(image(&after).values, want.values);
+    let eeprom_after = t.firmware.eeprom();
+    let changed = (0..eeprom_before.len())
+        .filter(|&i| eeprom_before[i] != eeprom_after[i])
+        .count();
+    assert!(changed > 0 && changed <= 2 * BATCH.len(), "{changed} bytes");
+
+    // Restore: exactly the batch keys go back.
+    let (outcome, states, synchronized, mut t) =
+        apply(t, &after, Staged::Image(&base), &dir.path().join("r"));
+    assert_eq!(outcome, Outcome::Finished);
+    assert_eq!(states, vec![FieldState::Verified; BATCH.len()]);
+    assert!(synchronized);
+    assert_eq!(t.writes().len(), BATCH.len());
+    assert_eq!(image(&read(&mut t)), base);
+    assert_eq!(t.firmware.eeprom(), eeprom_before);
+    assert_eq!(t.firmware.side_effects(), (0, 0));
+}
+
+#[test]
+fn the_batch_cycle_writes_verifies_persists_and_restores() {
+    if harness_missing() {
+        return;
+    }
+    let mut kb = owner_keyboard();
+    kb.set_keycode(6, 0, 0, vile_device::write::QK_BOOT);
+    #[cfg(not(vile_fw_unavailable))]
+    batch_cycle(kb.state());
+}
+
+/// For every step k of the batch: a disconnect before write k leaves the
+/// keys before it verified and the rest unchanged; a lost acknowledgement
+/// at k reconciles k as verified. A restore from the backup then writes
+/// exactly the keys that changed, and the EEPROM equals the baseline.
+#[test]
+fn a_batch_interrupted_at_every_boundary_reconciles_and_restores() {
+    if harness_missing() {
+        return;
+    }
+    #[cfg(not(vile_fw_unavailable))]
+    {
+        use harness::*;
+        use vile_fw::{Firmware, FirmwareTransport};
+        use vile_plan::{FieldState, Outcome, Stop};
+        let state = owner_state();
+        for k in 0..BATCH.len() {
+            for lost_ack in [false, true] {
+                let dir = tempfile::tempdir().unwrap();
+                let mut t = FirmwareTransport::new(
+                    Firmware::seeded(&Profile::named("corne-owner"), &state).unwrap(),
+                );
+                let backup = read(&mut t);
+                let base = image(&backup);
+                let eeprom_before = t.firmware.eeprom();
+                let w = FailWrite {
+                    inner: t,
+                    at: k,
+                    lost_ack,
+                    count: 0,
+                };
+                let (outcome, states, synchronized, w) = apply(
+                    w,
+                    &backup,
+                    Staged::Image(&batch_image(&base)),
+                    &dir.path().join("w"),
+                );
+                let what = format!("k={k} lost_ack={lost_ack}");
+                assert!(
+                    matches!(&outcome, Outcome::Stopped { step, stop: Stop::SendFailed(_) } if *step == k),
+                    "{what}: {outcome:?}"
+                );
+                let landed = if lost_ack { k + 1 } else { k };
+                // A lost acknowledgement of the last write still leaves the
+                // keyboard holding every planned value.
+                assert_eq!(synchronized, landed == BATCH.len(), "{what}");
+                let expected: Vec<FieldState> = (0..BATCH.len())
+                    .map(|i| {
+                        if i < landed {
+                            FieldState::Verified
+                        } else {
+                            FieldState::Unchanged
+                        }
+                    })
+                    .collect();
+                assert_eq!(states, expected, "{what}");
+
+                // Reconnect, read, restore the backup.
+                let mut t = FirmwareTransport::new(w.inner.into_firmware());
+                let now = read(&mut t);
+                let (outcome, _, synchronized, t) =
+                    apply(t, &now, Staged::Image(&base), &dir.path().join("r"));
+                assert_eq!(outcome, Outcome::Finished, "{what}");
+                assert!(synchronized, "{what}");
+                assert_eq!(t.writes().len(), landed, "{what}: restore writes");
+                assert_eq!(t.firmware.eeprom(), eeprom_before, "{what}");
+            }
+        }
+    }
+}
+
+#[test]
+fn the_batch_cycle_runs_on_the_owner_read() {
+    let Some(dir) = std::env::var_os("VILE_FW_OWNER_READ") else {
+        eprintln!("skipped: set VILE_FW_OWNER_READ to a vile device read directory");
+        return;
+    };
+    if harness_missing() {
+        return;
+    }
+    #[cfg(not(vile_fw_unavailable))]
+    batch_cycle(&owner_read_state(std::path::Path::new(&dir)));
 }
