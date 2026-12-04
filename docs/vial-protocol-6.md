@@ -179,12 +179,13 @@ one write command, built only by `WriteRequest`, see below),
 `vial_set_encoder` (`04`), `vial_unlock_start` (`06`), `vial_unlock_poll`
 (`07`), `vial_lock` (`08`), `vial_qmk_settings_set` (`0B`),
 `vial_qmk_settings_reset` (`0C`) and the dynamic-entry setters (`02`, `04`,
-`06`, `08`).
+`06`, `08`). The unlock commands, the settings set and the entry setters
+are write commands, built only by `WriteRequest` (below).
 
 ## Write commands
 
-M3 adds `set_keycode`; M4 adds the dynamic-entry set and the QMK settings
-set. They live in `crates/vile-device/src/write.rs`,
+M3 adds `set_keycode`; M4 adds the dynamic-entry set, the QMK settings
+set and the unlock commands. They live in `crates/vile-device/src/write.rs`,
 behind its own request type (`WriteRequest`), allowlist (`WRITE_COMMANDS`)
 and transport trait (`WriteTransport`), apart from every read codec above.
 The real HID transport implements `WriteTransport` only behind
@@ -217,8 +218,9 @@ What the reply does not prove:
   259-261). `set_keycode` stores any value. vile therefore refuses the
   firmware and reset group `0x7C00`-`0x7C03` (`QK_BOOTLOADER`, `QK_REBOOT`,
   `QK_DEBUG_TOGGLE`, `QK_CLEAR_EEPROM`, `keycodes.h` 700-703), as a new
-  value and as a value it would overwrite, until vile can unlock (M4).
-  Every other keycode is written as the number given.
+  value and as a value it would overwrite, unless vile unlocked the
+  keyboard itself (see "Unlock" below). Every other keycode is written as
+  the number given.
 
 Vector: layer 5, row 0, column 1, `KC_F24` (`0x0073`, `keycodes.h` 218):
 request and reply `05 05 00 01 00 73`, then 26 zero bytes.
@@ -236,10 +238,11 @@ request and reply `05 05 00 01 00 73`, then 26 zero bytes.
 | While an unlock is in progress | Skipped and echoed unchanged (byte 0 `FE`). | `via.c` 215-223 |
 
 vile checks byte 0 (`00`) and the echo of bytes 1-31, then reads the entry
-back with the matching get (`FE 0D 01/03/05/07`). It refuses the firmware
-and reset group `0x7C00`-`0x7C03` in every keycode word of an entry (not
-the tapping term or the layer mask), as a new value and as a value it would
-overwrite: Vial's firewall covers only `QK_BOOT` and only some fields.
+back with the matching get (`FE 0D 01/03/05/07`). Unless vile unlocked the
+keyboard itself, it refuses the firmware and reset group `0x7C00`-`0x7C03`
+in every keycode word of an entry (not the tapping term or the layer mask),
+as a new value and as a value it would overwrite: Vial's firewall covers
+only `QK_BOOT` and only some fields.
 
 Vector: combo 4, `KC_F21 + KC_F22 -> KC_F23` (`keycodes.h` 215-217):
 request `FE 0D 04 04 70 00 71 00 00 00 00 00 72 00`, reply the same with
@@ -271,3 +274,35 @@ back with `vial_qmk_settings_get` (`FE 0A`).
 
 Vector: QSID 7 (tapping term) = 200: request `FE 0B 07 00 C8 00`, reply
 `00 0B 07 00 C8 00`, then zero bytes.
+
+### Unlock: `vial_unlock_start`, `vial_unlock_poll`, `vial_lock` (`FE 06`, `FE 07`, `FE 08`)
+
+| Part | Layout | Source |
+| --- | --- | --- |
+| Command IDs | `FE 06` start, `FE 07` poll, `FE 08` lock; no argument, rest zero | `vial.h` 43-45 |
+| Status | `vial_get_unlock_status` (`FE 05`, a read): byte 0 `vial_unlocked`, byte 1 `vial_unlock_in_progress`, then the combo as (row, col) pairs, the rest `FF` | `vial.c` 146-160 |
+| Start | Sets `vial_unlock_in_progress = 1`, the counter to 50 and the timer to now. Does not check whether the keyboard is already unlocked. Reply: the request, unchanged. | `vial.c` 27, 162-167 |
+| Poll | While in progress: if every combo key is held (`matrix_is_on`) and more than 100 ms passed since the timer, the timer restarts and the counter drops by one; at zero the unlock ends and `vial_unlocked = 1`. Any other poll resets the counter to 50, including one 100 ms or less after the last count. Reply: byte 0 `vial_unlocked`, byte 1 `vial_unlock_in_progress`, byte 2 the counter, the rest the request (zero). | `vial.c` 168-195 |
+| Lock | `vial_unlocked = 0`. Reply: the request, unchanged. It does not end an unlock in progress. | `vial.c` 196-201 |
+| While an unlock is in progress | Only `FE 00`, `01`, `02`, `05`, `06`, `07` run; every other command, `FE 08` included, is skipped and echoed. Nothing but a successful poll or a reboot ends the unlock. | `via.c` 215-223 |
+| Unlocked | Admits `QK_BOOT` through the firewall, `id_dynamic_keymap_macro_set_buffer`, `id_bootloader_jump` and the matrix-state read. | `vial.c` 80-84; `via.c` 250-255, 401-405, 434-440 |
+
+vile's flow (`crates/vile-device/src/unlock.rs`): read the status; refuse
+a keyboard already unlocked or with an unlock in progress (vile uses only an
+unlock it made); report the keys to hold; start; poll every 150 ms until the
+poll reports the keyboard unlocked (then read the status again: unlocked,
+not in progress), the poll reports no unlock in progress (a reboot or
+replug), or 30 s pass. The lock reads the status first and sends `FE 08`
+only when no unlock is in progress, then reads the status again, which must
+show the keyboard locked. A timed-out unlock cannot be ended by any command:
+the keyboard stays locked but skips writes and configuration reads until it
+is replugged.
+
+Only a successful run of this flow returns the proof (`Unlocked`) that
+`WriteRequest::set_key_unlocked` and `set_entry_unlocked` require; the
+plain constructors and `decode` still refuse the firmware group, so no other
+path builds such a write. The simulator and the harness accept those
+payloads, as the firmware does (`write::receive`).
+
+Vectors: `FE 06`, `FE 07`, `FE 08`, each then 30 zero bytes. Poll reply
+during an unlock with 49 counts left: `00 01 31`, then 29 zero bytes.
