@@ -1,4 +1,4 @@
-//! M4 writes on the harness, through vial-qmk's own handlers: dynamic
+//! Writes on the harness, through vial-qmk's own handlers: dynamic
 //! entries (combos first, then tap dance, key overrides and alt repeat
 //! keys) and typed QMK settings. Each batch is planned, journaled,
 //! written, read back, persisted across a reboot, interrupted at every

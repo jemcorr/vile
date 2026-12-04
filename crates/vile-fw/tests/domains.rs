@@ -1,4 +1,4 @@
-//! M4 encoders, layout options and the macro buffer on the harness and the
+//! Encoders, layout options and the macro buffer on the harness and the
 //! simulator, side by side:
 //!
 //! - every packet and reply of a plan that writes all three is equal on

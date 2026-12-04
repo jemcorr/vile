@@ -1,4 +1,4 @@
-//! M4 unlock flow on the harness and the simulator, side by side: every
+//! The unlock flow on the harness and the simulator, side by side: every
 //! scenario runs on both with the same held keys and reboots at the same
 //! points of the virtual clock, and the two must send the same packets and
 //! get the same replies.

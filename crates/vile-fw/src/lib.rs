@@ -9,8 +9,8 @@
 //! nor a release build of the CLI may depend on it.
 //!
 //! Only `ReadRequest` payloads and allowlisted `WriteRequest` payloads reach
-//! `raw_hid_receive` from vile; writes run through vial-qmk's own handlers
-//! (M3). The configuration is seeded through the firmware's own storage
+//! `raw_hid_receive` from vile; writes run through vial-qmk's own handlers.
+//! The configuration is seeded through the firmware's own storage
 //! functions (`dynamic_keymap_set_*`, `via_set_layout_options`,
 //! `qmk_settings_set`), never through a HID request.
 //!
