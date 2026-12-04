@@ -1586,6 +1586,27 @@ describe("keyboard reads", () => {
 });
 
 describe("keyboard navigation fixes", () => {
+  it("swaps with Enter on the target key without opening the keycode dialog", async () => {
+    app = mount(App, { target: document.body });
+    await settle();
+    ui.selection = ["r0c0"];
+    ui.cursor = "r0c0";
+    await runCommand("Swap selected keys with");
+    expect(ui.swapMark).not.toBeNull();
+    document
+      .querySelector('[data-key-id="r0c1"]')!
+      .dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    await settle();
+    expect(fake.applyOp).toHaveBeenCalledOnce();
+    expect(fake.applyOp).toHaveBeenCalledWith({
+      type: "swapKeys",
+      a: [{ layer: 0, key: "r0c0" }],
+      b: [{ layer: 0, key: "r0c1" }],
+    });
+    expect(document.querySelector('[aria-label="Type keycode"]')).toBeNull();
+    expect(ui.mode).toBe("normal");
+  });
+
   it("ignores board keys while a modal sheet is open", async () => {
     fake.listJournals.mockResolvedValue([]);
     app = mount(App, { target: document.body });

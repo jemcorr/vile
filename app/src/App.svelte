@@ -567,6 +567,7 @@
       : [...ui.selection, id];
   }
   function editKey(id: string): void {
+    if (ui.swapMark) { onkeyclick(id, false); return; }
     if (draftBlocks("Apply or revert the macro draft before assigning keys")) return;
     onkeyclick(id, false);
     ui.mode = "insert";
@@ -856,7 +857,7 @@
         return;
       }
       ui.swapMark = ui.selection.map((key) => ({ layer: ui.layer, key }));
-      notify("Click the key to swap with. Escape cancels.");
+      notify("Choose the key to swap with: arrows, then Space or Enter. Escape cancels.");
       return;
     }
     const keyOps = {
