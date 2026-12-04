@@ -265,40 +265,27 @@ mod built {
         assert_eq!(fw.firmware.lock_state(), (false, false));
     }
 
-    /// Divergence: on an erased store the firmware writes its own defaults
-    /// (dynamic_keymap_reset, qmk_settings_reset); `SimKeyboard::blank` is
-    /// all zero. Both read cleanly; only the values differ.
+    /// On an erased store the firmware writes its own defaults; they equal
+    /// `SimKeyboard::factory`.
     #[test]
-    fn factory_defaults_differ_from_the_blank_simulator() {
+    fn factory_defaults_match_the_simulator() {
         if harness_missing() {
             return;
         }
         for fill in [0x00, 0xff] {
             let mut fw = FirmwareTransport::new(Firmware::erased(fill));
             let a = read_snapshot(&mut fw, Connection::default(), ReadLimits::default()).unwrap();
-            let b = sim_snapshot(SimKeyboard::blank(Profile::named(vile_fw::PROFILE)));
-            let doc = &a.decoded.document;
-            for td in doc.tap_dance.iter().flatten() {
-                assert_eq!(td.tapping_term, 180, "TAPPING_TERM");
-            }
-            for ko in doc.key_override.iter().flatten() {
-                assert_eq!((ko.layers, ko.options), (0xffff, 0x07));
-            }
+            let b = sim_snapshot(SimKeyboard::factory(Profile::named(vile_fw::PROFILE)));
+            assert_eq!(a.domains, b.domains);
+            assert_eq!(a.decoded.document, b.decoded.document);
+            let blank = sim_snapshot(SimKeyboard::blank(Profile::named(vile_fw::PROFILE)));
             let differing: Vec<Domain> = Domain::ALL
                 .into_iter()
-                .filter(|d| a.domains.get(d) != b.domains.get(d))
+                .filter(|d| a.domains.get(d) != blank.domains.get(d))
                 .collect();
-            // Keymap and encoders differ only because the harness keymap.c
-            // has one KC_NO layer, so layers 1-9 reset to KC_TRNS.
             assert_eq!(
                 differing,
-                [
-                    Domain::Keymap,
-                    Domain::Encoders,
-                    Domain::TapDance,
-                    Domain::KeyOverride,
-                    Domain::Settings
-                ]
+                [Domain::TapDance, Domain::KeyOverride, Domain::Settings]
             );
         }
     }

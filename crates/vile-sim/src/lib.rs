@@ -50,6 +50,11 @@ pub struct Capacity {
     /// `VIAL_UNLOCK_COMBO_ROWS` and `_COLS` as (row, col) pairs; empty for a
     /// `VIAL_INSECURE` build.
     pub unlock_keys: Vec<[u8; 2]>,
+    /// `TAPPING_TERM`: the factory term of every tap dance.
+    pub tapping_term: u16,
+    /// Value of each supported QSID after `qmk_settings_reset`, or None when
+    /// `QMK_SETTINGS` is off.
+    pub factory_settings: Option<BTreeMap<u16, u32>>,
     pub sources: BTreeMap<String, String>,
 }
 
@@ -260,6 +265,32 @@ impl SimKeyboard {
             last_reply: None,
             disconnected: false,
         }
+    }
+
+    /// The state the firmware writes on an erased store
+    /// (`eeconfig_init_via` → `dynamic_keymap_reset`, dynamic_keymap.c
+    /// 116-180; `qmk_settings_reset`, qmk_settings.c 190-228). The keymap and
+    /// encoders come from the firmware's flash keymap, which a profile does
+    /// not record; they are KC_NO here, as in the vile-fw harness keymap.
+    pub fn factory(profile: Profile) -> SimKeyboard {
+        let mut kb = SimKeyboard::blank(profile);
+        let c = kb.profile.capacity.clone();
+        for td in &mut kb.state.tap_dance {
+            td[8..10].copy_from_slice(&c.tapping_term.to_le_bytes());
+        }
+        for ko in &mut kb.state.key_override {
+            // layers = ~0; options = negative_mod_up | required_mod_down |
+            // trigger_down (vial.h vial_ko_option_activation_*).
+            ko[4..6].copy_from_slice(&u16::MAX.to_le_bytes());
+            ko[9] = 0x07;
+        }
+        for (qsid, value) in c.factory_settings.iter().flatten() {
+            if let Some(stored) = kb.state.settings.get_mut(qsid) {
+                let width = stored.len();
+                stored.copy_from_slice(&value.to_le_bytes()[..width]);
+            }
+        }
+        kb
     }
 
     /// A keyboard whose stored configuration is `doc`. The document must

@@ -266,3 +266,27 @@ fn release_crates_do_not_depend_on_the_simulator() {
         }
     }
 }
+
+#[test]
+fn factory_state_holds_the_firmware_defaults() {
+    let kb = SimKeyboard::factory(Profile::named("corne-owner"));
+    let state = kb.state();
+    assert!(
+        state
+            .tap_dance
+            .iter()
+            .all(|td| td[8..] == 180u16.to_le_bytes())
+    );
+    assert!(
+        state
+            .key_override
+            .iter()
+            .all(|ko| ko[4..6] == [0xff, 0xff] && ko[9] == 0x07)
+    );
+    assert_eq!(state.settings[&7], 180u16.to_le_bytes());
+    assert_eq!(state.settings[&6], 5000u16.to_le_bytes());
+    assert!(state.keymap.iter().all(|b| *b == 0));
+    let reduced = SimKeyboard::factory(Profile::named("crkbd-vial-reduced"));
+    let blank = SimKeyboard::blank(Profile::named("crkbd-vial-reduced"));
+    assert_eq!(reduced.state(), blank.state());
+}
