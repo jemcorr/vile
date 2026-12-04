@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.5.0] - 2026-12-04
 
 vile now talks to Vial keyboards over USB: it reads a keyboard's whole
 configuration and writes changes back, with a backup journal for every write.
