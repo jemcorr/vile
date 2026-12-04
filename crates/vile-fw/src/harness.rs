@@ -44,7 +44,7 @@ struct Instance {
     api: Api,
     lock: Mutex<()>,
     // Keeps the function pointers in `api` valid; never unloaded.
-    _library: Library,
+    library: Library,
 }
 
 #[allow(unsafe_code)]
@@ -85,7 +85,7 @@ fn load(name: &'static str, path: &str) -> Result<Instance, String> {
         name,
         api,
         lock: Mutex::new(()),
-        _library: library,
+        library,
     })
 }
 
@@ -161,7 +161,18 @@ impl Firmware {
     /// `qmk_settings_init` load it. The harness profile is the one named
     /// like `profile`.
     pub fn seeded(profile: &Profile, state: &SimState) -> Result<Firmware, String> {
-        let fw = Firmware::lock(&profile.capacity.name)?;
+        Firmware::seeded_as(&profile.capacity.name, profile, state)
+    }
+
+    /// [`Firmware::seeded`] on the harness profile `instance`, which must be
+    /// built for `profile`'s shape (the experiment profiles reuse
+    /// corne-owner's).
+    pub fn seeded_as(
+        instance: &str,
+        profile: &Profile,
+        state: &SimState,
+    ) -> Result<Firmware, String> {
+        let fw = Firmware::lock(instance)?;
         let api = fw.api();
         let (rows, cols) = (profile.rows, profile.cols);
         let encoders = usize::from(profile.capacity.encoders);
@@ -308,6 +319,43 @@ impl Firmware {
         Ok(reply)
     }
 
+    /// Sends a packet for the vendor-extension experiment. Allowed: read
+    /// payloads, unknown top-level command IDs, and unknown sub-IDs of
+    /// `id_get_keyboard_value`. Every known write, unlock, lock, reset,
+    /// save and bootloader command still panics, as in
+    /// [`Firmware::exchange_payload`].
+    pub fn exchange_experimental(&mut self, payload: [u8; 32]) -> Result<[u8; 32], TransportError> {
+        assert!(
+            experimental_payload_allowed(&payload),
+            "the harness received a known non-read command: {payload:02x?}"
+        );
+        let mut reply = [0u8; 32];
+        // SAFETY: both buffers are 32 bytes.
+        let sends = unsafe { (self.api().exchange)(payload.as_ptr(), reply.as_mut_ptr()) };
+        if sends != 1 {
+            return Err(TransportError::Io(format!(
+                "firmware called raw_hid_send {sends} times for one request"
+            )));
+        }
+        self.log.push((payload, reply));
+        Ok(reply)
+    }
+
+    /// How often the experiment's `raw_hid_receive_kb` ran, or None for a
+    /// profile built without it.
+    pub fn ext_hook_calls(&self) -> Option<i32> {
+        // SAFETY: vendor_ext.c defines this symbol with this signature; the
+        // library outlives the call.
+        unsafe {
+            let f = self
+                .instance
+                .library
+                .get::<unsafe extern "C" fn() -> i32>(b"vile_fw_ext_hook_calls\0")
+                .ok()?;
+            Some(f())
+        }
+    }
+
     /// The whole EEPROM image.
     pub fn eeprom(&self) -> Vec<u8> {
         // SAFETY: the buffer has the size the firmware reports.
@@ -352,6 +400,21 @@ impl Firmware {
     pub fn log(&self) -> &[([u8; 32], [u8; 32])] {
         &self.log
     }
+}
+
+/// VIA command IDs vial-qmk `dd43959` handles (via.h 55-78). Anything else
+/// reaches `raw_hid_receive_kb`.
+const KNOWN_COMMANDS: std::ops::RangeInclusive<u8> = 0x01..=0x13;
+
+/// True for a packet the vendor-extension experiment may send: a read, an
+/// unknown top-level command ID, or an unknown `id_get_keyboard_value`
+/// sub-ID. Never a known write or the Vial prefix's non-read commands.
+pub fn experimental_payload_allowed(payload: &[u8; 32]) -> bool {
+    let unknown_top = !KNOWN_COMMANDS.contains(&payload[0])
+        && payload[0] != protocol::VIAL_PREFIX
+        && payload[0] != protocol::UNHANDLED;
+    let unknown_get_value = payload[0] == 0x02 && !(0x01..=0x05).contains(&payload[1]);
+    protocol::is_read_payload(payload) || unknown_top || unknown_get_value
 }
 
 /// One stored value for [`Firmware::store`]. Entries carry the firmware's

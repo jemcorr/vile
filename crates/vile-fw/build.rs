@@ -69,6 +69,10 @@ struct HarnessProfile {
     name: &'static str,
     /// vile-sim profile directory whose vial.json the firmware embeds.
     definition: &'static str,
+    /// Directory in `harness/` with the profile's config.h.
+    config: &'static str,
+    /// Extra Vile-owned sources in `harness/`, for test-only experiments.
+    extra_sources: &'static [&'static str],
     /// Feature flags from the keymap's rules.mk and build_vial.mk.
     defines: &'static [&'static str],
     /// Set for vial.c only: `vialrgb.c` needs the RGB Matrix stack.
@@ -76,25 +80,30 @@ struct HarnessProfile {
     qmk_settings: bool,
 }
 
+/// Feature flags of the owner's crkbd vial keymap rules.mk.
+const CORNE_OWNER_DEFINES: &[&str] = &[
+    "EXTRAKEY_ENABLE",
+    "ENCODER_ENABLE",
+    "ENCODER_MAP_ENABLE",
+    "TAP_DANCE_ENABLE",
+    "TAPPING_TERM_PER_KEY",
+    "COMBO_ENABLE",
+    "KEY_OVERRIDE_ENABLE",
+    "REPEAT_KEY_ENABLE",
+    "CAPS_WORD_ENABLE",
+    "LAYER_LOCK_ENABLE",
+    "MOUSEKEY_ENABLE",
+    "AUTO_SHIFT_ENABLE",
+    "QMK_SETTINGS",
+];
+
 const PROFILES: &[HarnessProfile] = &[
     HarnessProfile {
         name: "corne-owner",
         definition: "corne-owner",
-        defines: &[
-            "EXTRAKEY_ENABLE",
-            "ENCODER_ENABLE",
-            "ENCODER_MAP_ENABLE",
-            "TAP_DANCE_ENABLE",
-            "TAPPING_TERM_PER_KEY",
-            "COMBO_ENABLE",
-            "KEY_OVERRIDE_ENABLE",
-            "REPEAT_KEY_ENABLE",
-            "CAPS_WORD_ENABLE",
-            "LAYER_LOCK_ENABLE",
-            "MOUSEKEY_ENABLE",
-            "AUTO_SHIFT_ENABLE",
-            "QMK_SETTINGS",
-        ],
+        config: "corne-owner",
+        extra_sources: &[],
+        defines: CORNE_OWNER_DEFINES,
         vialrgb: true,
         qmk_settings: true,
     },
@@ -104,9 +113,33 @@ const PROFILES: &[HarnessProfile] = &[
     HarnessProfile {
         name: "crkbd-vial-reduced",
         definition: "crkbd-vial",
+        config: "crkbd-vial-reduced",
+        extra_sources: &[],
         defines: &[],
         vialrgb: false,
         qmk_settings: false,
+    },
+    // M2 vendor-extension experiment: corne-owner plus a keyboard-level
+    // raw_hid_receive_kb (harness/vendor_ext.c). Test-only.
+    HarnessProfile {
+        name: "corne-owner-ext",
+        definition: "corne-owner",
+        config: "corne-owner",
+        extra_sources: &["vendor_ext.c"],
+        defines: CORNE_OWNER_DEFINES,
+        vialrgb: true,
+        qmk_settings: true,
+    },
+    // The same, on a keyboard that already overrides raw_hid_receive_kb
+    // and chains to the extension (harness/keyboard_override.c).
+    HarnessProfile {
+        name: "corne-owner-ext-chained",
+        definition: "corne-owner",
+        config: "corne-owner",
+        extra_sources: &["vendor_ext.c", "keyboard_override.c"],
+        defines: CORNE_OWNER_DEFINES,
+        vialrgb: true,
+        qmk_settings: true,
     },
 ];
 
@@ -188,7 +221,7 @@ fn build_profile(
     }
 
     let harness = manifest.join("harness");
-    let config = harness.join(profile.name).join("config.h");
+    let config = harness.join(profile.config).join("config.h");
     let base = |part: &str| {
         let mut b = cc::Build::new();
         b.std("gnu11")
@@ -240,6 +273,13 @@ fn build_profile(
         main.file(qmk.join("quantum/qmk_settings.c"));
     }
     main.file(harness.join("shim.c"));
+    for source in profile.extra_sources {
+        main.file(harness.join(source));
+    }
+    let chained = profile.extra_sources.contains(&"keyboard_override.c");
+    if chained {
+        main.define("VILE_EXT_NO_HOOK", None);
+    }
     objects.extend(main.compile_intermediates());
 
     let extension = if os == "macos" { "dylib" } else { "so" };

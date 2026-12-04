@@ -33,6 +33,11 @@
 //!   store (1024 bytes, 4 layers), with combos, tap dance, key overrides,
 //!   alt repeat (`REPEAT_KEY_ENABLE`), QMK settings, encoders and lighting
 //!   off.
+//! - `corne-owner-ext` and `corne-owner-ext-chained`: corne-owner plus the
+//!   M2 vendor-extension experiment (`harness/vendor_ext.c`), the second on
+//!   a keyboard that already overrides `raw_hid_receive_kb`
+//!   (`harness/keyboard_override.c`). Experimental firmware code, never
+//!   shipped; only [`Firmware::exchange_experimental`] sends its packets.
 //!
 //! Upstream sources compiled unmodified: `quantum/via.c`, `vial.c`,
 //! `dynamic_keymap.c`, `qmk_settings.c` (corne-owner only), `eeconfig.c`, `keycode_config.c`,
@@ -76,11 +81,16 @@
 #[cfg(not(vile_fw_unavailable))]
 mod harness;
 #[cfg(not(vile_fw_unavailable))]
-pub use harness::{Firmware, FirmwareTransport, Stored};
+pub use harness::{Firmware, FirmwareTransport, Stored, experimental_payload_allowed};
 
 /// The vile-sim profiles the harness is built for, one shared library each;
 /// see `harness/<profile>/config.h` and `PROFILES` in `build.rs`.
-pub const PROFILES: &[&str] = &["corne-owner", "crkbd-vial-reduced"];
+pub const PROFILES: &[&str] = &[
+    "corne-owner",
+    "crkbd-vial-reduced",
+    "corne-owner-ext",
+    "corne-owner-ext-chained",
+];
 
 /// Why the harness is not built, or None when it is.
 pub fn unavailable() -> Option<&'static str> {
