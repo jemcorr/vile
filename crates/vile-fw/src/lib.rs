@@ -82,7 +82,7 @@
 #[cfg(not(vile_fw_unavailable))]
 mod harness;
 #[cfg(not(vile_fw_unavailable))]
-pub use harness::{Firmware, FirmwareTransport, Stored, experimental_payload_allowed};
+pub use harness::{Firmware, FirmwareTransport, Stored, WaitHook, experimental_payload_allowed};
 
 /// The vile-sim profiles the harness is built for, one shared library each;
 /// see `harness/<profile>/config.h` and `PROFILES` in `build.rs`.

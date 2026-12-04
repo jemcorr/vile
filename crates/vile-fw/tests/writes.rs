@@ -173,11 +173,14 @@ fn the_harness_refuses_a_write_outside_the_allowlist() {
         let state = owner().state().clone();
         let mut fw = Firmware::seeded(&Profile::named("corne-owner"), &state).unwrap();
         let before = fw.eeprom();
-        let mut qk_boot = f24().payload();
-        qk_boot[4..6].copy_from_slice(&0x7c00u16.to_be_bytes());
+        // A lock with an argument byte, the settings reset, set_buffer.
+        let mut lock_arg = [0u8; 32];
+        lock_arg[..3].copy_from_slice(&[0xfe, 0x08, 0x01]);
+        let mut settings_reset = [0u8; 32];
+        settings_reset[..2].copy_from_slice(&[0xfe, 0x0c]);
         let mut set_buffer = [0u8; 32];
         set_buffer[..4].copy_from_slice(&[0x13, 0x00, 0x00, 0x02]);
-        for payload in [qk_boot, set_buffer] {
+        for payload in [lock_arg, settings_reset, set_buffer] {
             assert!(catch_unwind(AssertUnwindSafe(|| fw.exchange_write(payload))).is_err());
             // A write payload is not a read either.
             assert!(catch_unwind(AssertUnwindSafe(|| fw.exchange_payload(payload))).is_err());

@@ -224,6 +224,19 @@ pub struct SimKeyboard {
     log: Vec<[u8; 32]>,
     last_reply: Option<[u8; 32]>,
     disconnected: bool,
+    unlock: UnlockClock,
+}
+
+/// The unlock state outside [`SimState`]: the switch matrix, QMK's timer
+/// and `vial_unlock_counter`/`vial_unlock_timer` (vial.c 35-36). The clock
+/// moves only through [`SimKeyboard::advance_time`], as the harness's
+/// virtual timer does (platforms/test/timer.c).
+#[derive(Clone, Debug, Default)]
+struct UnlockClock {
+    matrix: Vec<u32>,
+    now: u32,
+    timer: u16,
+    counter: i32,
 }
 
 fn compress(bytes: &[u8]) -> Vec<u8> {
@@ -266,6 +279,7 @@ impl SimKeyboard {
             log: Vec::new(),
             last_reply: None,
             disconnected: false,
+            unlock: UnlockClock::default(),
         }
     }
 
@@ -476,6 +490,55 @@ impl SimKeyboard {
         self.state.keymap[at..at + 2].copy_from_slice(&code.to_be_bytes());
     }
 
+    /// Sets the switch state of one matrix row (bit `col` = pressed), as
+    /// the harness's `Firmware::set_matrix_row`.
+    pub fn set_matrix_row(&mut self, row: u8, bits: u32) {
+        let row = usize::from(row);
+        if row < self.profile.rows {
+            if self.unlock.matrix.len() <= row {
+                self.unlock.matrix.resize(row + 1, 0);
+            }
+            self.unlock.matrix[row] = bits;
+        }
+    }
+
+    /// Presses (true) or releases every key of the unlock combo.
+    pub fn hold_unlock_keys(&mut self, held: bool) {
+        for [row, col] in self.profile.capacity.unlock_keys.clone() {
+            let bits = self
+                .unlock
+                .matrix
+                .get(usize::from(row))
+                .copied()
+                .unwrap_or(0);
+            let bit = 1u32 << col;
+            self.set_matrix_row(row, if held { bits | bit } else { bits & !bit });
+        }
+    }
+
+    fn pressed(&self, row: u8, col: u8) -> bool {
+        self.unlock
+            .matrix
+            .get(usize::from(row))
+            .is_some_and(|bits| bits & (1 << col) != 0)
+    }
+
+    /// Moves the keyboard's clock forward, as `advance_time` on the harness.
+    pub fn advance_time(&mut self, ms: u32) {
+        self.unlock.now = self.unlock.now.wrapping_add(ms);
+    }
+
+    /// The firmware's start-up as the harness models it (`vile_fw_boot`):
+    /// locked, no unlock in progress, no key held, the clock at zero. The
+    /// unlock counter keeps its value, as the harness's static does (a
+    /// board zeroes it at power-up; vile reads it only during an unlock).
+    pub fn reboot(&mut self) {
+        self.state.unlocked = false;
+        self.state.unlock_in_progress = false;
+        self.unlock.matrix.clear();
+        self.unlock.now = 0;
+    }
+
     fn apply(&mut self, change: Change) {
         match change {
             Change::Keycode {
@@ -559,7 +622,7 @@ impl SimKeyboard {
         // via.c 215-223: during an unlock only identity, definition and
         // unlock commands run; everything else is echoed.
         if self.state.unlock_in_progress
-            && (msg[0] != VIAL_PREFIX || !matches!(msg[1], 0x00 | 0x01 | 0x02 | 0x05))
+            && (msg[0] != VIAL_PREFIX || !matches!(msg[1], 0x00 | 0x01 | 0x02 | 0x05 | 0x06 | 0x07))
         {
             return msg;
         }
@@ -575,8 +638,8 @@ impl SimKeyboard {
             // big-endian keycode unless the address is out of range; the
             // buffer is returned untouched.
             write::SET_KEYCODE => {
-                let (layer, row, col, code) = write::decode(&msg)
-                    .and_then(WriteRequest::key)
+                let (layer, row, col, code) = write::receive(&msg)
+                    .and_then(write::Received::key)
                     .expect("checked by allowed()");
                 let (layer, row, col) = (usize::from(layer), usize::from(row), usize::from(col));
                 if layer < usize::from(c.layers)
@@ -640,6 +703,36 @@ impl SimKeyboard {
                     *slot = *key;
                 }
             }
+            // vial.c 162-167: start an unlock; the buffer is returned.
+            write::UNLOCK_START => {
+                self.state.unlock_in_progress = true;
+                self.unlock.counter = i32::from(vile_device::unlock::COUNTER_MAX);
+                self.unlock.timer = self.unlock.now as u16;
+            }
+            // vial.c 168-195: count down while every combo key is held and
+            // more than 100 ms passed since the last count; otherwise
+            // start over. Unlocked at zero.
+            write::UNLOCK_POLL => {
+                if self.state.unlock_in_progress {
+                    let holding = c.unlock_keys.iter().all(|[r, col]| self.pressed(*r, *col));
+                    let elapsed = (self.unlock.now as u16).wrapping_sub(self.unlock.timer);
+                    if elapsed > 100 && holding {
+                        self.unlock.timer = self.unlock.now as u16;
+                        self.unlock.counter -= 1;
+                        if self.unlock.counter == 0 {
+                            self.state.unlock_in_progress = false;
+                            self.state.unlocked = true;
+                        }
+                    } else {
+                        self.unlock.counter = i32::from(vile_device::unlock::COUNTER_MAX);
+                    }
+                }
+                msg[0] = u8::from(self.state.unlocked);
+                msg[1] = u8::from(self.state.unlock_in_progress);
+                msg[2] = self.unlock.counter as u8;
+            }
+            // vial.c 196-201: lock; the buffer is returned.
+            write::LOCK => self.state.unlocked = false,
             0x09 => {
                 // vial.c 200-208, qmk_settings.c 230-247: IDs above `gt` in
                 // table order (ascending), 16 per reply, the rest 0xFF.
@@ -665,8 +758,8 @@ impl SimKeyboard {
             // the setting's width; status 0, or -1 for a QSID the firmware
             // lacks. Compiled out without QMK settings: echoed.
             write::SETTINGS_SET if c.settings.is_some() => {
-                let (qsid, value) = write::decode(msg)
-                    .and_then(WriteRequest::setting)
+                let (qsid, value) = write::receive(msg)
+                    .and_then(write::Received::setting)
                     .expect("checked by allowed()");
                 let listed = c.settings.iter().flatten().any(|q| *q == qsid);
                 match self.state.settings.get_mut(&qsid) {
@@ -729,9 +822,12 @@ impl SimKeyboard {
             // entry, status 0; -1 and nothing stored for an index at or
             // above the count. Compiled out when the feature is off.
             0x02 | 0x04 | 0x06 | 0x08 => {
-                let (kind, _, bytes) = write::decode(msg)
-                    .and_then(WriteRequest::entry)
+                let (kind, _, mut bytes) = write::receive(msg)
+                    .and_then(write::Received::entry)
                     .expect("checked by allowed()");
+                if !self.state.unlocked {
+                    firewall(kind, &mut bytes);
+                }
                 let state = &mut self.state;
                 let slot: Option<&mut [u8]> = match kind {
                     EntryKind::TapDance if c.tap_dance > 0 => Some(
@@ -770,6 +866,25 @@ impl SimKeyboard {
                 }
             }
             other => unreachable!("read set admitted dynamic op 0x{other:02x}"),
+        }
+    }
+}
+
+/// `vial_keycode_firewall` (vial.c 80-84) on the fields vial.c passes
+/// through it while locked: every tap dance keycode (259-262), a combo's
+/// output but not its inputs (280), a key override's replacement (298),
+/// both alt repeat keycodes (316-317). Only `QK_BOOT` becomes 0.
+fn firewall(kind: EntryKind, bytes: &mut [u8]) {
+    let words: &[usize] = match kind {
+        EntryKind::TapDance => &[0, 1, 2, 3],
+        EntryKind::Combo => &[4],
+        EntryKind::KeyOverride => &[1],
+        EntryKind::AltRepeatKey => &[0, 1],
+    };
+    for &w in words {
+        let at = w * 2;
+        if u16::from_le_bytes([bytes[at], bytes[at + 1]]) == write::QK_BOOT {
+            bytes[at..at + 2].fill(0);
         }
     }
 }
@@ -814,7 +929,13 @@ pub struct SimTransport {
     keyboard: SharedKeyboard,
     requests: Vec<ReadRequest>,
     writes: Vec<WriteRequest>,
+    waited: u32,
+    on_wait: Option<WaitHook>,
 }
+
+/// Called after each [`WriteTransport::wait`] with the keyboard and the
+/// total time waited so far, in ms: tests press, release or reboot there.
+pub type WaitHook = Box<dyn FnMut(&mut SimKeyboard, u32) + Send>;
 
 impl SimTransport {
     pub fn new(keyboard: SharedKeyboard) -> SimTransport {
@@ -822,7 +943,15 @@ impl SimTransport {
             keyboard,
             requests: Vec::new(),
             writes: Vec::new(),
+            waited: 0,
+            on_wait: None,
         }
+    }
+
+    /// Runs `hook` after every wait.
+    pub fn on_wait(mut self, hook: WaitHook) -> SimTransport {
+        self.on_wait = Some(hook);
+        self
     }
 
     pub fn requests(&self) -> &[ReadRequest] {
@@ -846,6 +975,17 @@ impl WriteTransport for SimTransport {
             .lock()
             .expect("simulator lock")
             .exchange(request.payload())
+    }
+
+    /// Advances the simulated clock; no real time passes.
+    fn wait(&mut self, duration: Duration) {
+        let ms = u32::try_from(duration.as_millis()).unwrap_or(u32::MAX);
+        self.waited = self.waited.saturating_add(ms);
+        let mut keyboard = self.keyboard.lock().expect("simulator lock");
+        keyboard.advance_time(ms);
+        if let Some(hook) = &mut self.on_wait {
+            hook(&mut keyboard, self.waited);
+        }
     }
 }
 

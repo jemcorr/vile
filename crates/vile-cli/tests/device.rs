@@ -221,7 +221,7 @@ fn write_key_refuses_everything_outside_a_test_layer_key() {
     // Layer 1 is reachable through TO(1) on layer 0.
     run("1", "0", "1", "KC_F24").stderr(contains("not a test layer"));
     // A firmware keycode needs an unlocked keyboard.
-    run("5", "0", "1", "QK_BOOT").stderr(contains("needs unlock (M4)"));
+    run("5", "0", "1", "QK_BOOT").stderr(contains("needs unlock"));
     // A matrix position the layout does not use.
     let vil: serde_json::Value =
         serde_json::from_slice(&std::fs::read(fixture("corne.vil")).unwrap()).unwrap();
@@ -295,7 +295,7 @@ fn write_key_never_writes_over_or_beside_qk_boot() {
     write_at(&sim, ["4", "0", "1"], "KC_TRNS", &j)
         .assert()
         .failure()
-        .stderr(contains("needs unlock (M4)"));
+        .stderr(contains("needs unlock"));
     assert!(!j.exists(), "a refusal creates nothing");
 }
 
@@ -443,13 +443,13 @@ fn apply_refuses_firmware_keycodes_unlocked_keyboards_and_other_shapes() {
     apply(&owner(), &file, &j)
         .assert()
         .failure()
-        .stderr(contains("needs unlock (M4)"));
+        .stderr(contains("needs unlock"));
     // Overwriting QK_BOOT; a file that keeps it plans nothing for it.
     let sim = with_boot_key(dir.path(), |_| {});
     apply(&sim, &fixture("corne.vil"), &j)
         .assert()
         .failure()
-        .stderr(contains("needs unlock (M4)"));
+        .stderr(contains("needs unlock"));
     let keeps = vil_with(&fixture("corne.vil"), dir.path(), "keeps.vil", |v| {
         v["layout"][6][0][0] = "QK_BOOT".into();
         v["layout"][5][0][1] = "KC_F24".into();
@@ -580,7 +580,7 @@ fn apply_refuses_firmware_keycodes_in_entries_and_untyped_settings() {
         .args(["--sections", "combos"])
         .assert()
         .failure()
-        .stderr(contains("needs unlock (M4)"));
+        .stderr(contains("needs unlock"));
     let reboot = vil_with(&fixture("corne.vil"), dir.path(), "reboot.vil", |v| {
         v["tap_dance"][0][0] = "QK_REBOOT".into();
     });
@@ -588,7 +588,7 @@ fn apply_refuses_firmware_keycodes_in_entries_and_untyped_settings() {
         .args(["--sections", "tap-dance"])
         .assert()
         .failure()
-        .stderr(contains("needs unlock (M4)"));
+        .stderr(contains("needs unlock"));
     // A setting out of its type's range.
     let flag = vil_with(&fixture("corne.vil"), dir.path(), "flag.vil", |v| {
         v["settings"]["22"] = 2.into();

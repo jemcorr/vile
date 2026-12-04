@@ -71,15 +71,10 @@ fn every_excluded_command_fails_immediately() {
     }
     for mut payload in payloads {
         // An excluded ID that happens to be an allowlisted write (set-keycode
-        // of KC_NO at 0/0/0, or an all-zero entry 0) is made a QK_BOOT
-        // write, which must fail too: big-endian for 05, little-endian in
-        // an entry's first keycode.
+        // of KC_NO at 0/0/0, an all-zero entry 0, unlock, poll or lock)
+        // gets a stray last byte, which must fail too.
         if write::is_write_payload(&payload) {
-            payload[if payload[0] == write::SET_KEYCODE {
-                4
-            } else {
-                5
-            }] = 0x7c;
+            payload[31] = 1;
         }
         let mut kb = owner();
         let before = kb.state().clone();
@@ -395,12 +390,26 @@ fn faults_apply_to_writes() {
 }
 
 #[test]
-fn a_qk_boot_write_fails_immediately() {
+fn a_locked_keyboard_stores_qk_boot_from_set_keycode_and_filters_entries() {
+    // via.c 302-305: set_keycode has no firewall, so a locked keyboard
+    // stores QK_BOOT; vile's constructors are the guard.
     let mut payload = f24().payload();
     payload[4..6].copy_from_slice(&0x7c00u16.to_be_bytes());
     let mut kb = owner();
-    let before = kb.state().clone();
-    let result = catch_unwind(AssertUnwindSafe(|| kb.exchange(payload)));
-    assert!(result.is_err());
-    assert_eq!(*kb.state(), before);
+    assert_eq!(kb.exchange(payload).unwrap(), payload);
+    assert_eq!(key(&mut kb, 5, 0, 1), 0x7c00);
+    // vial.c 80-84, 276-281: a combo's output passes the firewall (QK_BOOT
+    // becomes 0 while locked), its inputs do not.
+    let mut combo = [0u8; 32];
+    combo[..4].copy_from_slice(&[0xfe, 0x0d, 0x04, 0x01]);
+    combo[4..6].copy_from_slice(&0x7c00u16.to_le_bytes());
+    combo[12..14].copy_from_slice(&0x7c00u16.to_le_bytes());
+    let mut kb = owner();
+    assert_eq!(kb.exchange(combo).unwrap()[0], 0);
+    assert_eq!(&kb.state().combo[1][..2], &0x7c00u16.to_le_bytes());
+    assert_eq!(&kb.state().combo[1][8..10], &[0, 0]);
+    // Unlocked, the output is stored.
+    kb.state_mut().unlocked = true;
+    kb.exchange(combo).unwrap();
+    assert_eq!(&kb.state().combo[1][8..10], &0x7c00u16.to_le_bytes());
 }

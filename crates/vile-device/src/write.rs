@@ -3,21 +3,26 @@
 //! [`protocol::VIAL_QMK_REVISION`]; docs/vial-protocol-6.md ("Write
 //! commands") cites the source lines.
 //!
-//! Three commands exist:
+//! Six commands exist:
 //!
 //! - `id_dynamic_keymap_set_keycode` (`05`), one key;
 //! - `vial_dynamic_entry_op` set (`FE 0D 02/04/06/08`), one tap dance,
 //!   combo, key override or alt repeat key entry;
 //! - `vial_qmk_settings_set` (`FE 0B`), one QMK setting whose type vile
-//!   knows from the firmware source.
+//!   knows from the firmware source;
+//! - `vial_unlock_start`, `vial_unlock_poll` and `vial_lock` (`FE 06`,
+//!   `FE 07`, `FE 08`), which only [`crate::unlock`] sends.
 //!
-//! No command may carry a firmware or reset keycode, which needs an
-//! unlocked keyboard. The real HID transport implements [`WriteTransport`]
-//! only behind [`crate::DeviceBackend::open_writer`], which only the CLI's
+//! A key or entry write carries a firmware or reset keycode only when it is
+//! built with an [`Unlocked`] proof, which only [`crate::unlock::unlock`]
+//! returns. The real HID transport implements [`WriteTransport`] only
+//! behind [`crate::DeviceBackend::open_writer`], which only the CLI's
 //! writing commands call; the app never opens a writer.
 use crate::protocol::{self, ReadRequest, VIAL_PREFIX};
 use crate::transport::TransportError;
+pub use crate::unlock::Unlocked;
 use serde::Serialize;
+use std::time::Duration;
 
 /// `id_dynamic_keymap_set_keycode` (via.h 59).
 pub const SET_KEYCODE: u8 = 0x05;
@@ -25,14 +30,20 @@ pub const SET_KEYCODE: u8 = 0x05;
 pub const SETTINGS_SET: u8 = 0x0b;
 /// `vial_dynamic_entry_op` (vial.h 50).
 pub const DYNAMIC_ENTRY_OP: u8 = 0x0d;
+/// `vial_unlock_start` (vial.h 43).
+pub const UNLOCK_START: u8 = 0x06;
+/// `vial_unlock_poll` (vial.h 44).
+pub const UNLOCK_POLL: u8 = 0x07;
+/// `vial_lock` (vial.h 45).
+pub const LOCK: u8 = 0x08;
 /// `QK_BOOT`, the bootloader key (keycodes.h 700, 1389).
 pub const QK_BOOT: u16 = 0x7c00;
 /// The firmware and reset keycodes: `QK_BOOTLOADER`, `QK_REBOOT`,
 /// `QK_DEBUG_TOGGLE`, `QK_CLEAR_EEPROM` (keycodes.h 700-703). Vial writes
 /// `QK_BOOT` only to an unlocked keyboard (vial.c 80-84,
 /// nvm_dynamic_keymap.c 193-227), but `set_keycode` has no such guard, so
-/// vile enforces it, for the whole group and every write, and has no
-/// unlock yet (M4).
+/// vile enforces it, for the whole group and every write: such a write is
+/// built only with an [`Unlocked`] proof.
 pub const FIRMWARE_KEYCODES: std::ops::RangeInclusive<u16> = 0x7c00..=0x7c03;
 
 /// True when writing `code`, or overwriting a field that holds it, needs an
@@ -51,6 +62,9 @@ pub const WRITE_COMMANDS: &[(u8, Option<u8>, Option<u8>)] = &[
     (VIAL_PREFIX, Some(DYNAMIC_ENTRY_OP), Some(0x04)),
     (VIAL_PREFIX, Some(DYNAMIC_ENTRY_OP), Some(0x06)),
     (VIAL_PREFIX, Some(DYNAMIC_ENTRY_OP), Some(0x08)),
+    (VIAL_PREFIX, Some(UNLOCK_START), None),
+    (VIAL_PREFIX, Some(UNLOCK_POLL), None),
+    (VIAL_PREFIX, Some(LOCK), None),
 ];
 
 /// A dynamic entry type (vial.h 53-62, 93-210).
@@ -185,12 +199,38 @@ enum Command {
         qsid: u16,
         value: u32,
     },
+    UnlockStart,
+    UnlockPoll,
+    Lock,
 }
 
 /// One allowlisted write. It can only be built by a constructor that checks
 /// its arguments, or by [`decode`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 pub struct WriteRequest(Command);
+
+/// A packet the firmware would receive as an allowlisted write, firmware
+/// and reset keycodes included: what the simulator and the harness accept.
+/// It cannot be sent; only a [`WriteRequest`] can.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+pub struct Received(Command);
+
+/// Which unlock command a packet is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+pub enum UnlockCommand {
+    Start,
+    Poll,
+    Lock,
+}
+
+/// A `vial_unlock_poll` reply (vial.c 192-194).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct PollReply {
+    pub unlocked: bool,
+    pub in_progress: bool,
+    /// Polls left with the keys held; 50 at the start (vial.c 27, 165).
+    pub counter: u8,
+}
 
 /// Why a write was not built.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -210,7 +250,7 @@ impl std::fmt::Display for WriteRefusal {
         match self {
             Self::NeedsUnlock(code) => write!(
                 f,
-                "needs unlock (M4): keycode 0x{code:04x} is a firmware or reset keycode (0x7c00-0x7c03), which is written only to an unlocked keyboard"
+                "needs unlock: keycode 0x{code:04x} is a firmware or reset keycode (0x7c00-0x7c03), which vile writes only to a keyboard it unlocked (--unlock)"
             ),
             Self::EntryWidth { kind, got } => {
                 write!(f, "a {kind:?} entry is {} bytes, not {got}", kind.width())
@@ -256,10 +296,99 @@ impl std::fmt::Display for WriteReplyError {
     }
 }
 
+impl Command {
+    /// `(layer, row, col, code)` of a set-keycode write.
+    fn key(self) -> Option<(u8, u8, u8, u16)> {
+        match self {
+            Command::Key {
+                layer,
+                row,
+                col,
+                code,
+            } => Some((layer, row, col, code)),
+            _ => None,
+        }
+    }
+
+    /// `(kind, index, stored bytes)` of an entry write.
+    fn entry(self) -> Option<(EntryKind, u8, Vec<u8>)> {
+        match self {
+            Command::Entry { kind, index, bytes } => {
+                Some((kind, index, bytes[..kind.width()].to_vec()))
+            }
+            _ => None,
+        }
+    }
+
+    /// `(qsid, value)` of a setting write.
+    fn setting(self) -> Option<(u16, u32)> {
+        match self {
+            Command::Setting { qsid, value } => Some((qsid, value)),
+            _ => None,
+        }
+    }
+
+    fn unlock(self) -> Option<UnlockCommand> {
+        match self {
+            Command::UnlockStart => Some(UnlockCommand::Start),
+            Command::UnlockPoll => Some(UnlockCommand::Poll),
+            Command::Lock => Some(UnlockCommand::Lock),
+            _ => None,
+        }
+    }
+
+    /// True when the write carries a firmware or reset keycode.
+    fn needs_unlock(self) -> bool {
+        match self {
+            Command::Key { code, .. } => needs_unlock(code),
+            Command::Entry { kind, bytes, .. } => kind
+                .keycodes(&bytes[..kind.width()])
+                .into_iter()
+                .any(needs_unlock),
+            _ => false,
+        }
+    }
+}
+
+macro_rules! accessors {
+    ($t:ty) => {
+        impl $t {
+            /// `(layer, row, col, code)` of a set-keycode write.
+            pub fn key(self) -> Option<(u8, u8, u8, u16)> {
+                self.0.key()
+            }
+
+            /// `(kind, index, stored bytes)` of an entry write.
+            pub fn entry(self) -> Option<(EntryKind, u8, Vec<u8>)> {
+                self.0.entry()
+            }
+
+            /// `(qsid, value)` of a setting write.
+            pub fn setting(self) -> Option<(u16, u32)> {
+                self.0.setting()
+            }
+
+            /// The unlock command, for `FE 06`, `FE 07` and `FE 08`.
+            pub fn unlock(self) -> Option<UnlockCommand> {
+                self.0.unlock()
+            }
+
+            /// True when the write carries a firmware or reset keycode.
+            pub fn needs_unlock(self) -> bool {
+                self.0.needs_unlock()
+            }
+        }
+    };
+}
+accessors!(WriteRequest);
+accessors!(Received);
+
 impl WriteRequest {
     /// `id_dynamic_keymap_set_keycode` for one key. The firmware ignores a
     /// position outside its matrix or layer count (nvm_dynamic_keymap.c
-    /// 138); callers check positions against the keyboard's shape.
+    /// 138); callers check positions against the keyboard's shape. A
+    /// firmware or reset keycode is refused; see
+    /// [`WriteRequest::set_key_unlocked`].
     pub fn set_key(layer: u8, row: u8, col: u8, code: u16) -> Result<WriteRequest, WriteRefusal> {
         if needs_unlock(code) {
             return Err(WriteRefusal::NeedsUnlock(code));
@@ -272,22 +401,57 @@ impl WriteRequest {
         }))
     }
 
+    /// [`WriteRequest::set_key`] that also admits a firmware or reset
+    /// keycode, for a keyboard vile unlocked itself.
+    pub fn set_key_unlocked(
+        _proof: &Unlocked,
+        layer: u8,
+        row: u8,
+        col: u8,
+        code: u16,
+    ) -> WriteRequest {
+        WriteRequest(Command::Key {
+            layer,
+            row,
+            col,
+            code,
+        })
+    }
+
     /// `dynamic_vial_*_set` for one entry, `bytes` as stored (vial.c
     /// 255-321). The firmware refuses an index at or above its entry count
     /// with status `FF` (nvm_dynamic_keymap.c 313-321); callers check it.
+    /// An entry that holds a firmware or reset keycode is refused; see
+    /// [`WriteRequest::set_entry_unlocked`].
     pub fn set_entry(
         kind: EntryKind,
         index: u8,
         bytes: &[u8],
     ) -> Result<WriteRequest, WriteRefusal> {
+        let request = Self::entry_any(kind, index, bytes)?;
+        if let Some(code) = kind.keycodes(bytes).into_iter().find(|c| needs_unlock(*c)) {
+            return Err(WriteRefusal::NeedsUnlock(code));
+        }
+        Ok(request)
+    }
+
+    /// [`WriteRequest::set_entry`] that also admits firmware or reset
+    /// keycodes, for a keyboard vile unlocked itself.
+    pub fn set_entry_unlocked(
+        _proof: &Unlocked,
+        kind: EntryKind,
+        index: u8,
+        bytes: &[u8],
+    ) -> Result<WriteRequest, WriteRefusal> {
+        Self::entry_any(kind, index, bytes)
+    }
+
+    fn entry_any(kind: EntryKind, index: u8, bytes: &[u8]) -> Result<WriteRequest, WriteRefusal> {
         if bytes.len() != kind.width() {
             return Err(WriteRefusal::EntryWidth {
                 kind,
                 got: bytes.len(),
             });
-        }
-        if let Some(code) = kind.keycodes(bytes).into_iter().find(|c| needs_unlock(*c)) {
-            return Err(WriteRefusal::NeedsUnlock(code));
         }
         let mut stored = [0; 10];
         stored[..bytes.len()].copy_from_slice(bytes);
@@ -312,72 +476,36 @@ impl WriteRequest {
         Ok(WriteRequest(Command::Setting { qsid, value }))
     }
 
-    /// `(layer, row, col, code)` of a set-keycode write.
-    pub fn key(self) -> Option<(u8, u8, u8, u16)> {
-        match self.0 {
-            Command::Key {
-                layer,
-                row,
-                col,
-                code,
-            } => Some((layer, row, col, code)),
-            _ => None,
-        }
+    /// `vial_unlock_start` (vial.c 162-167): marks an unlock in progress and
+    /// sets the counter to 50. vile sends it only from [`crate::unlock`].
+    pub fn unlock_start() -> WriteRequest {
+        WriteRequest(Command::UnlockStart)
     }
 
-    /// `(kind, index, stored bytes)` of an entry write.
-    pub fn entry(self) -> Option<(EntryKind, u8, Vec<u8>)> {
-        match self.0 {
-            Command::Entry { kind, index, bytes } => {
-                Some((kind, index, bytes[..kind.width()].to_vec()))
-            }
-            _ => None,
-        }
+    /// `vial_unlock_poll` (vial.c 168-195).
+    pub fn unlock_poll() -> WriteRequest {
+        WriteRequest(Command::UnlockPoll)
     }
 
-    /// `(qsid, value)` of a setting write.
-    pub fn setting(self) -> Option<(u16, u32)> {
-        match self.0 {
-            Command::Setting { qsid, value } => Some((qsid, value)),
-            _ => None,
-        }
+    /// `vial_lock` (vial.c 196-201): clears `vial_unlocked`, unless an
+    /// unlock is in progress, which skips it (via.c 215-223).
+    pub fn lock() -> WriteRequest {
+        WriteRequest(Command::Lock)
     }
 
     /// The 32-byte payload, without the HID report ID.
     pub fn payload(self) -> [u8; 32] {
-        let mut p = [0; 32];
-        match self.0 {
-            // via.c 302-305.
-            Command::Key {
-                layer,
-                row,
-                col,
-                code,
-            } => {
-                p[..4].copy_from_slice(&[SET_KEYCODE, layer, row, col]);
-                p[4..6].copy_from_slice(&code.to_be_bytes());
-            }
-            // vial.c 255-258 and peers: the entry is copied from msg[4].
-            Command::Entry { kind, index, bytes } => {
-                p[..4].copy_from_slice(&[VIAL_PREFIX, DYNAMIC_ENTRY_OP, kind.set_op(), index]);
-                p[4..4 + kind.width()].copy_from_slice(&bytes[..kind.width()]);
-            }
-            // vial.c 216-218: qsid little-endian at msg[2], the value at
-            // msg[4], little-endian at the field's width.
-            Command::Setting { qsid, value } => {
-                let width = setting_type(qsid).expect("checked by set_setting").width();
-                p[..2].copy_from_slice(&[VIAL_PREFIX, SETTINGS_SET]);
-                p[2..4].copy_from_slice(&qsid.to_le_bytes());
-                p[4..4 + width].copy_from_slice(&value.to_le_bytes()[..width]);
-            }
-        }
-        p
+        payload(self.0)
     }
 
     /// `05` returns the request unchanged (via.c 466); a Vial write sets
     /// byte 0 to its status and leaves the rest (vial.c 218, 263, 281, 299,
     /// 318). An echo is not proof of a stored value: a skipped command
     /// echoes too (via.c 215-223). Read the value back.
+    ///
+    /// `vial_unlock_start` and `vial_lock` return the request unchanged
+    /// (vial.c 162-167, 196-201), whether or not they ran: read the unlock
+    /// status. A poll reply is checked by [`decode_poll`].
     pub fn validate_reply(self, reply: &[u8; 32]) -> Result<(), WriteReplyError> {
         let request = self.payload();
         let from = match self.0 {
@@ -387,6 +515,8 @@ impl WriteRequest {
                 }
                 0
             }
+            Command::UnlockStart | Command::Lock => 0,
+            Command::UnlockPoll => return decode_poll(reply).map(|_| ()),
             _ => {
                 if reply[0] != 0 {
                     return Err(WriteReplyError::Status(reply[0]));
@@ -401,52 +531,158 @@ impl WriteRequest {
     }
 }
 
-/// The write a payload encodes, when it is exactly an allowlisted one: a
-/// command of [`WRITE_COMMANDS`] with arguments its constructor accepts and
-/// every byte after them zero.
-pub fn decode(payload: &[u8; 32]) -> Option<WriteRequest> {
-    if !protocol::matches_command(payload, WRITE_COMMANDS) {
-        return None;
-    }
-    let request = if payload[0] == SET_KEYCODE {
-        let code = u16::from_be_bytes([payload[4], payload[5]]);
-        WriteRequest::set_key(payload[1], payload[2], payload[3], code).ok()?
-    } else if payload[1] == SETTINGS_SET {
-        let qsid = u16::from_le_bytes([payload[2], payload[3]]);
-        let width = setting_type(qsid)?.width();
-        let mut value = [0; 4];
-        value[..width].copy_from_slice(&payload[4..4 + width]);
-        WriteRequest::set_setting(qsid, u32::from_le_bytes(value)).ok()?
-    } else {
-        let kind = EntryKind::ALL
-            .into_iter()
-            .find(|k| k.set_op() == payload[2])?;
-        WriteRequest::set_entry(kind, payload[3], &payload[4..4 + kind.width()]).ok()?
+/// A `vial_unlock_poll` reply: `vial_unlocked`, `vial_unlock_in_progress`
+/// and the counter in bytes 0-2, the request's zero bytes after them
+/// (vial.c 192-194).
+pub fn decode_poll(reply: &[u8; 32]) -> Result<PollReply, WriteReplyError> {
+    let flag = |index: usize| match reply[index] {
+        0 => Ok(false),
+        1 => Ok(true),
+        _ => Err(WriteReplyError::NotEcho { index }),
     };
-    (request.payload() == *payload).then_some(request)
+    let poll = PollReply {
+        unlocked: flag(0)?,
+        in_progress: flag(1)?,
+        counter: reply[2],
+    };
+    match (3..32).find(|&i| reply[i] != 0) {
+        Some(index) => Err(WriteReplyError::NotEcho { index }),
+        None => Ok(poll),
+    }
 }
 
-/// True when `payload` is exactly an allowlisted write. The simulator and
-/// the harness refuse every other non-read packet.
+fn payload(command: Command) -> [u8; 32] {
+    let mut p = [0; 32];
+    match command {
+        // via.c 302-305.
+        Command::Key {
+            layer,
+            row,
+            col,
+            code,
+        } => {
+            p[..4].copy_from_slice(&[SET_KEYCODE, layer, row, col]);
+            p[4..6].copy_from_slice(&code.to_be_bytes());
+        }
+        // vial.c 255-258 and peers: the entry is copied from msg[4].
+        Command::Entry { kind, index, bytes } => {
+            p[..4].copy_from_slice(&[VIAL_PREFIX, DYNAMIC_ENTRY_OP, kind.set_op(), index]);
+            p[4..4 + kind.width()].copy_from_slice(&bytes[..kind.width()]);
+        }
+        // vial.c 216-218: qsid little-endian at msg[2], the value at
+        // msg[4], little-endian at the field's width.
+        Command::Setting { qsid, value } => {
+            let width = setting_type(qsid).expect("checked by set_setting").width();
+            p[..2].copy_from_slice(&[VIAL_PREFIX, SETTINGS_SET]);
+            p[2..4].copy_from_slice(&qsid.to_le_bytes());
+            p[4..4 + width].copy_from_slice(&value.to_le_bytes()[..width]);
+        }
+        // vial.c 162-201: no argument.
+        Command::UnlockStart => p[..2].copy_from_slice(&[VIAL_PREFIX, UNLOCK_START]),
+        Command::UnlockPoll => p[..2].copy_from_slice(&[VIAL_PREFIX, UNLOCK_POLL]),
+        Command::Lock => p[..2].copy_from_slice(&[VIAL_PREFIX, LOCK]),
+    }
+    p
+}
+
+impl Received {
+    /// The 32-byte payload.
+    pub fn payload(self) -> [u8; 32] {
+        payload(self.0)
+    }
+}
+
+/// The command a payload encodes, when it is exactly an allowlisted one,
+/// firmware and reset keycodes admitted.
+fn parse(bytes: &[u8; 32]) -> Option<Command> {
+    if !protocol::matches_command(bytes, WRITE_COMMANDS) {
+        return None;
+    }
+    let command = if bytes[0] == SET_KEYCODE {
+        Command::Key {
+            layer: bytes[1],
+            row: bytes[2],
+            col: bytes[3],
+            code: u16::from_be_bytes([bytes[4], bytes[5]]),
+        }
+    } else {
+        match bytes[1] {
+            SETTINGS_SET => {
+                let qsid = u16::from_le_bytes([bytes[2], bytes[3]]);
+                let width = setting_type(qsid)?.width();
+                let mut value = [0; 4];
+                value[..width].copy_from_slice(&bytes[4..4 + width]);
+                WriteRequest::set_setting(qsid, u32::from_le_bytes(value))
+                    .ok()?
+                    .0
+            }
+            UNLOCK_START => Command::UnlockStart,
+            UNLOCK_POLL => Command::UnlockPoll,
+            LOCK => Command::Lock,
+            _ => {
+                let kind = EntryKind::ALL
+                    .into_iter()
+                    .find(|k| k.set_op() == bytes[2])?;
+                WriteRequest::entry_any(kind, bytes[3], &bytes[4..4 + kind.width()])
+                    .ok()?
+                    .0
+            }
+        }
+    };
+    (payload(command) == *bytes).then_some(command)
+}
+
+/// The write a payload encodes, when it is exactly an allowlisted one that
+/// needs no unlock: a command of [`WRITE_COMMANDS`] with arguments its
+/// constructor accepts and every byte after them zero. A firmware or reset
+/// keycode is refused here, as by the constructors.
+pub fn decode(payload: &[u8; 32]) -> Option<WriteRequest> {
+    parse(payload)
+        .filter(|c| !c.needs_unlock())
+        .map(WriteRequest)
+}
+
+/// What the firmware receives from an allowlisted payload, firmware and
+/// reset keycodes included. The simulator and the harness accept these.
+pub fn receive(payload: &[u8; 32]) -> Option<Received> {
+    parse(payload).map(Received)
+}
+
+/// True when `payload` is exactly an allowlisted write, firmware and reset
+/// keycodes included (they are allowlisted behind an unlock). The
+/// simulator and the harness refuse every other non-read packet.
 pub fn is_write_payload(payload: &[u8; 32]) -> bool {
-    decode(payload).is_some()
+    parse(payload).is_some()
 }
 
 /// Sends one write and returns the reply. Implementations must not retry: a
 /// retried write can land twice, or hide a fault.
 pub trait WriteTransport {
     fn write(&mut self, request: WriteRequest) -> Result<[u8; 32], TransportError>;
+
+    /// Lets `duration` of the keyboard's time pass between two unlock
+    /// polls: a sleep on a real keyboard, the virtual clock on the
+    /// simulator and the harness.
+    fn wait(&mut self, duration: Duration);
 }
 
 impl<T: WriteTransport + ?Sized> WriteTransport for &mut T {
     fn write(&mut self, request: WriteRequest) -> Result<[u8; 32], TransportError> {
         (**self).write(request)
     }
+
+    fn wait(&mut self, duration: Duration) {
+        (**self).wait(duration)
+    }
 }
 
 impl<T: WriteTransport + ?Sized> WriteTransport for Box<T> {
     fn write(&mut self, request: WriteRequest) -> Result<[u8; 32], TransportError> {
         (**self).write(request)
+    }
+
+    fn wait(&mut self, duration: Duration) {
+        (**self).wait(duration)
     }
 }
 

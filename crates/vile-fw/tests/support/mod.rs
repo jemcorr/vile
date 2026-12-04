@@ -127,6 +127,10 @@ pub mod harness {
             self.0.firmware.set_unlock_in_progress(false);
             reply
         }
+
+        fn wait(&mut self, d: std::time::Duration) {
+            self.0.wait(d)
+        }
     }
 
     pub fn stopped_with_echo(outcome: &Outcome) -> bool {
@@ -165,6 +169,10 @@ pub mod harness {
             } else {
                 Err(TransportError::Disconnected)
             }
+        }
+
+        fn wait(&mut self, d: std::time::Duration) {
+            self.inner.wait(d)
         }
     }
 

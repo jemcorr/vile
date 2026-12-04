@@ -33,6 +33,9 @@ struct Api {
     seed_key_override: unsafe extern "C" fn(u8, *const u8) -> i32,
     seed_alt_repeat_key: unsafe extern "C" fn(u8, *const u8) -> i32,
     seed_setting: unsafe extern "C" fn(u16, *const u8, u8) -> i32,
+    advance_time: unsafe extern "C" fn(u32),
+    set_time: unsafe extern "C" fn(u32),
+    simulate_async_tick: unsafe extern "C" fn(u32),
 }
 
 /// What `shim.c` returns when the build lacks the seeded feature.
@@ -60,6 +63,15 @@ fn load(name: &'static str, path: &str) -> Result<Instance, String> {
                 .map_err(|e| format!("{path}: {e}"))?
         };
     }
+    // QMK's host test timer (platforms/test/timer.c), linked unprefixed.
+    macro_rules! timer {
+        ($name:literal) => {
+            // SAFETY: platforms/test/timer.c defines the symbol with this
+            // signature.
+            *unsafe { library.get(concat!($name, "\0").as_bytes()) }
+                .map_err(|e| format!("{path}: {e}"))?
+        };
+    }
     let api = Api {
         erase: sym!("erase"),
         eeprom_size: sym!("eeprom_size"),
@@ -81,6 +93,9 @@ fn load(name: &'static str, path: &str) -> Result<Instance, String> {
         seed_key_override: sym!("seed_key_override"),
         seed_alt_repeat_key: sym!("seed_alt_repeat_key"),
         seed_setting: sym!("seed_setting"),
+        advance_time: timer!("advance_time"),
+        set_time: timer!("set_time"),
+        simulate_async_tick: timer!("simulate_async_tick"),
     };
     Ok(Instance {
         name,
@@ -417,6 +432,26 @@ impl Firmware {
         unsafe { (self.api().set_matrix_row)(row, value) }
     }
 
+    /// Moves QMK's virtual clock forward by `ms`; `timer_read` returns it
+    /// (platforms/test/timer.c 69-72). Nothing else moves it.
+    pub fn advance_time(&mut self, ms: u32) {
+        // SAFETY: plain update of a C global.
+        unsafe { (self.api().advance_time)(ms) }
+    }
+
+    /// Sets QMK's virtual clock to `ms` (platforms/test/timer.c 64-67).
+    pub fn set_time(&mut self, ms: u32) {
+        // SAFETY: plain update of a C global.
+        unsafe { (self.api().set_time)(ms) }
+    }
+
+    /// From now on every timer read after the first adds `ms`
+    /// (platforms/test/timer.c 24-26, 57-62).
+    pub fn simulate_async_tick(&mut self, ms: u32) {
+        // SAFETY: plain update of a C global.
+        unsafe { (self.api().simulate_async_tick)(ms) }
+    }
+
     /// Every request and reply so far, in order.
     pub fn log(&self) -> &[([u8; 32], [u8; 32])] {
         &self.log
@@ -465,12 +500,18 @@ pub enum Stored<'a> {
 
 /// [`ReadTransport`] and [`WriteTransport`] over the harnessed firmware. It
 /// never retries and sends nothing but [`ReadRequest`] and allowlisted
-/// [`WriteRequest`] payloads.
+/// [`WriteRequest`] payloads. Its wait moves the virtual clock.
 pub struct FirmwareTransport {
     pub firmware: Firmware,
     requests: Vec<ReadRequest>,
     writes: Vec<WriteRequest>,
+    waited: u32,
+    on_wait: Option<WaitHook>,
 }
+
+/// Called after each [`WriteTransport::wait`] with the firmware and the
+/// total time waited so far, in ms: tests press, release or reboot there.
+pub type WaitHook = Box<dyn FnMut(&mut Firmware, u32)>;
 
 impl FirmwareTransport {
     pub fn new(firmware: Firmware) -> FirmwareTransport {
@@ -478,7 +519,15 @@ impl FirmwareTransport {
             firmware,
             requests: Vec::new(),
             writes: Vec::new(),
+            waited: 0,
+            on_wait: None,
         }
+    }
+
+    /// Runs `hook` after every wait.
+    pub fn on_wait(mut self, hook: WaitHook) -> FirmwareTransport {
+        self.on_wait = Some(hook);
+        self
     }
 
     pub fn requests(&self) -> &[ReadRequest] {
@@ -501,6 +550,16 @@ impl WriteTransport for FirmwareTransport {
     fn write(&mut self, request: WriteRequest) -> Result<[u8; 32], TransportError> {
         self.writes.push(request);
         self.firmware.exchange_write(request.payload())
+    }
+
+    /// Advances the firmware's virtual clock; no real time passes.
+    fn wait(&mut self, duration: std::time::Duration) {
+        let ms = u32::try_from(duration.as_millis()).unwrap_or(u32::MAX);
+        self.waited = self.waited.saturating_add(ms);
+        self.firmware.advance_time(ms);
+        if let Some(hook) = &mut self.on_wait {
+            hook(&mut self.firmware, self.waited);
+        }
     }
 }
 

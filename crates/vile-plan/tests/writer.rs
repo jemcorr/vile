@@ -297,7 +297,7 @@ fn writes_outside_the_allowlist_are_refused_before_anything_is_sent() {
         let r = refusals(|i| {
             i.values.insert(target(), Value::Keycode(code));
         });
-        assert!(r[0].contains("needs unlock (M4)"), "{r:?}");
+        assert!(r[0].contains("needs unlock"), "{r:?}");
     }
     // A matrix position outside the layout.
     let snap = read(&shared(with_trns(&fixture())));
@@ -323,7 +323,7 @@ fn writes_outside_the_allowlist_are_refused_before_anything_is_sent() {
     let r = refusals(|i| {
         i.values.insert(Field::Macros, Value::Bytes(vec![0; 1583]));
     });
-    assert!(r[0].contains("needs unlock (M4)"), "{r:?}");
+    assert!(r[0].contains("needs unlock"), "{r:?}");
     // A firmware keycode in any keycode of an entry.
     let mut combo = vec![0; 10];
     combo[8..10].copy_from_slice(&0x7c00u16.to_le_bytes());
@@ -331,7 +331,7 @@ fn writes_outside_the_allowlist_are_refused_before_anything_is_sent() {
         i.values
             .insert(Field::Combo { index: 9 }, Value::Bytes(combo));
     });
-    assert!(r[0].contains("needs unlock (M4)"), "{r:?}");
+    assert!(r[0].contains("needs unlock"), "{r:?}");
     // One refused step refuses the whole plan.
     let r = refusals(|i| {
         i.values.insert(target(), Value::Keycode(KC_F24));
@@ -407,7 +407,7 @@ fn a_key_holding_qk_boot_is_never_written_over() {
     .err()
     .expect("refused");
     assert!(
-        refused[0].to_string().contains("needs unlock (M4)"),
+        refused[0].to_string().contains("needs unlock"),
         "{refused:?}"
     );
     assert_eq!(kb.lock().unwrap().log().len(), before, "nothing was sent");

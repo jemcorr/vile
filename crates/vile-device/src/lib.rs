@@ -1,7 +1,7 @@
 //! Narrow Vial protocol. HID output reports request information. The one
-//! write codec lives apart in [`write`]; real HID writes go only through
-//! [`DeviceBackend::open_writer`]. There is no unlock, lock, reset or
-//! bootloader command.
+//! write codec lives apart in [`write`], the unlock flow in [`unlock`];
+//! real HID writes go only through [`DeviceBackend::open_writer`]. There is
+//! no reset, save or bootloader command.
 use serde::{Deserialize, Serialize};
 use std::{io::Read, path::Path, time::Duration};
 use vile_core::metadata::fingerprint;
@@ -15,6 +15,7 @@ pub mod protocol;
 pub mod reader;
 pub mod snapshot;
 pub mod transport;
+pub mod unlock;
 pub mod worker;
 pub mod write;
 pub use backend::{DeviceBackend, DeviceDescriptor, HidBackend, select};

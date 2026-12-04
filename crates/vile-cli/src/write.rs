@@ -75,6 +75,10 @@ impl<T: WriteTransport> WriteTransport for Counted<T> {
         self.writes += 1;
         self.inner.write(request)
     }
+
+    fn wait(&mut self, duration: std::time::Duration) {
+        self.inner.wait(duration)
+    }
 }
 
 fn footer(out: &mut dyn Write, reads: usize, writes: usize) -> Result<()> {
@@ -97,7 +101,7 @@ pub fn check_test_layer(doc: &Document, layer: usize, row: usize, col: usize) ->
         .ok_or_else(|| anyhow!("the keyboard has no layer {layer}"))?;
     match grid.get(row).and_then(|r| r.get(col)) {
         Some(Slot::Key(k)) if needs_unlock(k.0) => bail!(
-            "needs unlock (M4): layer {layer} r{row}c{col} holds {}, a firmware or reset keycode",
+            "needs unlock: layer {layer} r{row}c{col} holds {}, a firmware or reset keycode",
             doc.catalog().wire_name(*k)
         ),
         Some(Slot::Key(_)) => {}

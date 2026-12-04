@@ -100,6 +100,10 @@ impl WriteTransport for HidTransport {
     fn write(&mut self, request: WriteRequest) -> Result<[u8; 32], TransportError> {
         self.send(request.payload())
     }
+
+    fn wait(&mut self, duration: std::time::Duration) {
+        std::thread::sleep(duration);
+    }
 }
 
 /// One request and what came back.

@@ -370,7 +370,7 @@ fn entries_with_a_firmware_keycode_are_refused_before_any_write() {
                 approve(plan(&backup, Staged::Image(&want), &backup, &BTreeMap::new()).unwrap());
             let refused = DeviceWriter::new(&mut t, &p, &base.shape).err().unwrap();
             assert!(
-                refused[0].to_string().contains("needs unlock (M4)"),
+                refused[0].to_string().contains("needs unlock"),
                 "{refused:?}"
             );
         }

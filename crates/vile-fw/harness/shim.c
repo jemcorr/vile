@@ -178,7 +178,8 @@ int vile_fw_unlock_in_progress(void) {
 }
 
 /* Test injection, like SimKeyboard's Change::UnlockInProgress: another
- * client started an unlock. Vile never sends vial_unlock_start. */
+ * client started an unlock. Vile's own unlock goes through
+ * vial_unlock_start. */
 void vile_fw_set_unlock_in_progress(int value) {
     vial_unlock_in_progress = value;
 }

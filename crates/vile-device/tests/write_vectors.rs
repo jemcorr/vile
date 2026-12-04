@@ -3,8 +3,8 @@
 //! separation of the write allowlist from the read allowlist.
 use vile_device::protocol::{self, EXCLUDED_COMMANDS, READ_COMMANDS};
 use vile_device::write::{
-    self, EntryKind, FIRMWARE_KEYCODES, SettingType, WRITE_COMMANDS, WriteRefusal, WriteReplyError,
-    WriteRequest,
+    self, EntryKind, FIRMWARE_KEYCODES, PollReply, SettingType, UnlockCommand, WRITE_COMMANDS,
+    WriteRefusal, WriteReplyError, WriteRequest,
 };
 
 fn bytes(prefix: &[u8]) -> [u8; 32] {
@@ -56,12 +56,7 @@ fn every_keycode_but_the_firmware_group_is_built() {
     for code in FIRMWARE_KEYCODES {
         let refused = WriteRequest::set_key(0, 0, 0, code);
         assert_eq!(refused, Err(WriteRefusal::NeedsUnlock(code)));
-        assert!(
-            refused
-                .unwrap_err()
-                .to_string()
-                .starts_with("needs unlock (M4)")
-        );
+        assert!(refused.unwrap_err().to_string().starts_with("needs unlock"));
     }
 }
 
@@ -73,10 +68,16 @@ fn decode_admits_exactly_the_allowlisted_payloads() {
     assert!(write::is_write_payload(&bytes(&[
         0x05, 0x05, 0x00, 0x01, 0x41, 0x04
     ])));
+    // The firmware group: allowlisted (the simulator and the harness take
+    // it), but decode refuses it, so no WriteRequest carries it without an
+    // unlock.
     for low in 0x00..=0x03 {
-        assert!(!write::is_write_payload(&bytes(&[
-            0x05, 0x05, 0x00, 0x01, 0x7c, low
-        ])));
+        let p = bytes(&[0x05, 0x05, 0x00, 0x01, 0x7c, low]);
+        assert!(write::is_write_payload(&p));
+        assert_eq!(write::decode(&p), None);
+        let received = write::receive(&p).unwrap();
+        assert_eq!(received.key(), Some((5, 0, 1, 0x7c00 | u16::from(low))));
+        assert!(received.needs_unlock());
     }
     // Any byte after the keycode.
     for i in 6..32 {
@@ -312,17 +313,22 @@ fn decode_admits_exactly_the_allowlisted_vial_writes() {
         p[2] = op;
         assert!(!write::is_write_payload(&p), "op 0x{op:02x}");
     }
-    // Every other Vial command: unlock (06), poll (07), lock (08), settings
-    // reset (0C), encoder set (04), and the rest.
+    // Every other Vial command with these arguments: settings reset (0C),
+    // encoder set (04), and the rest. Unlock (06), poll (07) and lock (08)
+    // take no argument, so a payload with one is refused too.
     for cmd in (0..=u8::MAX).filter(|c| ![0x0b, 0x0d].contains(c)) {
         let mut p = setting.payload();
         p[1] = cmd;
         assert!(!write::is_write_payload(&p), "vial 0x{cmd:02x}");
     }
-    // A firmware keycode in a combo, an unknown or out-of-range setting.
+    // A firmware keycode in a combo: allowlisted for the firmware side,
+    // refused by decode.
     let mut p = combo.payload();
     p[12..14].copy_from_slice(&0x7c00u16.to_le_bytes());
-    assert!(!write::is_write_payload(&p));
+    assert!(write::is_write_payload(&p));
+    assert_eq!(write::decode(&p), None);
+    assert!(write::receive(&p).unwrap().needs_unlock());
+    // An unknown or out-of-range setting.
     assert!(!write::is_write_payload(&bytes(&[
         0xfe, 0x0b, 0x08, 0x00, 0x01
     ])));
@@ -332,4 +338,64 @@ fn decode_admits_exactly_the_allowlisted_vial_writes() {
     assert!(!write::is_write_payload(&bytes(&[
         0xfe, 0x0b, 0x15, 0x00, 0x00, 0x04, 0x00, 0x00
     ])));
+}
+
+#[test]
+fn unlock_command_layouts() {
+    // vial.h 43-45: vial_unlock_start 0x06, vial_unlock_poll 0x07,
+    // vial_lock 0x08, under id_vial_prefix 0xFE; no argument.
+    for (w, cmd, kind) in [
+        (WriteRequest::unlock_start(), 0x06, UnlockCommand::Start),
+        (WriteRequest::unlock_poll(), 0x07, UnlockCommand::Poll),
+        (WriteRequest::lock(), 0x08, UnlockCommand::Lock),
+    ] {
+        assert_eq!(w.payload(), bytes(&[0xfe, cmd]));
+        assert_eq!(write::decode(&w.payload()), Some(w));
+        assert_eq!(w.unlock(), Some(kind));
+        assert!(!w.needs_unlock());
+        assert!(!protocol::is_read_payload(&w.payload()));
+        // Any byte after the command.
+        for i in 2..32 {
+            let mut p = w.payload();
+            p[i] = 1;
+            assert!(!write::is_write_payload(&p), "0x{cmd:02x} byte {i}");
+        }
+    }
+}
+
+#[test]
+fn unlock_start_and_lock_replies_are_echoes() {
+    // vial.c 162-167, 196-201: the buffer is returned unchanged.
+    for w in [WriteRequest::unlock_start(), WriteRequest::lock()] {
+        assert_eq!(w.validate_reply(&w.payload()), Ok(()));
+        let mut reply = w.payload();
+        reply[0] = 0;
+        assert_eq!(
+            w.validate_reply(&reply),
+            Err(WriteReplyError::NotEcho { index: 0 })
+        );
+    }
+}
+
+#[test]
+fn poll_reply_layout() {
+    // vial.c 192-194: msg[0] = vial_unlocked, msg[1] =
+    // vial_unlock_in_progress, msg[2] = vial_unlock_counter.
+    let poll = WriteRequest::unlock_poll();
+    let reply = bytes(&[0x00, 0x01, 0x31]);
+    assert_eq!(
+        write::decode_poll(&reply),
+        Ok(PollReply {
+            unlocked: false,
+            in_progress: true,
+            counter: 49
+        })
+    );
+    assert_eq!(poll.validate_reply(&reply), Ok(()));
+    // Flags other than 0 or 1, and bytes past the counter.
+    assert!(write::decode_poll(&bytes(&[0x02])).is_err());
+    assert!(write::decode_poll(&bytes(&[0x00, 0xfe])).is_err());
+    // An echo of the request (FE 07) is not a poll reply.
+    assert!(poll.validate_reply(&poll.payload()).is_err());
+    assert!(write::decode_poll(&bytes(&[0x01, 0x00, 0x00, 0x00, 0x01])).is_err());
 }
