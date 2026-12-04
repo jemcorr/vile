@@ -728,7 +728,7 @@ fn apply_unlock_overwrites_qk_boot_and_refuses_misuse() {
         .stderr(contains("the keyboard is unlocked"));
 }
 
-/// The M4 runbook's file: an encoder cell, the layout options and macro 5.
+/// An encoder cell, the layout options and macro 5.
 fn m4_file(dir: &std::path::Path) -> PathBuf {
     vil_with(&fixture("corne.vil"), dir, "m4.vil", |v| {
         v["encoder_layout"][1][0][1] = "KC_F21".into();
