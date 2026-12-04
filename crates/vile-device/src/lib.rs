@@ -1,5 +1,7 @@
-//! Narrow read-only Vial protocol. HID output reports request information;
-//! this crate exposes no keyboard-state mutation, unlock or bootloader command.
+//! Narrow Vial protocol. HID output reports request information. The one
+//! write codec lives apart in [`write`], and no transport here implements
+//! [`write::WriteTransport`] for real HID; there is no unlock, lock, reset or
+//! bootloader command.
 use serde::{Deserialize, Serialize};
 use std::{io::Read, path::Path, time::Duration};
 use vile_core::metadata::fingerprint;
@@ -14,6 +16,7 @@ pub mod reader;
 pub mod snapshot;
 pub mod transport;
 pub mod worker;
+pub mod write;
 pub use backend::{DeviceBackend, DeviceDescriptor, HidBackend, select};
 pub use capability::{Capability, CapabilityReport, Probe, probe};
 pub use compare::{CapacityMismatch, Comparison, DomainComparison, compare};

@@ -169,7 +169,8 @@ macro; vile therefore refuses to export a keyboard with no macro slots.
 ## Excluded commands
 
 The reader never builds these IDs: `id_set_keyboard_value` (`03`),
-`id_dynamic_keymap_get_keycode` and `set_keycode` (`04`, `05`),
+`id_dynamic_keymap_get_keycode` and `set_keycode` (`04`, `05`; `05` is the
+one write command, built only by `WriteRequest`, see below),
 `id_dynamic_keymap_reset` (`06`), the lighting commands (`07`-`09`),
 `id_eeprom_reset` (`0A`), `id_bootloader_jump` (`0B`),
 `id_dynamic_keymap_macro_set_buffer` (`0F`), `id_dynamic_keymap_macro_reset`
@@ -179,3 +180,39 @@ The reader never builds these IDs: `id_set_keyboard_value` (`03`),
 (`07`), `vial_lock` (`08`), `vial_qmk_settings_set` (`0B`),
 `vial_qmk_settings_reset` (`0C`) and the dynamic-entry setters (`02`, `04`,
 `06`, `08`).
+
+## Write commands
+
+M3 adds one write command. It lives in `crates/vile-device/src/write.rs`,
+behind its own request type (`WriteRequest`), allowlist (`WRITE_COMMANDS`)
+and transport trait (`WriteTransport`), apart from every read codec above.
+The real HID transport does not implement `WriteTransport`; only the
+simulator and the test-only firmware harness do. The packet vector tests in
+`crates/vile-device/tests/write_vectors.rs` encode the layouts below. Same
+pinned revision, `dd43959`.
+
+### `id_dynamic_keymap_set_keycode` (`05`)
+
+| Part | Layout | Source |
+| --- | --- | --- |
+| Command ID | `05` | `via.h` 59 |
+| Request | `05 LL RR CC KH KL`, rest zero. `LL` layer, `RR` row, `CC` column, `KH KL` the keycode, big-endian. | `via.c` 302-305: `dynamic_keymap_set_keycode(command_data[0], command_data[1], command_data[2], (command_data[3] << 8) \| command_data[4])` |
+| Storage | `dynamic_keymap_set_keycode` calls `nvm_dynamic_keymap_update_keycode` (`dynamic_keymap.c` 52-54), which returns without storing when `layer >= DYNAMIC_KEYMAP_LAYER_COUNT`, `row >= MATRIX_ROWS` or `column >= MATRIX_COLS`, and otherwise updates two big-endian bytes at `DYNAMIC_KEYMAP_EEPROM_ADDR + ((layer * MATRIX_ROWS + row) * MATRIX_COLS + column) * 2` (`nvm_dynamic_keymap.c` 124-126, 137-143). This is the offset `id_dynamic_keymap_get_buffer` reads. | |
+| Reply | The request, unchanged. The handler writes nothing into the buffer, and `raw_hid_send` returns it (`via.c` 466). | |
+| While an unlock is in progress | Skipped and echoed unchanged (`via.c` 215-223). | |
+
+What the reply does not prove:
+
+- An unchanged echo is also what a skipped command (unlock in progress) and
+  an out-of-range address return. The echo shows only that the firmware
+  received the packet. vile reads the key back with
+  `id_dynamic_keymap_get_buffer` (`12`) after every write.
+- No lock gate: the handler runs whether or not the keyboard is unlocked.
+- No `QK_BOOT` firewall. `id_dynamic_keymap_set_buffer` (`13`) replaces
+  `QK_BOOT` with `0xFFFF` while locked (`nvm_dynamic_keymap.c` 193-227), and
+  the Vial encoder and tap-dance setters filter it (`vial.c` 80-84, 142,
+  259-261). `set_keycode` stores any value. vile therefore admits only
+  `QK_BASIC` values, `0x0000`-`0x00FF` (`keycodes.h` 37-38).
+
+Vector: layer 5, row 0, column 1, `KC_F24` (`0x0073`, `keycodes.h` 218):
+request and reply `05 05 00 01 00 73`, then 26 zero bytes.
