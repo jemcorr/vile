@@ -25,6 +25,8 @@ const fake = vi.hoisted(() => ({
   listDevices: vi.fn(),
   openDevice: vi.fn(),
   compareDevice: vi.fn(),
+  applyReview: vi.fn(),
+  applyApprove: vi.fn(),
 }));
 const renderSheet = vi.hoisted(() => vi.fn());
 // jsdom has no ResizeObserver. The floating picker observes board and workspace size.
@@ -1481,6 +1483,61 @@ describe("keyboard reads", () => {
     expect(document.querySelector(".sheet-empty")?.textContent).toBe(
       "Everything matches Corne v4 as last read.",
     );
+  });
+
+  it("writes the layout to the keyboard it was read from, then reads it again", async () => {
+    fake.getView.mockResolvedValue(fromKeyboard());
+    fake.applyReview.mockResolvedValue({
+      device: { path: "hid:2", product: "Corne v4" },
+      summary: "",
+      changes: [{ field: "layer 0 r0c1", section: "keymap", from: "KC_B", to: "KC_L", keycode: true, unlock: false }],
+      sections: [{ section: "keymap", changes: 1 }],
+      noop: false,
+      conflicts: 0,
+      blocked: null,
+      unlock: null,
+      digest: "cd".repeat(32),
+      counts: { reads: 1200, writes: 0, unlocks: 0 },
+    });
+    fake.applyApprove.mockResolvedValue({
+      fields: [],
+      unplanned: [],
+      write: ["Write: verified by read-back and by a full read of the keyboard."],
+      relocked: false,
+      lockError: null,
+      synchronized: true,
+      journal: "/j",
+      counts: { reads: 1800, writes: 1, unlocks: 0 },
+    });
+    fake.compareDevice.mockResolvedValue(fromKeyboard());
+    app = mount(App, { target: document.body });
+    await settle();
+    await runCommand("Write to keyboard…");
+    expect(fake.listDevices).not.toHaveBeenCalled();
+    expect(fake.applyReview).toHaveBeenCalledWith("hid:2", null);
+    button("Write 1 change").click();
+    await settle();
+    expect(fake.applyApprove).toHaveBeenCalledWith("hid:2", null, "cd".repeat(32));
+    button("Done").click();
+    await settle();
+    expect(fake.compareDevice).toHaveBeenCalledWith("hid:2");
+    expect(document.querySelector(".apply-dialog")).toBeNull();
+  });
+
+  it("picks the layout's keyboard before writing a file", async () => {
+    const other = { ...corne("hid:9", "vial:f64c2b3c-9"), uid: "42", product: "Other board" };
+    fake.listDevices.mockResolvedValue([other, devices[0]]);
+    fake.applyReview.mockReturnValue(new Promise(() => {}));
+    app = mount(App, { target: document.body });
+    await settle();
+    await runCommand("Write to keyboard…");
+    expect(document.body.textContent).toContain("Nothing is written until you approve it.");
+    expect(rows()[0]!.querySelector("button")).toBeNull();
+    rows()[1]!.querySelector<HTMLButtonElement>("button")!.click();
+    await settle();
+    expect(fake.applyReview).toHaveBeenCalledWith("hid:1", null);
+    expect(document.querySelector(".picker-dialog")).toBeNull();
+    expect(document.body.textContent).toContain("Reading the keyboard and planning");
   });
 
   it("asks before replacing unsaved changes with a keyboard read", async () => {

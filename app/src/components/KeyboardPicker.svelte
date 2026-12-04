@@ -5,9 +5,9 @@
   import type { DeviceDto } from "../lib/types";
 
   interface Props {
-    /** Open the keyboard as a document, or compare the open document with it. */
-    mode: "open" | "compare";
-    /** The open document's UID; in compare mode other keyboards are not offered. */
+    /** Open the keyboard as a document, compare the open document with it, or write the document to it. */
+    mode: "open" | "compare" | "apply";
+    /** The open document's UID; in compare and apply mode other keyboards are not offered. */
     uid?: string | null;
     busy: boolean;
     /** Why the last read failed, shown above the list. */
@@ -46,11 +46,13 @@
   }
   function refusal(d: DeviceDto): string {
     if (d.error) return `Can't read: ${d.error}`;
-    if (mode === "compare" && uid && d.uid !== uid) return `Not this layout's keyboard (UID ${d.uid})`;
+    if (mode !== "open" && uid && d.uid !== uid) return `Not this layout's keyboard (UID ${d.uid})`;
     return "";
   }
-  const title = $derived(mode === "open" ? "Open from keyboard" : "Compare with keyboard");
-  const action = $derived(mode === "open" ? "Open" : "Compare");
+  const title = $derived(
+    mode === "open" ? "Open from keyboard" : mode === "compare" ? "Compare with keyboard" : "Write to keyboard",
+  );
+  const action = $derived(mode === "open" ? "Open" : mode === "compare" ? "Compare" : "Review");
 </script>
 
 <div class="picker-overlay">
@@ -63,7 +65,11 @@
     use:focusScope={oncancel}
   >
     <h2>{title}</h2>
-    <p class="lead">vile reads the keyboard twice and sends it no change. Close Vial first.</p>
+    <p class="lead">
+      {mode === "apply"
+        ? "vile reads the keyboard and shows the plan. Nothing is written until you approve it. Close Vial first."
+        : "vile reads the keyboard twice and sends it no change. Close Vial first."}
+    </p>
     {#if error}<p class="alert" role="alert">{error}</p>{/if}
     {#if listError}<p class="alert" role="alert">Can't list keyboards: {listError}</p>{/if}
     {#if devices === null}

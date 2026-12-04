@@ -15,9 +15,11 @@
     onjump: (target: ChangeJump) => void;
     onsave: () => void;
     onsaveas: () => void;
+    /** Write the layout to the keyboard, after its own review. */
+    onwrite: () => void;
     oncancel: () => void;
   }
-  let { view, groups, total, review, busy, drafts, oncompare, onjump, onsave, onsaveas, oncancel }: Props = $props();
+  let { view, groups, total, review, busy, drafts, oncompare, onjump, onsave, onsaveas, onwrite, oncancel }: Props = $props();
 
   const CHIP_LIMIT = 18;
   const ROW_LIMIT = 8;
@@ -51,10 +53,10 @@
     drafts
       ? "Apply or revert the macro draft to save."
       : saveAs
-        ? "Writes a new file. Load it in Vial to update the keyboard."
+        ? "Writes a new file. Saving does not change the keyboard."
         : !view.dirty
           ? `${file} is up to date.`
-          : `Writes ${file}. Load it in Vial to update the keyboard.`,
+          : `Writes ${file}. Saving does not change the keyboard.`,
   );
 
   function shownChips(group: ChangeGroup) {
@@ -139,10 +141,11 @@
     {/each}
   </div>
   <footer class="sheet-foot">
-    <p class="consequence" title={`vile never writes to the keyboard itself. Names are saved next to the layout in ${file}.vile.json.`}>{consequence}</p>
+    <p class="consequence" title={`Saving never writes to the keyboard; Write to keyboard… does, after its own review. Names are saved next to the layout in ${file}.vile.json.`}>{consequence}</p>
     <div class="sheet-actions">
       {#if review.error && !review.saveAs}<button class="quiet" onclick={onsaveas}>Save to another file…</button>{/if}
       <button class="quiet" onclick={oncancel}>Cancel</button>
+      <button class="quiet" disabled={busy || drafts} onclick={onwrite}>Write to keyboard…</button>
       <button
         class="sheet-primary"
         data-autofocus={review.focusSave ? "" : undefined}

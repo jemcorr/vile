@@ -348,3 +348,100 @@ export interface KeyboardDto {
   requests: number;
   definitionDigest: string;
 }
+
+/** A section the shared apply flow can write (`vile_apply::Section`). */
+export type ApplySection =
+  "keymap" | "combos" | "tap-dance" | "key-overrides" | "alt-repeat-keys" | "settings";
+
+/** Why an apply stopped (`vile_apply::ErrorKind`). */
+export type ApplyErrorKind =
+  | "exclusive_access"
+  | "unlocked"
+  | "other_keyboard"
+  | "incompatible"
+  | "device"
+  | "read"
+  | "refused"
+  | "changed"
+  | "noop"
+  | "unlock_timed_out"
+  | "unlock_failed"
+  | "journal"
+  | "lock_failed"
+  | "not_synchronized";
+
+export interface ApplyCounts {
+  reads: number;
+  writes: number;
+  unlocks: number;
+}
+
+/** A refusal or failure, with the CLI's message word for word (`vile_apply::ApplyError`). */
+export interface ApplyError {
+  kind: ApplyErrorKind;
+  message: string;
+  counts: ApplyCounts | null;
+  journal: string | null;
+}
+
+export interface UnlockKey {
+  row: number;
+  col: number;
+  /** `r0c0 (KC_TAB on layer 0)`. */
+  label: string;
+}
+
+export interface ApplyChange {
+  field: string;
+  section: ApplySection | null;
+  from: string;
+  to: string;
+  keycode: boolean;
+  /** Writes or overwrites a firmware or reset keycode. */
+  unlock: boolean;
+}
+
+export interface UnlockNote {
+  steps: string[];
+  keys: UnlockKey[];
+  keysText: string;
+  seconds: number;
+  timeoutS: number;
+}
+
+/** The plan to approve (`vile_apply::Review`). */
+export interface ApplyReview {
+  device: { path: string; product: string | null };
+  summary: string;
+  changes: ApplyChange[];
+  sections: { section: ApplySection; changes: number }[];
+  noop: boolean;
+  conflicts: number;
+  blocked: ApplyError | null;
+  unlock: UnlockNote | null;
+  digest: string;
+  counts: ApplyCounts;
+}
+
+/** The result after the full read (`vile_apply::Verdict`). */
+export interface ApplyVerdict {
+  fields: { field: string; state: string }[];
+  unplanned: string[];
+  write: string[];
+  relocked: boolean;
+  lockError: string | null;
+  synchronized: boolean;
+  journal: string;
+  counts: ApplyCounts;
+}
+
+/** One `apply-progress` event (`vile_apply::Progress`). */
+export type ApplyProgress =
+  | { event: "scope"; chosen: ApplySection[]; skipped: string[] }
+  | { event: "journal"; dir: string }
+  | { event: "hold"; keys: UnlockKey[]; text: string; timeoutS: number }
+  | { event: "poll"; counter: number; max: number }
+  | { event: "unlocked" }
+  | { event: "verified"; index: number; total: number; field: string }
+  | { event: "locked"; error: string | null }
+  | { event: "reading" };

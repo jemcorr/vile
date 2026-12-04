@@ -10,6 +10,9 @@ import type {
   KeyParts,
   MacroActionDto,
   MacroUsage,
+  ApplyReview,
+  ApplySection,
+  ApplyVerdict,
 } from "./types";
 
 let revision = 0;
@@ -54,6 +57,16 @@ export const api = {
     mutation<ViewModel>("open_device", { path, discard }),
   compareDevice: (path: string): Promise<ViewModel> =>
     mutation<ViewModel>("compare_device", { path }),
+  /** Reads the keyboard at `path` twice and plans writing the open layout; sends no write. */
+  applyReview: (path: string, sections: ApplySection[] | null): Promise<ApplyReview> =>
+    invoke<ApplyReview>("apply_review", { path, sections, revision }),
+  /** Reviews again and writes the plan if its digest is still `digest`; emits `apply-progress`. */
+  applyApprove: (
+    path: string,
+    sections: ApplySection[] | null,
+    digest: string,
+  ): Promise<ApplyVerdict> =>
+    invoke<ApplyVerdict>("apply_approve", { path, sections, digest, revision }),
   refreshDefinition: (): Promise<ViewModel> =>
     invoke<ViewModel>("refresh_definition", { revision }).then(observe),
   closeWindow: (): Promise<void> => invoke("close_window", { revision }),

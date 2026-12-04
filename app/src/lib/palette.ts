@@ -11,6 +11,7 @@ export const COMMANDS: PaletteCommand[] = [
   { id: "open", title: "Open file…", arg: "none" },
   { id: "openKeyboard", title: "Open from keyboard…", arg: "none" },
   { id: "compareKeyboard", title: "Compare with keyboard…", arg: "none" },
+  { id: "writeKeyboard", title: "Write to keyboard…", arg: "none" },
   { id: "save", title: "Save", arg: "none" },
   { id: "saveAs", title: "Save as…", arg: "none" },
   { id: "exportPng", title: "Export PNG…", arg: "none" },

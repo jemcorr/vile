@@ -12,6 +12,7 @@
   import { keyboardRange, matrixRange } from "./lib/range";
   import { COMMANDS, commandReason } from "./lib/palette";
   import KeyboardPicker from "./components/KeyboardPicker.svelte";
+  import ApplySheet from "./components/ApplySheet.svelte";
   import { PANELS, type Panel } from "./lib/modes";
   import { comboOverlays } from "./lib/combos";
   import { changeCount, changeGroups, compareErrorText, type ChangeJump } from "./lib/changes";
@@ -249,7 +250,9 @@
   let unsaved: "open" | "openKeyboard" | "close" | "restart" | null = $state(null);
   let afterSave: "open" | "openKeyboard" | "close" | "restart" | null = $state(null);
   /** The keyboard picker: what a pick does, whether unsaved changes were discarded, and the last read error. */
-  let picker: { mode: "open" | "compare"; discard: boolean; error: string } | null = $state(null);
+  let picker: { mode: "open" | "compare" | "apply"; discard: boolean; error: string } | null = $state(null);
+  /** The keyboard the open layout is being written to, while the apply sheet is open. */
+  let applying: { path: string; name: string } | null = $state(null);
   let rename: { kind: "layer" | "macro" | "combo"; index: number; name: string } | null =
     $state(null);
   // Whether the pointer went down on the rename scrim, so a drag out of the name field does not cancel.
@@ -616,6 +619,11 @@
     if (busy || !picker) return;
     const { mode, discard } = picker;
     const name = device.product || "the keyboard";
+    if (mode === "apply") {
+      picker = null;
+      applying = { path: device.path, name };
+      return;
+    }
     busy = true;
     try {
       if (mode === "open") {
@@ -630,6 +638,21 @@
       picker = null;
     } catch (e) {
       if (picker) picker = { ...picker, error: errorText(e) };
+    } finally {
+      busy = false;
+    }
+  }
+  /** After a write, read the keyboard again so the diff shows what it holds now. */
+  async function afterApply(): Promise<void> {
+    if (!applying) return;
+    const { path, name } = applying;
+    applying = null;
+    busy = true;
+    try {
+      setView(await api.compareDevice(path));
+      notify(`Read ${name} again after the write.`);
+    } catch (e) {
+      notify(`Could not read ${name} again: ${errorText(e)}`, true);
     } finally {
       busy = false;
     }
@@ -763,6 +786,16 @@
     }
     if (id === "compareKeyboard") {
       picker = { mode: "compare", discard: false, error: "" };
+      return;
+    }
+    if (id === "writeKeyboard") {
+      if (drafts) {
+        notify("Apply or revert the macro draft before writing to the keyboard");
+        return;
+      }
+      const k = ui.view?.keyboard;
+      if (k) applying = { path: k.path, name: k.product || "the keyboard" };
+      else picker = { mode: "apply", discard: false, error: "" };
       return;
     }
     if (id === "save" || id === "saveAs") {
@@ -1334,10 +1367,21 @@
 {#if review && ui.view}<ChangesSheet view={ui.view} {groups} {total} {review} {busy} {drafts}
     oncompare={(base) => void compareWith(base)} onjump={jump} onsave={() => void confirmSave()}
     onsaveas={() => { if (review) review = { ...review, saveAs: true }; }}
+    onwrite={() => { review = null; afterSave = null; void command("writeKeyboard"); }}
     oncancel={() => { review = null; afterSave = null; }} />{/if}
+{#if applying}<ApplySheet
+    path={applying.path}
+    keyboardName={applying.name}
+    oncancel={() => (applying = null)}
+    onpick={() => {
+      applying = null;
+      picker = { mode: "apply", discard: false, error: "" };
+    }}
+    ondone={() => void afterApply()}
+  />{/if}
 {#if picker}<KeyboardPicker
     mode={picker.mode}
-    uid={picker.mode === "compare" ? ui.view?.uid : null}
+    uid={picker.mode !== "open" ? ui.view?.uid : null}
     {busy}
     error={picker.error}
     onpick={(device) => void readKeyboard(device)}

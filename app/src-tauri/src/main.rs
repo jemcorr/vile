@@ -393,12 +393,12 @@ async fn apply_approve(
     app: AppHandle,
     state: State<'_, AppState>,
     path: String,
-    sections: Vec<Section>,
+    sections: Option<Vec<Section>>,
     digest: String,
     revision: u64,
 ) -> Result<Verdict, ApplyError> {
     let (doc, label) = staged_layout(&state, revision)?;
-    let request = apply_request(path, doc, label, Some(sections));
+    let request = apply_request(path, doc, label, sections);
     let journal = journal_dir(&app)?;
     let emitter = app.clone();
     let progress = Box::new(move |event: Progress| {
