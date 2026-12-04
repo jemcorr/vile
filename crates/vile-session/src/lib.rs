@@ -4,8 +4,9 @@ mod session;
 pub use dto::{KeycodeView, MacroUsage};
 
 pub use dto::{
-    AltRepeatDto, BaselineDto, BoardDto, BoardKeyDto, ClipboardDto, ComboDto, DiffLineDto,
-    IntentDto, KeyAtDto, KeyCellDto, KeyOverrideDto, KeyRefDto, MacroActionDto, MacroDto, OpDto,
-    PlaceDto, SearchHitDto, SlotUseDto, StoryDto, TapDanceDto, ViewModel,
+    AltRepeatDto, BaselineDto, BoardDto, BoardKeyDto, ClipboardDto, ComboDto, DeviceDto,
+    DiffLineDto, IntentDto, KeyAtDto, KeyCellDto, KeyOverrideDto, KeyRefDto, KeyboardDto,
+    MacroActionDto, MacroDto, OpDto, PlaceDto, SearchHitDto, SlotUseDto, StoryDto, TapDanceDto,
+    ViewModel,
 };
 pub use session::Session;

@@ -153,6 +153,55 @@ pub struct ViewModel {
     pub slot_uses: Vec<SlotUseDto>,
     /// What copy and cut last put on the clipboard, when anything.
     pub clipboard: Option<ClipboardDto>,
+    /// The last read of this document's keyboard, when there is one.
+    pub keyboard: Option<KeyboardDto>,
+}
+
+/// One Vial interface as the keyboard picker lists it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceDto {
+    /// Pass this back to read the keyboard.
+    pub path: String,
+    pub vendor_id: u16,
+    pub product_id: u16,
+    pub product: Option<String>,
+    pub serial: Option<String>,
+    /// Decimal, as `.vil` files store it.
+    pub uid: Option<String>,
+    pub vial_protocol: Option<u32>,
+    /// Why this interface cannot be read.
+    pub error: Option<String>,
+}
+
+impl From<&vile_device::DeviceDescriptor> for DeviceDto {
+    fn from(d: &vile_device::DeviceDescriptor) -> DeviceDto {
+        DeviceDto {
+            path: d.path.clone(),
+            vendor_id: d.vendor_id,
+            product_id: d.product_id,
+            product: d.product.clone(),
+            serial: d.serial.clone(),
+            uid: d.uid.map(|uid| uid.to_string()),
+            vial_protocol: d.vial_protocol,
+            error: d.error.clone(),
+        }
+    }
+}
+
+/// What was read from the keyboard, and how.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KeyboardDto {
+    pub product: Option<String>,
+    pub path: String,
+    pub uid: String,
+    /// Unix time in milliseconds when the read ended.
+    pub read_at_ms: u64,
+    pub duration_ms: u64,
+    /// Requests sent, the listing included. Every one was a read.
+    pub requests: usize,
+    pub definition_digest: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

@@ -3,6 +3,7 @@
 
 use std::path::Path;
 
+use vile_core::geometry::from_vial_definition;
 use vile_core::intent::{self, Intent};
 use vile_core::ops;
 use vile_core::slots::{self, Place, SlotField};
@@ -11,11 +12,13 @@ use vile_core::{
     KeyRef, KeycodeKind, Macro, MacroAction, MirrorMode, Pos, Slot, TapDance,
 };
 use vile_core::{Clipboard, DiffBase, DiffEntry, Document, Keycode};
+use vile_device::worker::DeviceRead;
+use vile_device::{Capability, Comparison, DomainComparison, Snapshot};
 
 use crate::dto::{
     AltRepeatDto, BaselineDto, BoardDto, BoardKeyDto, ClipboardDto, ComboDto, DiffLineDto,
-    IntentDto, KeyAtDto, KeyCellDto, KeyOverrideDto, KeyRefDto, MacroActionDto, MacroDto, OpDto,
-    PlaceDto, SearchHitDto, SlotUseDto, StoryDto, TapDanceDto, ViewModel,
+    IntentDto, KeyAtDto, KeyCellDto, KeyOverrideDto, KeyRefDto, KeyboardDto, MacroActionDto,
+    MacroDto, OpDto, PlaceDto, SearchHitDto, SlotUseDto, StoryDto, TapDanceDto, ViewModel,
 };
 
 /// At most one open document. Every method returns user-facing error text.
@@ -28,6 +31,8 @@ pub struct Session {
     macro_capacity: Option<usize>,
     geometry_source: &'static str,
     cache_dir: Option<std::path::PathBuf>,
+    /// The last read of the open document's keyboard.
+    keyboard: Option<KeyboardDto>,
 }
 
 impl Session {
@@ -44,6 +49,7 @@ impl Session {
                 self.revision,
                 self.macro_capacity,
                 self.geometry_source,
+                self.keyboard.as_ref(),
             )
         })
     }
@@ -57,6 +63,7 @@ impl Session {
         self.revision += 1;
         self.macro_capacity = None;
         self.geometry_source = "matrix";
+        self.keyboard = None;
         let mut warnings: Vec<String> = report
             .warnings
             .iter()
@@ -208,6 +215,11 @@ impl Session {
         match base {
             "disk" => editor.set_diff_base_disk(),
             "git" => editor.set_diff_base_git()?,
+            "device" => {
+                if !editor.use_device_base() {
+                    return Err("Read the keyboard first".into());
+                }
+            }
             other => return Err(format!("unknown diff base \"{other}\"")),
         }
         self.view_result()
@@ -298,6 +310,88 @@ impl Session {
         self.revision += 1;
         self.view_result()
     }
+    /// Opens what was read from a keyboard as a document with no file. A
+    /// failed, inconsistent or incomplete read changes nothing.
+    pub fn open_device_read(&mut self, read: DeviceRead) -> Result<ViewModel, String> {
+        let (snapshot, keyboard) = baseline(read)?;
+        let doc = snapshot.decoded.document.clone();
+        let mut warnings = Vec::new();
+        let (board, source) = match from_vial_definition(&snapshot.definition, &doc) {
+            Ok(board) => (board, "device"),
+            Err(e) => {
+                warnings.push(format!("Using matrix fallback: {e}"));
+                (Board::matrix(&doc), "matrix")
+            }
+        };
+        let mut editor = Editor::new(doc.clone(), None, Some(board));
+        editor.set_diff_base_device(doc);
+        self.editor = Some(editor);
+        self.revision += 1;
+        self.macro_capacity = capability_value(&snapshot.capabilities.macro_buffer_size);
+        self.geometry_source = source;
+        self.keyboard = Some(keyboard);
+        warnings.extend(self.store_definition(&snapshot));
+        self.warnings = warnings;
+        self.view_result()
+    }
+
+    /// Compares the open document with what was read from its keyboard. The
+    /// keyboard must have the document's UID. A failed, inconsistent or
+    /// incomplete read changes nothing.
+    pub fn compare_device_read(&mut self, read: DeviceRead) -> Result<ViewModel, String> {
+        let doc_uid = self.editor()?.doc().uid;
+        let (snapshot, keyboard) = baseline(read)?;
+        let device = &snapshot.decoded.document;
+        if device.uid != doc_uid {
+            return Err(format!(
+                "This keyboard (UID {}) is not the open layout's keyboard (UID {doc_uid})",
+                device.uid
+            ));
+        }
+        let comparison = vile_device::compare(&snapshot, self.editor()?.doc());
+        let mut warnings = comparison_warnings(&comparison);
+        let editor = self.editor_mut()?;
+        editor.set_diff_base_device(device.clone());
+        if let Ok(board) = from_vial_definition(&snapshot.definition, editor.doc())
+            && editor.set_board(board).is_ok()
+        {
+            self.geometry_source = "device";
+            self.macro_capacity = capability_value(&snapshot.capabilities.macro_buffer_size);
+        }
+        self.revision += 1;
+        self.keyboard = Some(keyboard);
+        warnings.extend(self.store_definition(&snapshot));
+        self.warnings = warnings;
+        self.view_result()
+    }
+
+    /// Caches the read definition under its UID. Returns a warning when the
+    /// cached definition for this UID had another digest, or when the cache
+    /// cannot be written.
+    fn store_definition(&self, snapshot: &Snapshot) -> Option<String> {
+        let directory = self.cache_dir.as_deref()?;
+        let doc = &snapshot.decoded.document;
+        let cache = vile_device::DefinitionCache {
+            version: 1,
+            uid: doc.uid.to_string(),
+            protocol: 6,
+            digest: snapshot.definition_digest.clone(),
+            definition: snapshot.definition.clone(),
+            macro_capacity: capability_value(&snapshot.capabilities.macro_buffer_size),
+        };
+        let changed = matches!(
+            vile_device::DefinitionCache::load(directory, doc),
+            Ok(Some(old)) if old.digest != cache.digest
+        );
+        if let Err(e) = cache.save(directory, doc) {
+            return Some(format!("The keyboard definition was not cached: {e}"));
+        }
+        changed.then(|| {
+            "The keyboard's definition changed since it was cached; the cache now holds the new one"
+                .to_string()
+        })
+    }
+
     pub fn document(&self) -> Result<&Document, String> {
         Ok(self.editor()?.doc())
     }
@@ -329,7 +423,93 @@ impl Session {
             self.revision,
             self.macro_capacity,
             self.geometry_source,
+            self.keyboard.as_ref(),
         ))
+    }
+}
+
+/// The read's snapshot when it can be opened, with what to show about it.
+fn baseline(read: DeviceRead) -> Result<(Snapshot, KeyboardDto), String> {
+    if !read.only_reads {
+        return Err("internal error: a request outside the read set was sent".into());
+    }
+    let name = read
+        .device
+        .product
+        .clone()
+        .unwrap_or_else(|| "The keyboard".into());
+    let snapshot = read
+        .snapshot
+        .map_err(|e| format!("Reading {name} failed: {e}"))?;
+    if let Err(reason) = snapshot.export() {
+        return Err(format!("{name} was read but cannot be opened: {reason}"));
+    }
+    let keyboard = KeyboardDto {
+        product: read.device.product.clone(),
+        path: read.device.path.clone(),
+        uid: snapshot.decoded.document.uid.to_string(),
+        read_at_ms: snapshot.ended_unix_ms,
+        duration_ms: snapshot
+            .ended_unix_ms
+            .saturating_sub(snapshot.started_unix_ms),
+        requests: read.requests,
+        definition_digest: snapshot.definition_digest.clone(),
+    };
+    Ok((snapshot, keyboard))
+}
+
+fn capability_value<T: Copy + Into<u64>>(capability: &Capability<T>) -> Option<usize> {
+    match capability {
+        Capability::Present(value) => usize::try_from((*value).into()).ok(),
+        _ => None,
+    }
+}
+
+/// What a keyboard comparison found beyond the diff: header differences,
+/// sections one side lacks, and capacity mismatches.
+fn comparison_warnings(comparison: &Comparison) -> Vec<String> {
+    let mut out: Vec<String> = comparison
+        .meta
+        .iter()
+        .map(|line| format!("Keyboard differs: {line}"))
+        .collect();
+    for (domain, result) in &comparison.domains {
+        match result {
+            DomainComparison::UnsupportedByDevice { file_entries } if *file_entries > 0 => {
+                out.push(format!(
+                    "The keyboard has no {}; the file has {file_entries}",
+                    domain_label(*domain)
+                ));
+            }
+            DomainComparison::AbsentInFile => {
+                out.push(format!(
+                    "The file has no {domain:?} section; the keyboard does"
+                ));
+            }
+            _ => {}
+        }
+    }
+    for m in &comparison.capacity {
+        out.push(format!(
+            "{}: the file has {}, the keyboard {}",
+            m.what, m.file, m.device
+        ));
+    }
+    out
+}
+
+fn domain_label(domain: vile_device::Domain) -> &'static str {
+    use vile_device::Domain as D;
+    match domain {
+        D::Keymap => "keymap",
+        D::Encoders => "knobs",
+        D::LayoutOptions => "layout options",
+        D::Macros => "macros",
+        D::TapDance => "tap dances",
+        D::Combo => "combos",
+        D::KeyOverride => "key overrides",
+        D::AltRepeatKey => "alt repeat keys",
+        D::Settings => "QMK settings",
     }
 }
 
@@ -437,6 +617,7 @@ fn build_view(
     revision: u64,
     macro_capacity: Option<usize>,
     geometry_source: &str,
+    keyboard: Option<&KeyboardDto>,
 ) -> ViewModel {
     let doc = editor.doc();
     let base = editor.base_doc();
@@ -501,6 +682,7 @@ fn build_view(
         alt_repeat_keys: alt_repeat_dtos(doc, &catalog),
         slot_uses: slot_use_dtos(doc, board),
         clipboard: clipboard_dto(editor.clipboard()),
+        keyboard: keyboard.cloned(),
     }
 }
 

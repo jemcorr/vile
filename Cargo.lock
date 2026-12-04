@@ -4473,6 +4473,7 @@ dependencies = [
  "tempfile",
  "vile-core",
  "vile-device",
+ "vile-sim",
 ]
 
 [[package]]
