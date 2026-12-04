@@ -319,12 +319,6 @@ pub fn run(backend: &mut dyn DeviceBackend, req: &Request, out: &mut dyn Write) 
     writeln!(out, "Journal: {}", req.journal.display())?;
     let outcome = execute(&approved, &mut journal, &mut writer).context("journal write failed")?;
     drop(writer);
-    match &outcome {
-        Outcome::Finished => writeln!(out, "Write: verified by read-back.")?,
-        Outcome::Stopped { step, stop } => {
-            writeln!(out, "Write: stopped at step {}: {stop:?}", step + 1)?
-        }
-    }
 
     // A whole read after the write, reconciled with the journal.
     let after = read_snapshot(&mut io, connection.clone(), ReadLimits::default())
@@ -346,14 +340,29 @@ pub fn run(backend: &mut dyn DeviceBackend, req: &Request, out: &mut dyn Write) 
             field.name()
         )?;
     }
+    // The verdict comes only after the whole-keyboard reconciliation, so a
+    // "verified" line never precedes a failure.
+    match (&outcome, rec.synchronized) {
+        (Outcome::Finished, true) => writeln!(
+            out,
+            "Write: verified by read-back and by a full read of the keyboard."
+        )?,
+        (Outcome::Finished, false) => writeln!(
+            out,
+            "Write: every key read back as written, but the full read of the keyboard does not match the plan."
+        )?,
+        (Outcome::Stopped { step, stop }, synchronized) => {
+            writeln!(out, "Write: stopped at step {}: {stop:?}", step + 1)?;
+            if synchronized {
+                writeln!(
+                    out,
+                    "The run stopped, but the full read after it shows every planned value."
+                )?;
+            }
+        }
+    }
     footer(out, io.reads, io.writes)?;
     if rec.synchronized {
-        if outcome != Outcome::Finished {
-            writeln!(
-                out,
-                "The run stopped, but the read after it shows every planned value."
-            )?;
-        }
         writeln!(out, "Synchronized: the keyboard holds the intended value.")?;
         Ok(())
     } else {

@@ -127,10 +127,26 @@ fn write_key_reviews_then_writes_one_key_with_a_journal() {
         .args(["--approve", &digest])
         .assert()
         .success()
-        .stdout(contains("Write: verified by read-back."))
+        .stdout(contains(
+            "Write: verified by read-back and by a full read of the keyboard.",
+        ))
         .stdout(contains("layer 5 r0c1: verified"))
         .stdout(contains(", 1 write(s)."))
         .stdout(contains("Synchronized"));
+    // The verdict follows the whole-keyboard reconciliation.
+    let text = String::from_utf8(
+        write_key(&owner(), "KC_F24", &dir.path().join("again"))
+            .args(["--approve", &digest])
+            .assert()
+            .success()
+            .get_output()
+            .stdout
+            .clone(),
+    )
+    .unwrap();
+    let field = text.find("layer 5 r0c1: verified").unwrap();
+    let verdict = text.find("Write: verified").unwrap();
+    assert!(field < verdict, "{text}");
     let events = std::fs::read_to_string(journal.join("events.jsonl")).unwrap();
     assert!(events.contains("\"intent\"") && events.contains("\"verified\""));
     assert!(journal.join("backup.vil").exists());
@@ -368,7 +384,9 @@ fn apply_reviews_then_writes_a_batch_and_restores_it() {
         .args(["--approve", &batch_digest])
         .assert()
         .success()
-        .stdout(contains("Write: verified by read-back."))
+        .stdout(contains(
+            "Write: verified by read-back and by a full read of the keyboard.",
+        ))
         .stdout(contains("layer 5 r0c1: verified"))
         .stdout(contains(", 4 write(s)."))
         .stdout(contains("Synchronized"));
