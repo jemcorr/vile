@@ -4408,6 +4408,7 @@ dependencies = [
  "tauri-build",
  "tauri-plugin-dialog",
  "tauri-plugin-updater",
+ "vile-apply",
  "vile-core",
  "vile-device",
  "vile-session",

@@ -10,6 +10,7 @@ use std::time::Duration;
 use tauri::utils::config::BundleType;
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_dialog::DialogExt;
+use vile_apply::{ApplyError, ErrorKind, Progress, Review, Section, Target, UnlockMode, Verdict};
 use vile_session::{
     DeviceDto, KeycodeView, MacroActionDto, MacroUsage, OpDto, SearchHitDto, Session, ViewModel,
 };
@@ -305,6 +306,111 @@ async fn compare_device(
     })
 }
 
+/// The open layout and its name in messages, if `revision` is current.
+fn staged_layout(
+    state: &State<'_, AppState>,
+    revision: u64,
+) -> Result<(vile_core::Document, String), ApplyError> {
+    let refused = |m: String| ApplyError::new(ErrorKind::Changed, m);
+    with_session(state, |s| {
+        s.check_revision(revision)?;
+        let label = s
+            .view()
+            .and_then(|v| v.path)
+            .and_then(|p| {
+                Path::new(&p)
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+            })
+            .unwrap_or_else(|| "the open layout".into());
+        Ok((s.document()?.clone(), label))
+    })
+    .map_err(refused)
+}
+
+/// What the app asks the shared apply flow to write: the chosen sections
+/// of the open layout, unlocking only when a step needs it.
+fn apply_request(
+    path: String,
+    doc: vile_core::Document,
+    label: String,
+    sections: Option<Vec<Section>>,
+) -> vile_apply::Request {
+    let sections = sections.unwrap_or_else(|| Section::present_in(&doc));
+    vile_apply::Request {
+        path: Some(path),
+        target: Target::Document {
+            doc: Box::new(doc),
+            label,
+            sections,
+        },
+        unlock: UnlockMode::Auto,
+    }
+}
+
+/// Reviews writing the open layout to the keyboard at `path`: reads it
+/// twice and plans, and sends no write. `sections` defaults to every
+/// section the layout holds.
+#[tauri::command]
+async fn apply_review(
+    state: State<'_, AppState>,
+    path: String,
+    sections: Option<Vec<Section>>,
+    revision: u64,
+) -> Result<Review, ApplyError> {
+    let (doc, label) = staged_layout(&state, revision)?;
+    let request = apply_request(path, doc, label, sections);
+    tauri::async_runtime::spawn_blocking(move || vile_apply::review_on_worker(request))
+        .await
+        .map_err(|e| ApplyError::new(ErrorKind::Device, e.to_string()))?
+}
+
+/// A new journal directory under the app data dir, one per apply.
+fn journal_dir(app: &AppHandle) -> Result<PathBuf, ApplyError> {
+    let root = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| ApplyError::new(ErrorKind::Journal, e.to_string()))?
+        .join("journals");
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis());
+    let mut dir = root.join(format!("apply-{stamp}"));
+    let mut n = 1;
+    while dir.exists() {
+        dir = root.join(format!("apply-{stamp}-{n}"));
+        n += 1;
+    }
+    Ok(dir)
+}
+
+/// Reviews again and writes the plan if its digest is still `digest`.
+/// Emits `apply-progress` events while it runs. Returns the verdict after
+/// the full read; a stopped or unsynchronized write is a verdict, not an
+/// error.
+#[tauri::command]
+async fn apply_approve(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    path: String,
+    sections: Vec<Section>,
+    digest: String,
+    revision: u64,
+) -> Result<Verdict, ApplyError> {
+    let (doc, label) = staged_layout(&state, revision)?;
+    let request = apply_request(path, doc, label, Some(sections));
+    let journal = journal_dir(&app)?;
+    let emitter = app.clone();
+    let progress = Box::new(move |event: Progress| {
+        let _ = emitter.emit("apply-progress", event);
+    });
+    tauri::async_runtime::spawn_blocking(move || {
+        vile_apply::approve_on_worker(request, digest, journal, progress)
+    })
+    .await
+    .map_err(|e| ApplyError::new(ErrorKind::Device, e.to_string()))?
+}
+
 fn smoke_enabled() -> bool {
     std::env::var("VILE_SMOKE_TEST").as_deref() == Ok("1")
 }
@@ -407,6 +513,11 @@ fn main() {
             std::process::exit(2);
         });
     }
+    // VILE_SIM must never fall through to a real keyboard: without the sim
+    // feature every device job reports the refusal.
+    if vile_apply::backend::sim_requested() {
+        let _ = vile_device::worker::install(Box::new(vile_apply::backend::from_env));
+    }
     let mut session = Session::new();
     if let Some(arg) = std::env::args().nth(1)
         && let Err(e) = session.open_path(&PathBuf::from(&arg))
@@ -463,6 +574,8 @@ fn main() {
             list_devices,
             open_device,
             compare_device,
+            apply_review,
+            apply_approve,
             smoke_report,
             update_support,
             restart_app

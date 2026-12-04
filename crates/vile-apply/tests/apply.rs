@@ -409,3 +409,40 @@ fn the_device_thread_runs_review_and_approve() {
     // The thread has started: another backend is refused.
     assert!(vile_device::worker::install(Box::new(|| Err("late".into()))).is_err());
 }
+
+#[test]
+fn the_app_receives_camel_case_json() {
+    let hold = serde_json::to_value(Progress::Hold {
+        keys: vec![vile_apply::UnlockKey {
+            row: 0,
+            col: 1,
+            label: "r0c1".into(),
+        }],
+        text: "r0c1".into(),
+        timeout_s: 30,
+    })
+    .unwrap();
+    assert_eq!(
+        hold,
+        serde_json::json!({"event": "hold", "keys": [{"row": 0, "col": 1, "label": "r0c1"}], "text": "r0c1", "timeoutS": 30})
+    );
+    let kb = keyboard(&fixture());
+    let review = review(
+        &mut backend(&kb),
+        &request(edited(), &Section::ALL),
+        &mut |_| {},
+    )
+    .unwrap()
+    .into_review();
+    let json = serde_json::to_value(&review).unwrap();
+    assert_eq!(
+        json["sections"][0],
+        serde_json::json!({"section": "keymap", "changes": 1})
+    );
+    assert_eq!(json["changes"][0]["keycode"], false);
+    assert_eq!(json["device"]["path"], "sim:0");
+    assert!(json["blocked"].is_null() && json["unlock"].is_null());
+    let error =
+        serde_json::to_value(vile_apply::ApplyError::new(ErrorKind::UnlockTimedOut, "m")).unwrap();
+    assert_eq!(error["kind"], "unlock_timed_out");
+}

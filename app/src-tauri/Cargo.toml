@@ -17,5 +17,10 @@ vile-session = { path = "../../crates/vile-session" }
 
 vile-core = { path = "../../crates/vile-core" }
 vile-device = { path = "../../crates/vile-device" }
+vile-apply = { path = "../../crates/vile-apply" }
 tauri-plugin-updater = "=2.14.0"
 serde_json = "=1.0.154"
+
+[features]
+# Simulated keyboards from VILE_SIM, for end-to-end checks of a debug build.
+sim = ["vile-apply/sim"]

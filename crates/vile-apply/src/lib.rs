@@ -209,6 +209,7 @@ impl std::error::Error for ApplyError {}
 
 /// A key to hold for the unlock.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct UnlockKey {
     pub row: u8,
     pub col: u8,
@@ -218,7 +219,11 @@ pub struct UnlockKey {
 
 /// What an apply reports while it runs, in order.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(tag = "event", rename_all = "snake_case")]
+#[serde(
+    tag = "event",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
 pub enum Progress {
     /// Review: the sections written, and what is not written.
     Scope {
@@ -252,6 +257,7 @@ pub enum Progress {
 
 /// One planned step as review text.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Change {
     pub field: String,
     pub section: Option<Section>,
@@ -275,6 +281,7 @@ impl std::fmt::Display for Change {
 
 /// Steps per section.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SectionChanges {
     pub section: Section,
     pub changes: usize,
@@ -282,6 +289,7 @@ pub struct SectionChanges {
 
 /// The unlock a plan needs.
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct UnlockNote {
     /// The fields of the steps that need it.
     pub steps: Vec<String>,
@@ -295,6 +303,7 @@ pub struct UnlockNote {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Review {
     pub device: DeviceDescriptor,
     /// The plan's own summary (`Plan::review`).
@@ -316,6 +325,7 @@ pub struct Review {
 
 /// How a planned field reads after the run.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct FieldResult {
     pub field: String,
     /// `verified`, `unchanged`, `divergent: VALUE` or `unknown("REASON")`.
@@ -323,6 +333,7 @@ pub struct FieldResult {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Verdict {
     pub fields: Vec<FieldResult>,
     /// Fields outside the plan that changed: another writer?
