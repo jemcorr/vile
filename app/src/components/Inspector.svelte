@@ -3,6 +3,7 @@
   import { api } from "../lib/api";
   import { pointerDrop } from "../lib/pointer-drag.svelte";
   import Modifiers from "./Modifiers.svelte";
+  import { roving } from "../lib/roving";
   let {
     keys,
     layerCount,
@@ -63,6 +64,9 @@
           : { kind: "none" };
     onpatch({ hold: value });
   }
+  let holdGroup: HTMLElement | undefined = $state();
+  let holdLayerGrid: HTMLElement | undefined = $state();
+  let layerGrid: HTMLElement | undefined = $state();
 </script>
 
 <section class="inspector" aria-label="Key inspector">
@@ -85,7 +89,7 @@
     </div>
     <details class="wrap-options hold-options" open={hold !== null && hold.kind !== "none"}
       ><summary>Hold modifier</summary>
-      <div class="segmented" role="radiogroup" aria-label="Hold modifier">
+      <div class="segmented" role="radiogroup" aria-label="Hold modifier" bind:this={holdGroup} use:roving={{ selector: '[role="radio"]', orientation: "horizontal", wrap: true, current: () => holdGroup?.querySelector('[aria-checked="true"]') ?? null }}>
         {#each holdKinds as [kind, name, hint]}<button
             type="button"
             role="radio"
@@ -101,8 +105,9 @@
           onchange={(value) =>
             onpatch({ hold: value & 15 ? { kind: "mod", mods: value } : { kind: "none" } })}
         />{/if}
-      {#if hold?.kind === "layer"}<div class="layer-buttons">
+      {#if hold?.kind === "layer"}<div class="layer-buttons" role="group" aria-label="Hold layer" bind:this={holdLayerGrid} use:roving={{ selector: "button", orientation: "grid", wrap: false, current: () => holdLayerGrid?.querySelector('[aria-pressed="true"]') ?? null }}>
         {#each Array.from({ length: Math.min(layerCount, 16) }, (_, i) => i) as i}<button
+            aria-pressed={hold.layer === i}
             class:active={hold.layer === i}
             onclick={() => onpatch({ hold: { kind: "layer", layer: i } })}>L{i}</button
           >{/each}
@@ -127,8 +132,9 @@
       These kinds have no common base or hold fields. A picker tile replaces all selected keys.
     </p>{/if}
   {#if keys.length && keys.every((key) => key.parts.kind === "layer" || key.parts.kind === "layerMod")}
-    <div class="layer-buttons">
+    <div class="layer-buttons" role="group" aria-label="Layer" bind:this={layerGrid} use:roving={{ selector: "button", orientation: "grid", wrap: false, current: () => layerGrid?.querySelector('[aria-pressed="true"]') ?? null }}>
       {#each Array.from({ length: Math.min(layerCount, keys.some((key) => key.parts.kind === "layerMod") ? 16 : 32) }, (_, i) => i) as i}<button
+          aria-pressed={layer === i}
           class:active={layer === i}
           onclick={() => onpatch({ layer: i })}>L{i}</button
         >{/each}

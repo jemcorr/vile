@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { roving } from "../lib/roving";
   let {
     value,
     onchange,
@@ -14,12 +15,21 @@
     const next = (value ?? 0) ^ bit;
     onchange((next & 15) === 0 ? 0 : next);
   }
+  let sideGroup: HTMLElement | undefined = $state();
 </script>
 
 <div class="mods" title={reason}>
   {#if disabled && reason}<small>{reason}</small>{/if}
   {#if value === null}<small>Mixed</small>{/if}
-  <div class="segmented" role="group" aria-label="Modifiers">
+  <!-- Focusable only while disabled, so keyboard users can hear why the group is unavailable. -->
+  <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+  <div
+    class="segmented"
+    role="group"
+    aria-label={disabled ? reason || "Modifiers unavailable" : "Modifiers"}
+    tabindex={disabled ? 0 : undefined}
+    use:roving={{ selector: "button", orientation: "horizontal", wrap: true }}
+  >
     {#each [[1, "Ctrl"], [2, "Shift"], [4, "Alt"], [8, "Gui"]] as [bit, name]}
       <button
         type="button"
@@ -31,7 +41,13 @@
   </div>
   <div class="side">
     <span>Side</span>
-    <div class="segmented" role="radiogroup" aria-label="Modifier side">
+    <div
+      class="segmented"
+      role="radiogroup"
+      aria-label="Modifier side"
+      bind:this={sideGroup}
+      use:roving={{ selector: '[role="radio"]', orientation: "horizontal", wrap: true, current: () => sideGroup?.querySelector('[aria-checked="true"]') ?? null }}
+    >
       {#each [["left", "Left"], ["right", "Right"]] as [side, name]}<button
           type="button"
           role="radio"

@@ -11,6 +11,8 @@
 - Layer tabs, the workspace switcher and the toolbar each take one Tab stop;
   arrow keys, Home and End move inside them. ⌘R (Ctrl+R) renames the layer,
   and ⌥Enter (Alt+Enter) opens a layer tab's menu.
+- In the key inspector, arrow keys move between the Hold, Side, modifier and
+  layer choices; Space or Enter applies one.
 
 ### Fixed
 
