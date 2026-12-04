@@ -44,13 +44,15 @@ fn sim_backend(spec: &str) -> Result<Box<dyn DeviceBackend>> {
                 Profile::names().join(", ")
             );
         }
-        let keyboard = match file {
+        let mut keyboard = match file {
             Some(file) => {
                 let (doc, _) = Document::load(Path::new(file))?;
                 SimKeyboard::from_document(Profile::named(name), &doc).map_err(|e| anyhow!(e))?
             }
             None => SimKeyboard::blank(Profile::named(name)),
         };
+        // As Vial leaves a keyboard after writing a firmware keycode.
+        keyboard.state_mut().unlocked = std::env::var_os("VILE_SIM_UNLOCKED").is_some();
         backend.add(shared(keyboard));
     }
     Ok(Box::new(backend))

@@ -114,7 +114,21 @@ fn read(io: &mut dyn ReadTransport, connection: &Connection) -> Result<Snapshot>
     if !snapshot.is_baseline() {
         bail!("the read is not a complete, consistent baseline; nothing was written");
     }
+    check_locked(&snapshot)?;
     Ok(snapshot)
+}
+
+/// Refuses an unlocked keyboard. Vial leaves the keyboard unlocked after it
+/// writes a firmware or reset keycode, until it is replugged; vile writes
+/// only to a locked keyboard until it has an unlock flow (M4).
+pub fn check_locked(snapshot: &Snapshot) -> Result<()> {
+    match snapshot.capabilities.unlock.present() {
+        Some(status) if !status.unlocked => Ok(()),
+        Some(_) => bail!(
+            "the keyboard is unlocked (Vial leaves it unlocked); replug it to relock it, then run again. Nothing was written"
+        ),
+        None => bail!("the keyboard did not report its lock state; nothing was written"),
+    }
 }
 
 fn approve_own(p: Plan) -> Result<Approved> {

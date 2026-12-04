@@ -296,3 +296,15 @@ fn write_key_still_writes_a_test_layer_on_a_board_with_qk_boot() {
         .success()
         .stdout(contains("Synchronized"));
 }
+
+#[test]
+fn write_key_refuses_an_unlocked_keyboard() {
+    let dir = tempfile::tempdir().unwrap();
+    let journal = dir.path().join("journal");
+    write_key(&owner(), "KC_F24", &journal)
+        .env("VILE_SIM_UNLOCKED", "1")
+        .assert()
+        .failure()
+        .stderr(contains("replug it to relock it"));
+    assert!(!journal.exists());
+}
