@@ -98,7 +98,9 @@ fn write_and_read_allowlists_are_apart() {
     for w in WRITE_COMMANDS {
         assert!(!READ_COMMANDS.contains(w));
         // The read side still refuses the command.
-        assert!(EXCLUDED_COMMANDS.contains(w));
+        let p = bytes(&[w.0, w.1.unwrap_or(0), w.2.unwrap_or(0)]);
+        assert!(protocol::matches_command(&p, EXCLUDED_COMMANDS), "{w:02x?}");
+        assert!(!protocol::is_read_payload(&p), "{w:02x?}");
     }
     let w = WriteRequest::set_key(5, 0, 1, 0x0073).unwrap();
     assert!(!protocol::is_read_payload(&w.payload()));
@@ -314,7 +316,7 @@ fn decode_admits_exactly_the_allowlisted_vial_writes() {
         assert!(!write::is_write_payload(&p), "op 0x{op:02x}");
     }
     // Every other Vial command with these arguments: settings reset (0C),
-    // encoder set (04), and the rest. Unlock (06), poll (07) and lock (08)
+    // encoder set (04, whose direction byte 0xc8 is refused), and the rest. Unlock (06), poll (07) and lock (08)
     // take no argument, so a payload with one is refused too.
     for cmd in (0..=u8::MAX).filter(|c| ![0x0b, 0x0d].contains(c)) {
         let mut p = setting.payload();
@@ -398,4 +400,111 @@ fn poll_reply_layout() {
     // An echo of the request (FE 07) is not a poll reply.
     assert!(poll.validate_reply(&poll.payload()).is_err());
     assert!(write::decode_poll(&bytes(&[0x01, 0x00, 0x00, 0x00, 0x01])).is_err());
+}
+
+#[test]
+fn set_encoder_layout() {
+    // vial.h 41: vial_set_encoder = 0x04. vial.c 141-143: layer, index,
+    // clockwise, then the keycode big-endian. Direction 0 is
+    // counter-clockwise (vial.c 133: the read's first word is clockwise 0).
+    let w = WriteRequest::set_encoder(2, 3, 1, 0x0073).unwrap();
+    assert_eq!(
+        w.payload(),
+        bytes(&[0xfe, 0x04, 0x02, 0x03, 0x01, 0x00, 0x73])
+    );
+    assert_eq!(w.encoder(), Some((2, 3, 1, 0x0073)));
+    assert!(!w.needs_unlock());
+    assert_eq!(write::decode(&w.payload()), Some(w));
+    assert!(!protocol::is_read_payload(&w.payload()));
+    // vial.c 141-143 leaves the buffer as it is: the reply is the request.
+    assert_eq!(w.validate_reply(&w.payload()), Ok(()));
+    let mut reply = w.payload();
+    reply[6] = 0;
+    assert_eq!(
+        w.validate_reply(&reply),
+        Err(WriteReplyError::NotEcho { index: 6 })
+    );
+    assert_eq!(
+        WriteRequest::set_encoder(0, 0, 2, 0x0004),
+        Err(WriteRefusal::EncoderDirection(2))
+    );
+    for code in FIRMWARE_KEYCODES {
+        assert_eq!(
+            WriteRequest::set_encoder(0, 0, 0, code),
+            Err(WriteRefusal::NeedsUnlock(code))
+        );
+        // Allowlisted for the firmware side, refused by decode.
+        let p = bytes(&[0xfe, 0x04, 0x00, 0x00, 0x00, 0x7c, (code & 0xff) as u8]);
+        assert!(write::is_write_payload(&p));
+        assert_eq!(write::decode(&p), None);
+        assert!(write::receive(&p).unwrap().needs_unlock());
+    }
+    // A direction byte above 1, and any byte after the keycode.
+    assert!(!write::is_write_payload(&bytes(&[
+        0xfe, 0x04, 0x00, 0x00, 0x02, 0x00, 0x04
+    ])));
+    for i in 7..32 {
+        let mut p = w.payload();
+        p[i] = 1;
+        assert!(!write::is_write_payload(&p), "byte {i}");
+    }
+}
+
+#[test]
+fn set_layout_options_layout() {
+    // via.h 57, 83: id_set_keyboard_value = 0x03, id_layout_options = 0x02.
+    // via.c 284-286: the value big-endian.
+    let w = WriteRequest::set_layout_options(0x0102_0304);
+    assert_eq!(w.payload(), bytes(&[0x03, 0x02, 0x01, 0x02, 0x03, 0x04]));
+    assert_eq!(w.layout_options(), Some(0x0102_0304));
+    assert_eq!(write::decode(&w.payload()), Some(w));
+    assert!(!protocol::is_read_payload(&w.payload()));
+    // via.c 466: the reply is the request; 0xFF in byte 0 is id_unhandled.
+    assert_eq!(w.validate_reply(&w.payload()), Ok(()));
+    let mut reply = w.payload();
+    reply[0] = protocol::UNHANDLED;
+    assert_eq!(w.validate_reply(&reply), Err(WriteReplyError::Unhandled));
+    // Other keyboard values (backlight, RGB, the matrix state) and bytes
+    // after the value.
+    for value_id in (0..=u8::MAX).filter(|v| *v != 0x02) {
+        let mut p = w.payload();
+        p[1] = value_id;
+        assert!(!write::is_write_payload(&p), "value 0x{value_id:02x}");
+    }
+    for i in 6..32 {
+        let mut p = w.payload();
+        p[i] = 1;
+        assert!(!write::is_write_payload(&p), "byte {i}");
+    }
+}
+
+#[test]
+fn macro_chunk_layout_needs_an_unlock() {
+    // via.h 72: id_dynamic_keymap_macro_set_buffer = 0x0F. via.c 406-409:
+    // offset big-endian, size (at most 28), then the bytes. vial.c gates it
+    // on vial_unlocked (via.c 402-404), so no WriteRequest carries it
+    // without the Unlocked proof: decode refuses it.
+    let p = bytes(&[0x0f, 0x06, 0x2e, 0x02, 0x41, 0x00]);
+    assert!(write::is_write_payload(&p));
+    assert_eq!(write::decode(&p), None);
+    let r = write::receive(&p).unwrap();
+    assert_eq!(r.macro_chunk(), Some((0x062e, vec![0x41, 0x00])));
+    assert!(r.needs_unlock());
+    assert_eq!(r.payload(), p);
+    assert!(!protocol::is_read_payload(&p));
+    // 28 bytes fill the packet.
+    let mut full = [0x5a; 32];
+    full[..4].copy_from_slice(&[0x0f, 0x00, 0x1c, 28]);
+    assert_eq!(
+        write::receive(&full).unwrap().macro_chunk(),
+        Some((28, vec![0x5a; 28]))
+    );
+    // Size 0 or above 28, and a nonzero byte after the size's bytes.
+    assert!(!write::is_write_payload(&bytes(&[0x0f, 0x00, 0x00, 0x00])));
+    assert!(!write::is_write_payload(&bytes(&[0x0f, 0x00, 0x00, 29])));
+    for i in 6..32 {
+        let mut q = p;
+        q[i] = 1;
+        assert!(!write::is_write_payload(&q), "byte {i}");
+    }
 }

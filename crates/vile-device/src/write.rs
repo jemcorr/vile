@@ -3,9 +3,14 @@
 //! [`protocol::VIAL_QMK_REVISION`]; docs/vial-protocol-6.md ("Write
 //! commands") cites the source lines.
 //!
-//! Six commands exist:
+//! Nine commands exist:
 //!
 //! - `id_dynamic_keymap_set_keycode` (`05`), one key;
+//! - `vial_set_encoder` (`FE 04`), one encoder direction on one layer;
+//! - `id_set_keyboard_value` with `id_layout_options` (`03 02`), the layout
+//!   options value;
+//! - `id_dynamic_keymap_macro_set_buffer` (`0F`), up to 28 bytes of the
+//!   macro buffer, which the firmware stores only while unlocked;
 //! - `vial_dynamic_entry_op` set (`FE 0D 02/04/06/08`), one tap dance,
 //!   combo, key override or alt repeat key entry;
 //! - `vial_qmk_settings_set` (`FE 0B`), one QMK setting whose type vile
@@ -13,9 +18,9 @@
 //! - `vial_unlock_start`, `vial_unlock_poll` and `vial_lock` (`FE 06`,
 //!   `FE 07`, `FE 08`), which only [`crate::unlock`] sends.
 //!
-//! A key or entry write carries a firmware or reset keycode only when it is
-//! built with an [`Unlocked`] proof, which only [`crate::unlock::unlock`]
-//! returns. The real HID transport implements [`WriteTransport`] only
+//! A key, encoder or entry write carries a firmware or reset keycode, and a
+//! macro buffer write is built at all, only with an [`Unlocked`] proof,
+//! which only [`crate::unlock::unlock`] returns. The real HID transport implements [`WriteTransport`] only
 //! behind [`crate::DeviceBackend::open_writer`], which only the CLI's
 //! writing commands call; the app never opens a writer.
 use crate::protocol::{self, ReadRequest, VIAL_PREFIX};
@@ -26,6 +31,16 @@ use std::time::Duration;
 
 /// `id_dynamic_keymap_set_keycode` (via.h 59).
 pub const SET_KEYCODE: u8 = 0x05;
+/// `id_set_keyboard_value` (via.h 57).
+pub const SET_KEYBOARD_VALUE: u8 = 0x03;
+/// `id_layout_options`, the keyboard value (via.h 83).
+pub const LAYOUT_OPTIONS: u8 = 0x02;
+/// `id_dynamic_keymap_macro_set_buffer` (via.h 72).
+pub const MACRO_SET_BUFFER: u8 = 0x0f;
+/// `vial_set_encoder` (vial.h 41).
+pub const SET_ENCODER: u8 = 0x04;
+/// Bytes one macro buffer write carries at most (via.c 407-409).
+pub const MACRO_CHUNK: usize = 28;
 /// `vial_qmk_settings_set` (vial.h 48).
 pub const SETTINGS_SET: u8 = 0x0b;
 /// `vial_dynamic_entry_op` (vial.h 50).
@@ -57,6 +72,9 @@ pub fn needs_unlock(code: u16) -> bool {
 /// arguments.
 pub const WRITE_COMMANDS: &[(u8, Option<u8>, Option<u8>)] = &[
     (SET_KEYCODE, None, None),
+    (SET_KEYBOARD_VALUE, Some(LAYOUT_OPTIONS), None),
+    (MACRO_SET_BUFFER, None, None),
+    (VIAL_PREFIX, Some(SET_ENCODER), None),
     (VIAL_PREFIX, Some(SETTINGS_SET), None),
     (VIAL_PREFIX, Some(DYNAMIC_ENTRY_OP), Some(0x02)),
     (VIAL_PREFIX, Some(DYNAMIC_ENTRY_OP), Some(0x04)),
@@ -195,6 +213,19 @@ enum Command {
         index: u8,
         bytes: [u8; 10],
     },
+    /// Direction 0 is counter-clockwise, as in the read reply and `.vil`.
+    Encoder {
+        layer: u8,
+        index: u8,
+        direction: u8,
+        code: u16,
+    },
+    LayoutOptions(u32),
+    MacroChunk {
+        offset: u16,
+        len: u8,
+        bytes: [u8; MACRO_CHUNK],
+    },
     Setting {
         qsid: u16,
         value: u32,
@@ -241,6 +272,11 @@ pub enum WriteRefusal {
     EntryWidth { kind: EntryKind, got: usize },
     /// A setting vile has no type for.
     UnknownSetting(u16),
+    /// An encoder direction other than 0 (counter-clockwise) or 1.
+    EncoderDirection(u8),
+    /// A macro buffer write of 0 or more than 28 bytes, or past offset
+    /// 65535.
+    MacroChunk { offset: usize, len: usize },
     /// A value its setting cannot hold.
     SettingRange { qsid: u16, value: u32, max: u32 },
 }
@@ -263,6 +299,11 @@ impl std::fmt::Display for WriteRefusal {
             Self::SettingRange { qsid, value, max } => {
                 write!(f, "setting {qsid} holds 0-{max}, not {value}")
             }
+            Self::EncoderDirection(d) => write!(f, "encoder direction {d} is not 0 or 1"),
+            Self::MacroChunk { offset, len } => write!(
+                f,
+                "a macro buffer write carries 1-{MACRO_CHUNK} bytes below offset 65536, not {len} at {offset}"
+            ),
         }
     }
 }
@@ -320,6 +361,36 @@ impl Command {
         }
     }
 
+    /// `(layer, index, direction, code)` of an encoder write.
+    fn encoder(self) -> Option<(u8, u8, u8, u16)> {
+        match self {
+            Command::Encoder {
+                layer,
+                index,
+                direction,
+                code,
+            } => Some((layer, index, direction, code)),
+            _ => None,
+        }
+    }
+
+    fn layout_options(self) -> Option<u32> {
+        match self {
+            Command::LayoutOptions(value) => Some(value),
+            _ => None,
+        }
+    }
+
+    /// `(offset, bytes)` of a macro buffer write.
+    fn macro_chunk(self) -> Option<(u16, Vec<u8>)> {
+        match self {
+            Command::MacroChunk { offset, len, bytes } => {
+                Some((offset, bytes[..usize::from(len)].to_vec()))
+            }
+            _ => None,
+        }
+    }
+
     /// `(qsid, value)` of a setting write.
     fn setting(self) -> Option<(u16, u32)> {
         match self {
@@ -337,10 +408,12 @@ impl Command {
         }
     }
 
-    /// True when the write carries a firmware or reset keycode.
+    /// True when the write carries a firmware or reset keycode, or writes
+    /// the macro buffer, which the firmware stores only while unlocked.
     fn needs_unlock(self) -> bool {
         match self {
-            Command::Key { code, .. } => needs_unlock(code),
+            Command::Key { code, .. } | Command::Encoder { code, .. } => needs_unlock(code),
+            Command::MacroChunk { .. } => true,
             Command::Entry { kind, bytes, .. } => kind
                 .keycodes(&bytes[..kind.width()])
                 .into_iter()
@@ -366,6 +439,22 @@ macro_rules! accessors {
             /// `(qsid, value)` of a setting write.
             pub fn setting(self) -> Option<(u16, u32)> {
                 self.0.setting()
+            }
+
+            /// `(layer, index, direction, code)` of an encoder write;
+            /// direction 0 is counter-clockwise.
+            pub fn encoder(self) -> Option<(u8, u8, u8, u16)> {
+                self.0.encoder()
+            }
+
+            /// The value of a layout options write.
+            pub fn layout_options(self) -> Option<u32> {
+                self.0.layout_options()
+            }
+
+            /// `(offset, bytes)` of a macro buffer write.
+            pub fn macro_chunk(self) -> Option<(u16, Vec<u8>)> {
+                self.0.macro_chunk()
             }
 
             /// The unlock command, for `FE 06`, `FE 07` and `FE 08`.
@@ -462,6 +551,89 @@ impl WriteRequest {
         }))
     }
 
+    /// `vial_set_encoder` for one direction of one encoder on one layer
+    /// (vial.c 141-143). Direction 0 is counter-clockwise. The firmware
+    /// ignores a layer or index out of range (nvm_dynamic_keymap.c 160);
+    /// callers check them. A firmware or reset keycode is refused; see
+    /// [`WriteRequest::set_encoder_unlocked`].
+    pub fn set_encoder(
+        layer: u8,
+        index: u8,
+        direction: u8,
+        code: u16,
+    ) -> Result<WriteRequest, WriteRefusal> {
+        if needs_unlock(code) {
+            return Err(WriteRefusal::NeedsUnlock(code));
+        }
+        Self::encoder_any(layer, index, direction, code)
+    }
+
+    /// [`WriteRequest::set_encoder`] that also admits a firmware or reset
+    /// keycode, for a keyboard vile unlocked itself.
+    pub fn set_encoder_unlocked(
+        _proof: &Unlocked,
+        layer: u8,
+        index: u8,
+        direction: u8,
+        code: u16,
+    ) -> Result<WriteRequest, WriteRefusal> {
+        Self::encoder_any(layer, index, direction, code)
+    }
+
+    fn encoder_any(
+        layer: u8,
+        index: u8,
+        direction: u8,
+        code: u16,
+    ) -> Result<WriteRequest, WriteRefusal> {
+        if direction > 1 {
+            return Err(WriteRefusal::EncoderDirection(direction));
+        }
+        Ok(WriteRequest(Command::Encoder {
+            layer,
+            index,
+            direction,
+            code,
+        }))
+    }
+
+    /// `id_set_keyboard_value` with `id_layout_options` (via.c 284-288).
+    /// The firmware stores the low `VIA_EEPROM_LAYOUT_OPTIONS_SIZE` bytes
+    /// (1 unless the keyboard sets it, via.h 24-26), one byte at a time
+    /// from the least significant (via.c 171-180): not atomic. Read it back.
+    pub fn set_layout_options(value: u32) -> WriteRequest {
+        WriteRequest(Command::LayoutOptions(value))
+    }
+
+    /// `id_dynamic_keymap_macro_set_buffer`: `bytes` (1-28) at `offset` of
+    /// the macro buffer (via.c 400-411). The firmware skips it while locked
+    /// (via.c 402-404), so it is built only with an [`Unlocked`] proof.
+    /// Bytes past the buffer's end are dropped (nvm_dynamic_keymap.c
+    /// 259-268); callers check the range.
+    pub fn set_macro_chunk(
+        _proof: &Unlocked,
+        offset: u16,
+        bytes: &[u8],
+    ) -> Result<WriteRequest, WriteRefusal> {
+        Self::macro_any(offset, bytes)
+    }
+
+    fn macro_any(offset: u16, bytes: &[u8]) -> Result<WriteRequest, WriteRefusal> {
+        if bytes.is_empty() || bytes.len() > MACRO_CHUNK {
+            return Err(WriteRefusal::MacroChunk {
+                offset: usize::from(offset),
+                len: bytes.len(),
+            });
+        }
+        let mut stored = [0; MACRO_CHUNK];
+        stored[..bytes.len()].copy_from_slice(bytes);
+        Ok(WriteRequest(Command::MacroChunk {
+            offset,
+            len: bytes.len() as u8,
+            bytes: stored,
+        }))
+    }
+
     /// `vial_qmk_settings_set` for one setting of a known type (vial.c
     /// 216-221). The firmware refuses a QSID it lacks with status `FF`.
     pub fn set_setting(qsid: u16, value: u32) -> Result<WriteRequest, WriteRefusal> {
@@ -506,16 +678,22 @@ impl WriteRequest {
     /// `vial_unlock_start` and `vial_lock` return the request unchanged
     /// (vial.c 162-167, 196-201), whether or not they ran: read the unlock
     /// status. A poll reply is checked by [`decode_poll`].
+    ///
+    /// `vial_set_encoder`, the layout options set and the macro buffer set
+    /// return the request unchanged too (vial.c 141-143, via.c 284-288,
+    /// 400-411), whether or not they stored anything: a locked keyboard
+    /// skips the macro write, an unlock in progress skips all three, and a
+    /// firmware without `ENCODER_MAP_ENABLE` echoes the encoder write.
     pub fn validate_reply(self, reply: &[u8; 32]) -> Result<(), WriteReplyError> {
         let request = self.payload();
         let from = match self.0 {
-            Command::Key { .. } => {
+            Command::Key { .. } | Command::LayoutOptions(_) | Command::MacroChunk { .. } => {
                 if reply[0] == protocol::UNHANDLED {
                     return Err(WriteReplyError::Unhandled);
                 }
                 0
             }
-            Command::UnlockStart | Command::Lock => 0,
+            Command::UnlockStart | Command::Lock | Command::Encoder { .. } => 0,
             Command::UnlockPoll => return decode_poll(reply).map(|_| ()),
             _ => {
                 if reply[0] != 0 {
@@ -569,6 +747,29 @@ fn payload(command: Command) -> [u8; 32] {
             p[..4].copy_from_slice(&[VIAL_PREFIX, DYNAMIC_ENTRY_OP, kind.set_op(), index]);
             p[4..4 + kind.width()].copy_from_slice(&bytes[..kind.width()]);
         }
+        // vial.c 141-143: layer, index, clockwise, keycode big-endian.
+        Command::Encoder {
+            layer,
+            index,
+            direction,
+            code,
+        } => {
+            p[..5].copy_from_slice(&[VIAL_PREFIX, SET_ENCODER, layer, index, direction]);
+            p[5..7].copy_from_slice(&code.to_be_bytes());
+        }
+        // via.c 284-286: the value big-endian after the value ID.
+        Command::LayoutOptions(value) => {
+            p[..2].copy_from_slice(&[SET_KEYBOARD_VALUE, LAYOUT_OPTIONS]);
+            p[2..6].copy_from_slice(&value.to_be_bytes());
+        }
+        // via.c 406-409: offset big-endian, size, then the bytes.
+        Command::MacroChunk { offset, len, bytes } => {
+            let len = usize::from(len);
+            p[0] = MACRO_SET_BUFFER;
+            p[1..3].copy_from_slice(&offset.to_be_bytes());
+            p[3] = len as u8;
+            p[4..4 + len].copy_from_slice(&bytes[..len]);
+        }
         // vial.c 216-218: qsid little-endian at msg[2], the value at
         // msg[4], little-endian at the field's width.
         Command::Setting { qsid, value } => {
@@ -605,8 +806,26 @@ fn parse(bytes: &[u8; 32]) -> Option<Command> {
             col: bytes[3],
             code: u16::from_be_bytes([bytes[4], bytes[5]]),
         }
+    } else if bytes[0] == SET_KEYBOARD_VALUE {
+        Command::LayoutOptions(u32::from_be_bytes([bytes[2], bytes[3], bytes[4], bytes[5]]))
+    } else if bytes[0] == MACRO_SET_BUFFER {
+        let len = usize::from(bytes[3]);
+        let data = bytes.get(4..4 + len)?;
+        WriteRequest::macro_any(u16::from_be_bytes([bytes[1], bytes[2]]), data)
+            .ok()?
+            .0
     } else {
         match bytes[1] {
+            SET_ENCODER => {
+                WriteRequest::encoder_any(
+                    bytes[2],
+                    bytes[3],
+                    bytes[4],
+                    u16::from_be_bytes([bytes[5], bytes[6]]),
+                )
+                .ok()?
+                .0
+            }
             SETTINGS_SET => {
                 let qsid = u16::from_le_bytes([bytes[2], bytes[3]]);
                 let width = setting_type(qsid)?.width();
@@ -635,7 +854,8 @@ fn parse(bytes: &[u8; 32]) -> Option<Command> {
 /// The write a payload encodes, when it is exactly an allowlisted one that
 /// needs no unlock: a command of [`WRITE_COMMANDS`] with arguments its
 /// constructor accepts and every byte after them zero. A firmware or reset
-/// keycode is refused here, as by the constructors.
+/// keycode and a macro buffer write are refused here, as by the
+/// constructors without an [`Unlocked`] proof.
 pub fn decode(payload: &[u8; 32]) -> Option<WriteRequest> {
     parse(payload)
         .filter(|c| !c.needs_unlock())
