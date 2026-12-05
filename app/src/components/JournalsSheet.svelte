@@ -90,7 +90,7 @@
 >
   <header class="sheet-head">
     <h2>Journals</h2>
-    <p class="muted">Each write to a keyboard keeps a journal for undoing it. Cleaning up moves them to the Trash.</p>
+    <p class="muted">Each write to a keyboard keeps a journal of what the keyboard held before it. Cleaning up moves them to the Trash.</p>
   </header>
 
   <div class="sheet-body">
@@ -116,7 +116,7 @@
               <span class="muted">{size(j.bytes)}</span>
               {#if !j.finished}<span
                   class="tag alert-tag"
-                  title="This write did not finish. Keep it until the keyboard is restored.">Interrupted</span
+                  title="This write did not finish. Its journal holds what the keyboard held before it.">Interrupted</span
                 >{/if}
               {#if !j.readable}<span class="tag">Unreadable</span>{/if}
             </label>

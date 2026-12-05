@@ -167,7 +167,7 @@ impl MacroBuffer {
                 other,
                 validity,
             } => format!(
-                "the macro buffer write was interrupted: of {} changed windows, {written} written, {pending} not yet, {other} hold neither; validity byte 0x{validity:02x}, so {}. Restore it from the journal",
+                "the macro buffer write was interrupted: of {} changed windows, {written} written, {pending} not yet, {other} hold neither; validity byte 0x{validity:02x}, so {}",
                 written + pending + other,
                 if *validity == 0 {
                     "macros play, possibly mixed"

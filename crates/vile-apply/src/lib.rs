@@ -363,7 +363,7 @@ impl Verdict {
             return Err(ApplyError::new(
                 ErrorKind::LockFailed,
                 format!(
-                    "the keyboard did not lock again ({e}); replug it before anything else. Keep {journal} for the runbook's checks"
+                    "the keyboard did not lock again ({e}); replug it before anything else. Keep {journal}: it holds what the keyboard held before this write"
                 ),
             )
             .with_journal(&self.journal));
@@ -374,7 +374,7 @@ impl Verdict {
             Err(ApplyError::new(
                 ErrorKind::NotSynchronized,
                 format!(
-                    "not synchronized; do not retry. Keep {journal} and follow the runbook's recovery steps"
+                    "not synchronized; do not retry. Keep {journal}: it holds what the keyboard held before this write"
                 ),
             )
             .with_journal(&self.journal))
@@ -1031,11 +1031,7 @@ impl Reviewed {
         };
         let mut write = write;
         if let Some(buffer @ vile_plan::MacroBuffer::Interrupted { .. }) = &rec.macro_buffer {
-            write.push(format!(
-                "Macros: {} (vile device restore --from {}).",
-                buffer.describe(),
-                journal_dir.display()
-            ));
+            write.push(format!("Macros: {}.", buffer.describe()));
         }
         Ok(Verdict {
             fields,

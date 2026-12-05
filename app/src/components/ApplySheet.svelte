@@ -108,14 +108,14 @@
     if (verdict.lockError)
       return {
         kind: "lock_failed",
-        message: `the keyboard did not lock again (${verdict.lockError}); replug it before anything else. Keep ${verdict.journal} for the runbook's checks`,
+        message: `the keyboard did not lock again (${verdict.lockError}); replug it before anything else. Keep ${verdict.journal}: it holds what the keyboard held before this write`,
         counts: verdict.counts,
         journal: verdict.journal,
       };
     if (!verdict.synchronized)
       return {
         kind: "not_synchronized",
-        message: `not synchronized; do not retry. Keep ${verdict.journal} and follow the runbook's recovery steps`,
+        message: `not synchronized; do not retry. Keep ${verdict.journal}: it holds what the keyboard held before this write`,
         counts: verdict.counts,
         journal: verdict.journal,
       };

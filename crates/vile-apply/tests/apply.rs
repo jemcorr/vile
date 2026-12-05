@@ -355,6 +355,13 @@ fn a_stopped_write_is_not_synchronized_and_keeps_the_journal() {
     let error = verdict.result().unwrap_err();
     assert_eq!(error.kind, ErrorKind::NotSynchronized);
     assert!(error.message.contains("do not retry"));
+    assert!(
+        error
+            .message
+            .contains("it holds what the keyboard held before this write"),
+        "{}",
+        error.message
+    );
     assert_eq!(error.journal, Some(journal.clone()));
     assert!(journal.join("events.jsonl").exists());
 }

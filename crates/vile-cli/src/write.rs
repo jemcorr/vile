@@ -242,6 +242,10 @@ pub fn run(backend: &mut dyn DeviceBackend, req: &Request, out: &mut dyn Write) 
             writeln!(out, "{line}")?;
             Ok(())
         }
-        Err(e) => bail!("{}", e.message),
+        Err(e) => bail!(
+            "{}. To write back what the keyboard held before: vile device restore --from {}",
+            e.message,
+            verdict.journal.display()
+        ),
     }
 }

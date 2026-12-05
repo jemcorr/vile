@@ -99,7 +99,7 @@ describe("JournalsSheet", () => {
     const interrupted = rowFor("Corne v4", now - 50 * DAY);
     expect(interrupted.textContent).toContain("Interrupted");
     expect(interrupted.querySelector(".tag")!.getAttribute("title")).toBe(
-      "This write did not finish. Keep it until the keyboard is restored.",
+      "This write did not finish. Its journal holds what the keyboard held before it.",
     );
     expect(text()).toContain("Unreadable");
     expect(text()).toContain("3.0 MB");
