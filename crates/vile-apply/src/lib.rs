@@ -202,6 +202,24 @@ impl ApplyError {
     }
 }
 
+/// The error of a run that stopped before its full read, with what was sent
+/// and the journal. A failed lock outranks the stop: the keyboard may still
+/// be unlocked.
+fn stopped(e: ApplyError, lock_error: Option<&str>, counts: Counts, journal: &Path) -> ApplyError {
+    let e = e.with_counts(counts).with_journal(journal);
+    match lock_error {
+        Some(lock) => ApplyError {
+            kind: ErrorKind::LockFailed,
+            message: format!(
+                "{}; the keyboard did not lock again ({lock}): replug it before anything else",
+                e.message
+            ),
+            ..e
+        },
+        None => e,
+    }
+}
+
 impl std::fmt::Display for ApplyError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.message)
@@ -972,7 +990,8 @@ impl Reviewed {
         } else {
             None
         };
-        let outcome = outcome.map_err(|e| e.with_journal(journal_dir))?;
+        let outcome =
+            outcome.map_err(|e| stopped(e, lock_error.as_deref(), io.counts, journal_dir))?;
 
         // A whole read after the write, reconciled with the journal.
         progress(Progress::Reading);
@@ -1069,4 +1088,49 @@ pub fn approve_on_worker(
             .and_then(|reviewed| reviewed.approve(&digest, &journal_dir, &mut *progress)))
     })
     .map_err(|e| ApplyError::new(ErrorKind::Device, e))?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn counts() -> Counts {
+        Counts {
+            reads: 3,
+            writes: 2,
+            unlocks: 1,
+        }
+    }
+
+    #[test]
+    fn a_stopped_run_keeps_what_was_sent_and_the_journal() {
+        let e = stopped(
+            ApplyError::new(ErrorKind::Journal, "journal write failed: disk full"),
+            None,
+            counts(),
+            Path::new("/j"),
+        );
+        assert_eq!(e.kind, ErrorKind::Journal);
+        assert_eq!(e.counts, Some(counts()));
+        assert_eq!(e.journal.as_deref(), Some(Path::new("/j")));
+    }
+
+    #[test]
+    fn a_failed_lock_outranks_the_stop() {
+        let e = stopped(
+            ApplyError::new(ErrorKind::Journal, "journal write failed: disk full"),
+            Some("no reply"),
+            counts(),
+            Path::new("/j"),
+        );
+        assert_eq!(e.kind, ErrorKind::LockFailed);
+        assert!(
+            e.message.starts_with(
+                "journal write failed: disk full; the keyboard did not lock again (no reply)"
+            ),
+            "{}",
+            e.message
+        );
+        assert_eq!(e.counts, Some(counts()));
+    }
 }
