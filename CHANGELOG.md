@@ -1,6 +1,9 @@
 # Changelog
 
-## [Unreleased]
+## [0.7.0] - 2026-12-05
+
+Writes to the keyboard are harder to break and easier to recover from.
+Checked by tests; not yet exercised on hardware.
 
 ### Fixed
 
