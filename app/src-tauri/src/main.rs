@@ -4,7 +4,8 @@ mod layer_export;
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde::de::IgnoredAny;
@@ -19,6 +20,37 @@ use vile_session::{
 
 /// The single editing session, shared by all commands.
 struct AppState(Mutex<Session>);
+
+/// Shown when closing or restarting waits for a keyboard write.
+const WRITE_RUNNING: &str = "Wait until the write to the keyboard finishes";
+
+/// Keyboard writes in progress. Closing the window and restarting wait for them.
+struct Writes(Arc<AtomicUsize>);
+
+/// Counts one keyboard write until it is dropped.
+struct WriteGuard(Arc<AtomicUsize>);
+
+impl WriteGuard {
+    fn start(writes: &Writes) -> WriteGuard {
+        writes.0.fetch_add(1, Ordering::SeqCst);
+        WriteGuard(Arc::clone(&writes.0))
+    }
+}
+
+impl Drop for WriteGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// Refuses while a keyboard write runs.
+fn no_write_running(writes: &Writes) -> Result<(), String> {
+    if writes.0.load(Ordering::SeqCst) == 0 {
+        Ok(())
+    } else {
+        Err(WRITE_RUNNING.to_string())
+    }
+}
 
 fn with_session<T>(
     state: &State<'_, AppState>,
@@ -222,8 +254,10 @@ fn macro_usage(
 fn close_window(
     window: tauri::Window,
     state: State<'_, AppState>,
+    writes: State<'_, Writes>,
     revision: u64,
 ) -> Result<(), String> {
+    no_write_running(&writes)?;
     with_session(&state, |s| s.check_revision(revision))?;
     window.destroy().map_err(|e| e.to_string())
 }
@@ -560,6 +594,7 @@ fn trash_journals(app: AppHandle, names: Vec<String>) -> Result<usize, String> {
 async fn apply_approve(
     app: AppHandle,
     state: State<'_, AppState>,
+    writes: State<'_, Writes>,
     path: String,
     sections: Option<Vec<Section>>,
     digest: String,
@@ -572,8 +607,13 @@ async fn apply_approve(
     let progress = Box::new(move |event: Progress| {
         let _ = emitter.emit("apply-progress", event);
     });
+    // The guard moves to the blocking thread, so it ends with the write
+    // even when the web view stops waiting.
+    let guard = WriteGuard::start(&writes);
     tauri::async_runtime::spawn_blocking(move || {
-        vile_apply::approve_on_worker(request, digest, journal, progress)
+        let verdict = vile_apply::approve_on_worker(request, digest, journal, progress);
+        drop(guard);
+        verdict
     })
     .await
     .map_err(|e| ApplyError::new(ErrorKind::Device, e.to_string()))?
@@ -659,9 +699,11 @@ fn windows_update_reason(bundle: Option<BundleType>) -> Option<&'static str> {
 fn restart_app(
     app: AppHandle,
     state: State<'_, AppState>,
+    writes: State<'_, Writes>,
     revision: u64,
     discard: bool,
 ) -> Result<(), String> {
+    no_write_running(&writes)?;
     with_session(&state, |s| {
         s.check_revision(revision)?;
         if s.view().is_some_and(|v| v.dirty) && !discard {
@@ -696,6 +738,7 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(AppState(Mutex::new(session)))
+        .manage(Writes(Arc::new(AtomicUsize::new(0))))
         .setup(|app| {
             let directory = if smoke_enabled() {
                 std::env::var_os("VILE_SMOKE_CACHE_DIR")
@@ -883,5 +926,15 @@ mod tests {
         assert_eq!(journal.created_ms, 1796401590888);
         assert_eq!(journal.steps, 0);
         assert!(!journal.finished);
+    }
+
+    #[test]
+    fn closing_and_restarting_wait_while_a_write_runs() {
+        let writes = Writes(Arc::new(AtomicUsize::new(0)));
+        assert_eq!(no_write_running(&writes), Ok(()));
+        let guard = WriteGuard::start(&writes);
+        assert_eq!(no_write_running(&writes), Err(WRITE_RUNNING.to_string()));
+        std::thread::spawn(move || drop(guard)).join().unwrap();
+        assert_eq!(no_write_running(&writes), Ok(()));
     }
 }

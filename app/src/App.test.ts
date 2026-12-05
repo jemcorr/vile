@@ -35,7 +35,13 @@ const renderSheet = vi.hoisted(() => vi.fn());
 vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
 vi.mock("./lib/layer-export", () => ({ renderLayerSheet: renderSheet }));
 vi.mock("./lib/api", () => ({ api: fake, errorText: (e: unknown) => String(e) }));
-vi.mock("@tauri-apps/api/event", () => ({ listen: () => Promise.resolve(() => {}) }));
+const events = vi.hoisted(() => ({ handlers: new Map<string, (event: { payload: unknown }) => void>() }));
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: (name: string, handler: (event: { payload: unknown }) => void) => {
+    events.handlers.set(name, handler);
+    return Promise.resolve(() => {});
+  },
+}));
 // The native menu is only built inside Tauri. jsdom has no Tauri runtime, so the constructors must stay unused.
 const menuApi = vi.hoisted(() => {
   const ctor = () => ({
@@ -1518,30 +1524,33 @@ describe("keyboard reads", () => {
     );
   });
 
+  const writeReview = {
+    device: { path: "hid:2", product: "Corne v4" },
+    summary: "",
+    changes: [{ field: "layer 0 r0c1", section: "keymap", from: "KC_B", to: "KC_L", keycode: true, unlock: false }],
+    sections: [{ section: "keymap", changes: 1 }],
+    noop: false,
+    conflicts: 0,
+    blocked: null,
+    unlock: null,
+    digest: "cd".repeat(32),
+    counts: { reads: 1200, writes: 0, unlocks: 0 },
+  };
+  const writeVerdict = {
+    fields: [],
+    unplanned: [],
+    write: ["Write: verified by read-back and by a full read of the keyboard."],
+    relocked: false,
+    lockError: null,
+    synchronized: true,
+    journal: "/j",
+    counts: { reads: 1800, writes: 1, unlocks: 0 },
+  };
+
   it("writes the layout to the keyboard it was read from, then reads it again", async () => {
     fake.getView.mockResolvedValue(fromKeyboard());
-    fake.applyReview.mockResolvedValue({
-      device: { path: "hid:2", product: "Corne v4" },
-      summary: "",
-      changes: [{ field: "layer 0 r0c1", section: "keymap", from: "KC_B", to: "KC_L", keycode: true, unlock: false }],
-      sections: [{ section: "keymap", changes: 1 }],
-      noop: false,
-      conflicts: 0,
-      blocked: null,
-      unlock: null,
-      digest: "cd".repeat(32),
-      counts: { reads: 1200, writes: 0, unlocks: 0 },
-    });
-    fake.applyApprove.mockResolvedValue({
-      fields: [],
-      unplanned: [],
-      write: ["Write: verified by read-back and by a full read of the keyboard."],
-      relocked: false,
-      lockError: null,
-      synchronized: true,
-      journal: "/j",
-      counts: { reads: 1800, writes: 1, unlocks: 0 },
-    });
+    fake.applyReview.mockResolvedValue(writeReview);
+    fake.applyApprove.mockResolvedValue(writeVerdict);
     fake.compareDevice.mockResolvedValue(fromKeyboard());
     app = mount(App, { target: document.body });
     await settle();
@@ -1555,6 +1564,29 @@ describe("keyboard reads", () => {
     await settle();
     expect(fake.compareDevice).toHaveBeenCalledWith("hid:2");
     expect(document.querySelector(".apply-dialog")).toBeNull();
+  });
+
+  it("does not close the window while a keyboard write runs", async () => {
+    fake.getView.mockResolvedValue(fromKeyboard());
+    fake.listDevices.mockResolvedValue(devices);
+    fake.applyReview.mockResolvedValue(writeReview);
+    let finish: (v: unknown) => void = () => {};
+    fake.applyApprove.mockReturnValue(new Promise((resolve) => (finish = resolve)));
+    fake.compareDevice.mockResolvedValue(fromKeyboard());
+    app = mount(App, { target: document.body });
+    await settle();
+    await runCommand("Write to keyboard…");
+    button("Write 1 change").click();
+    await settle();
+    events.handlers.get("request-close")!({ payload: null });
+    await settle();
+    expect(fake.closeWindow).not.toHaveBeenCalled();
+    expect(document.body.textContent).toContain("Wait until the write to the keyboard finishes");
+    finish(writeVerdict);
+    await settle();
+    events.handlers.get("request-close")!({ payload: null });
+    await settle();
+    expect(fake.closeWindow).toHaveBeenCalledOnce();
   });
 
   it("opens the journal clean-up sheet from the palette without a layout", async () => {

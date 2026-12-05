@@ -17,6 +17,7 @@
   import { setFocusFallback } from "./lib/focus";
   import KeyboardPicker from "./components/KeyboardPicker.svelte";
   import ApplySheet from "./components/ApplySheet.svelte";
+  import { WRITE_RUNNING_TEXT } from "./lib/apply";
   import { PANELS, type Panel } from "./lib/modes";
   import { comboOverlays } from "./lib/combos";
   import { changeCount, changeGroups, compareErrorText, type ChangeJump } from "./lib/changes";
@@ -271,6 +272,8 @@
   let picker: { mode: "open" | "compare" | "apply"; discard: boolean; error: string } | null = $state(null);
   /** The keyboard the open layout is being written to, while the apply sheet is open. */
   let applying: { path: string; name: string } | null = $state(null);
+  /** A write to the keyboard runs: closing, quitting and restarting wait for it. */
+  let writing = $state(false);
   /** The journal clean-up sheet is open. */
   let cleaningJournals = $state(false);
   /** The keyboard shortcuts sheet is open. */
@@ -311,6 +314,7 @@
   configureUpdater({
     hasUnsavedWork: () => Boolean(ui.view?.dirty) || drafts,
     openRestartDialog: () => (unsaved = "restart"),
+    writeInProgress: () => writing,
   });
   $effect(() => (updater.autoChecks ? startAutoChecks() : undefined));
   const keyboardName = $derived(ui.view?.keyboard?.product || "the keyboard");
@@ -840,8 +844,18 @@
   }
   async function requestClose(): Promise<void> {
     if (busy) return;
+    if (writing) {
+      notify(WRITE_RUNNING_TEXT);
+      return;
+    }
     if (ui.view?.dirty || drafts) unsaved = "close";
-    else await api.closeWindow();
+    else {
+      try {
+        await api.closeWindow();
+      } catch (e) {
+        notify(errorText(e), true);
+      }
+    }
   }
   /** Commands that change the keymap or its layers. They wait while a macro draft is open. */
   const BOARD_EDITS = new Set([
@@ -1663,6 +1677,7 @@
       applying = null;
       picker = { mode: "apply", discard: false, error: "" };
     }}
+    onwriting={(active) => (writing = active)}
     ondone={() => void afterApply()}
   />{/if}
 {#if picker}<KeyboardPicker

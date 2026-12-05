@@ -10,6 +10,9 @@ import type {
   UnlockKey,
 } from "./types";
 
+/** Shown when closing, quitting or restarting waits for a keyboard write. */
+export const WRITE_RUNNING_TEXT = "Wait until the write to the keyboard finishes";
+
 export const SECTION_NAMES: Record<ApplySection, string> = {
   keymap: "Keymap",
   combos: "Combos",

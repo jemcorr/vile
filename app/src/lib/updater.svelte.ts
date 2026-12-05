@@ -6,6 +6,7 @@ import { getVersion } from "@tauri-apps/api/app";
 import { check, type Update } from "@tauri-apps/plugin-updater";
 import { api, errorText } from "./api";
 import { notify, type ToastAction } from "./state.svelte";
+import { WRITE_RUNNING_TEXT } from "./apply";
 
 export const UPDATE_CHECKS_KEY = "vile.updateChecks";
 const FIRST_CHECK_MS = 10_000;
@@ -32,6 +33,8 @@ export interface UpdaterPorts {
   ): void;
   hasUnsavedWork(): boolean;
   openRestartDialog(): void;
+  /** True while a write to a keyboard runs. A restart waits for it. */
+  writeInProgress(): boolean;
   warn(message: string, error: unknown): void;
 }
 
@@ -72,6 +75,7 @@ const livePorts: UpdaterPorts = {
   notify: (text, error, action, detail, sticky) => notify(text, error, action, detail, sticky),
   hasUnsavedWork: () => false,
   openRestartDialog: () => {},
+  writeInProgress: () => false,
   warn: (message, error) => console.warn(message, error),
 };
 
@@ -200,6 +204,10 @@ export async function requestRestart(): Promise<void> {
     ports.notify("No update is ready");
     return;
   }
+  if (ports.writeInProgress()) {
+    ports.notify(WRITE_RUNNING_TEXT);
+    return;
+  }
   if (ports.hasUnsavedWork()) {
     ports.openRestartDialog();
     return;
@@ -212,6 +220,10 @@ export async function requestRestart(): Promise<void> {
  * changes in the restart. A failed install keeps the current version running.
  */
 export async function restartToUpdate(discard: boolean): Promise<void> {
+  if (ports.writeInProgress()) {
+    ports.notify(WRITE_RUNNING_TEXT);
+    return;
+  }
   const update = pending;
   if (!update || !updater.readyVersion || restarting) return;
   restarting = true;

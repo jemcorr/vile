@@ -40,6 +40,7 @@ function fakePorts() {
     notify: vi.fn(),
     hasUnsavedWork: vi.fn(() => false),
     openRestartDialog: vi.fn(),
+    writeInProgress: vi.fn(() => false),
     warn: vi.fn(),
   };
 }
@@ -159,6 +160,19 @@ describe("manual checks", () => {
 });
 
 describe("restart", () => {
+  it("waits while a keyboard write runs", async () => {
+    const update = fakeUpdate("0.4.1");
+    ports.check.mockResolvedValueOnce(update);
+    await updates.checkForUpdates({ manual: true });
+    ports.writeInProgress.mockReturnValue(true);
+    await updates.requestRestart();
+    await updates.restartToUpdate(true);
+    expect(ports.openRestartDialog).not.toHaveBeenCalled();
+    expect(update.install).not.toHaveBeenCalled();
+    expect(ports.restartApp).not.toHaveBeenCalled();
+    expect(ports.notify).toHaveBeenLastCalledWith("Wait until the write to the keyboard finishes");
+  });
+
   it("opens the unsaved dialog and does not install while work is unsaved", async () => {
     const update = fakeUpdate("0.4.1");
     ports.check.mockResolvedValueOnce(update);

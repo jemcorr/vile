@@ -31,9 +31,11 @@
     ondone: () => void;
     /** Pick another keyboard. */
     onpick: () => void;
+    /** True while the approved write runs, false once it ends. */
+    onwriting: (active: boolean) => void;
     oncancel: () => void;
   }
-  let { path, keyboardName, ondone, onpick, oncancel }: Props = $props();
+  let { path, keyboardName, ondone, onpick, oncancel, onwriting }: Props = $props();
 
   type Phase = "reviewing" | "review" | "applying" | "done" | "failed";
   let phase = $state<Phase>("reviewing");
@@ -134,12 +136,14 @@
       run = foldProgress(run, event.payload);
     });
     try {
+      onwriting(true);
       verdict = await api.applyApprove(path, reviewed, digest);
       phase = "done";
     } catch (e) {
       error = asApplyError(e);
       phase = "failed";
     } finally {
+      onwriting(false);
       clearInterval(timer);
       unlisten();
     }

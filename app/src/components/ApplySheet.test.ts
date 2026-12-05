@@ -18,7 +18,7 @@ vi.mock("@tauri-apps/api/event", () => ({
 }));
 
 let mounted: ReturnType<typeof mount> | undefined;
-const props = { ondone: vi.fn(), onpick: vi.fn(), oncancel: vi.fn() };
+const props = { ondone: vi.fn(), onpick: vi.fn(), oncancel: vi.fn(), onwriting: vi.fn() };
 async function settle() {
   for (let i = 0; i < 6; i++) {
     await Promise.resolve();
@@ -134,6 +134,19 @@ describe("ApplySheet", () => {
     expect(fake.unlisten).toHaveBeenCalled();
     button("Done").click();
     expect(props.ondone).toHaveBeenCalled();
+  });
+
+  it("reports the write as running until it ends", async () => {
+    fake.api.applyReview.mockResolvedValue(review());
+    let finish: (v: ApplyVerdict) => void = () => {};
+    fake.api.applyApprove.mockReturnValue(new Promise<ApplyVerdict>((resolve) => (finish = resolve)));
+    await open();
+    button("Write 3 changes").click();
+    await settle();
+    expect(props.onwriting).toHaveBeenLastCalledWith(true);
+    finish(verdict());
+    await settle();
+    expect(props.onwriting).toHaveBeenLastCalledWith(false);
   });
 
   it("reviews again with the ticked sections only", async () => {
