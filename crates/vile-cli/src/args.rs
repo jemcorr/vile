@@ -1,5 +1,5 @@
 //! Command-line arguments (clap derive). Keep flag names exactly as written:
-//! the integration tests and PLAN.md depend on them.
+//! the integration tests depend on them.
 use std::path::PathBuf;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
@@ -60,7 +60,7 @@ pub enum Command {
         #[command(subcommand)]
         op: LayerCommand,
     },
-    /// Commands for a connected Vial keyboard; only `write-key` and `apply` write
+    /// Commands for a connected Vial keyboard; only `write-key`, `apply` and `restore` write
     Device {
         #[command(subcommand)]
         op: DeviceCommand,

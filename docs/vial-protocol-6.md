@@ -364,9 +364,10 @@ rewrites the whole buffer as one field in one-packet steps
 (`crates/vile-plan/src/macros.rs`): the validity byte to `FF` (unless it is
 nonzero already), then each changed 28-byte window, then the validity byte to
 its intended value. Every step is verified by a read of the whole buffer, so
-a run cut off between the first and last step leaves the macros disabled,
-and `vile device restore --from JOURNAL` writes the journal's backup back the
-same way. A document whose macros need more than `macro_buffer_size - 1`
+a run cut off between the first and last step leaves the macros disabled.
+Writing the same layout again clears the validity byte, and
+`vile device restore --from JOURNAL` writes the journal's backup back the same
+way. A document whose macros need more than `macro_buffer_size - 1`
 bytes is refused before any write.
 
 Vector: offset `0x062E`, 2 bytes `41 00`: request and reply

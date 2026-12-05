@@ -69,8 +69,10 @@ range (`QK_KB_`) and dynamic tapping term (`DT_`). A definition's
 
 - Vial protocol 6 only. A keyboard that reports another version is listed
   with the reason and not read.
-- Only the requests in `vile_device::ReadRequest` exist. There is no write,
-  unlock, lock, reset, save or bootloader request in the code.
+- Reads use only the requests in `vile_device::ReadRequest`. Writes, unlock
+  and lock use only `vile_device::WriteRequest` (see "Write commands" in
+  `docs/vial-protocol-6.md`). There is no reset, save or bootloader request in
+  the code.
 - Read domains: identity, definition, layer count, keymap, encoders, macro
   buffer, layout options, QMK settings, and the dynamic entries (tap dance,
   combo, key override, alt repeat key). Lighting is not read.

@@ -62,14 +62,18 @@ Edits stay in the app until you save. Review the diff, then choose **Save** or
 `my-keymap.vil.vile.json` belongs beside `my-keymap.vil`. Keep both files when
 you move or share the layout.
 
-You can edit offline without a connected keyboard. After saving, load the `.vil`
-in Vial with **File → Load saved layout**. If a keyboard is connected, vile reads
-its identity and layout geometry. It does not flash firmware or write keyboard
-settings.
+You can edit offline without a connected keyboard. **Open from keyboard…** reads
+a connected Vial keyboard into a new layout, and **Compare with keyboard…** shows
+how the open layout differs from it. Both only read. **Write to keyboard…** lists
+the planned changes and writes nothing until you approve them. vile then reads
+each change back, reads the whole keyboard again, and keeps a journal of what the
+keyboard held before. Writing macros or firmware keys asks you to hold the
+keyboard's unlock keys. vile does not flash firmware. You can also load a saved
+`.vil` in Vial with **File → Load saved layout**.
 
 ## Command line
 
-The repository includes a CLI for checking and inspecting layouts:
+The repository includes a CLI for layouts and connected keyboards:
 
 ```sh
 cargo run -q -p vile-cli -- check path/to/layout.vil
@@ -79,8 +83,10 @@ cargo run -q -p vile-cli -- show path/to/layout.vil --layer 0
 File-changing commands print a diff and leave the input unchanged unless you
 pass `--write` or `--output PATH`.
 
-The `device` commands read a connected Vial keyboard. They send only read
-requests and print how many they sent. Close Vial first.
+The `device` commands work with a connected Vial keyboard. `list`, `read` and
+`compare` send only read requests and print how many they sent. `write-key`,
+`apply` and `restore` write; without `--approve` they print the plan and its
+digest and send no write. Close Vial first.
 
 ```sh
 cargo run -q -p vile-cli -- device list
