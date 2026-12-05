@@ -83,7 +83,12 @@ kbd {
 }
 :focus-visible {
   outline: 2px solid var(--cursor);
-  outline-offset: 2px;
+  outline-offset: -1px;
+}
+/* A dialog or menu container takes focus only to hold it; it gets no ring. */
+[role="dialog"]:focus-visible,
+[role="menu"]:focus-visible {
+  outline: none;
 }
 * {
   box-sizing: border-box;

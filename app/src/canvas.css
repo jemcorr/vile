@@ -111,7 +111,12 @@ textarea {
 }
 :focus-visible {
   outline: 2px solid var(--cursor);
-  outline-offset: 3px;
+  outline-offset: -1px;
+}
+/* A dialog or menu container takes focus only to hold it; it gets no ring. */
+[role="dialog"]:focus-visible,
+[role="menu"]:focus-visible {
+  outline: none;
 }
 kbd {
   margin-left: 5px;
@@ -703,7 +708,7 @@ kbd {
 }
 .canvas-app .tile.highlighted {
   outline: 2px solid var(--cursor);
-  outline-offset: 1px;
+  outline-offset: -1px;
 }
 .canvas-app .tile.no-key {
   background: var(--key-no-bg);
@@ -1215,7 +1220,7 @@ kbd {
 }
 .canvas-app .floating-popup input:focus-visible {
   outline-width: 1px;
-  outline-offset: 2px;
+  outline-offset: -1px;
 }
 :root[data-theme="light"] .floating-category-bar {
   box-shadow:
@@ -1397,7 +1402,7 @@ kbd {
 }
 .canvas-app aside label:has(input[type="checkbox"]:focus-visible) {
   outline: 2px solid var(--cursor);
-  outline-offset: 2px;
+  outline-offset: -1px;
 }
 .canvas-app aside input[type="checkbox"] {
   position: absolute;
@@ -1769,7 +1774,7 @@ kbd {
 .canvas-feature-editor .slot-cell.active,
 .canvas-feature-editor .slot-cell:focus-visible {
   outline: 2px solid var(--cursor);
-  outline-offset: 1px;
+  outline-offset: -1px;
 }
 .canvas-feature-editor .slot-cell.picked {
   border-color: var(--cursor);
@@ -1777,11 +1782,11 @@ kbd {
 /* "Swap with…": a dashed ring marks the source and the cell under focus or the pointer. */
 .canvas-feature-editor .slot-cell.swap-source {
   outline: 2px dashed var(--cursor);
-  outline-offset: 1px;
+  outline-offset: -1px;
 }
 .canvas-feature-editor [data-swapping] .slot-cell:not(.swap-source):is(:hover, :focus-visible) {
   outline: 2px dashed var(--cursor);
-  outline-offset: 1px;
+  outline-offset: -1px;
 }
 .slot-uses {
   display: flex;
