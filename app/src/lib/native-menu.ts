@@ -7,6 +7,8 @@ export interface MenuHost {
   run: (id: string) => void;
   enabled: (id: string) => boolean;
   checked: (id: string) => boolean;
+  /** True while a sheet or dialog is open. The menu then runs only the ids in OPEN_DURING_DIALOGS. */
+  blocked: () => boolean;
 }
 
 type Predefined = PredefinedMenuItemOptions["item"];
@@ -27,6 +29,9 @@ function recentlyHandled(id: string): boolean {
 /** Always enabled, so the host is never asked for their enabled state. */
 const ALWAYS_ENABLED = new Set(["quit", "closeWindow", "checkUpdates", "shortcuts", "themeSystem", "themeLight", "themeDark"]);
 
+/** The items that still run while a sheet or dialog is open. Quit and Close Window ask the app, which waits for a running write. */
+const OPEN_DURING_DIALOGS = new Set(["quit", "closeWindow", "checkUpdates", "themeSystem", "themeLight", "themeDark"]);
+
 interface Tracked {
   item: { setEnabled(enabled: boolean): Promise<void> };
   check: { setChecked(checked: boolean): Promise<void> } | null;
@@ -43,7 +48,9 @@ export async function buildNativeMenu(host: MenuHost): Promise<{ refresh: () => 
   }
 
   function run(id: string): void {
-    if (!recentlyHandled(id)) host.run(id);
+    if (recentlyHandled(id)) return;
+    if (host.blocked() && !OPEN_DURING_DIALOGS.has(id)) return;
+    host.run(id);
   }
 
   async function command(id: string, text: string, accelerator?: string): Promise<MenuItem> {
@@ -68,7 +75,7 @@ export async function buildNativeMenu(host: MenuHost): Promise<{ refresh: () => 
         const focused = document.activeElement;
         if (focused instanceof Element && focused.matches("input,textarea,[contenteditable]")) {
           document.execCommand(id);
-        } else {
+        } else if (!host.blocked()) {
           host.run(id);
         }
       },
@@ -202,7 +209,8 @@ export async function buildNativeMenu(host: MenuHost): Promise<{ refresh: () => 
     async refresh() {
       for (const [id, entry] of tracked) {
         if (entry.watchEnabled) {
-          const enabled = host.enabled(id);
+          // Undo and Redo stay enabled so a focused text field keeps its own undo.
+          const enabled = (id === "undo" || id === "redo" || !host.blocked()) && host.enabled(id);
           if (enabled !== entry.enabled) {
             entry.enabled = enabled;
             await entry.item.setEnabled(enabled);

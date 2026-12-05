@@ -47,6 +47,7 @@ function host(overrides: Partial<MenuHost> = {}): MenuHost {
     run: vi.fn(),
     enabled: vi.fn(() => true),
     checked: vi.fn(() => false),
+    blocked: vi.fn(() => false),
     ...overrides,
   };
 }
@@ -179,5 +180,36 @@ describe("native menu refresh", () => {
     for (const id of ["quit", "closeWindow", "checkUpdates", "shortcuts", "themeSystem", "themeLight", "themeDark"]) {
       expect(asked).not.toContain(id);
     }
+  });
+});
+
+describe("native menu while a dialog is open", () => {
+  it("runs only quit, close window, update checks and themes", async () => {
+    const h = host({ blocked: vi.fn(() => true) });
+    await buildNativeMenu(h);
+    for (const id of ["open", "writeKeyboard", "cleanJournals", "palette", "shortcuts", "workspace1"]) {
+      itemById(id).options.action();
+    }
+    expect(h.run).not.toHaveBeenCalled();
+    for (const id of ["quit", "closeWindow", "themeDark"]) itemById(id).options.action();
+    expect(vi.mocked(h.run).mock.calls.map(([id]) => id)).toEqual(["quit", "closeWindow", "themeDark"]);
+  });
+
+  it("does not send Undo to the host outside a text field", async () => {
+    const h = host({ blocked: vi.fn(() => true) });
+    await buildNativeMenu(h);
+    (document.activeElement as HTMLElement | null)?.blur();
+    itemById("undo").options.action();
+    expect(h.run).not.toHaveBeenCalled();
+  });
+
+  it("disables the blocked items and leaves Undo and Redo to the host", async () => {
+    const h = host({ blocked: vi.fn(() => true) });
+    const built = await buildNativeMenu(h);
+    await built.refresh();
+    expect(itemById("save").setEnabled).toHaveBeenCalledWith(false);
+    expect(itemById("open").setEnabled).toHaveBeenCalledWith(false);
+    expect(itemById("undo").setEnabled).toHaveBeenCalledWith(true);
+    expect(itemById("redo").setEnabled).toHaveBeenCalledWith(true);
   });
 });

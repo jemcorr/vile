@@ -1106,6 +1106,7 @@
   const NEEDS_VIEW_IDS = new Set([...WORKSPACE_IDS, "nextRegion", "previousRegion", "goToLayer", "findKeycode"]);
   const THEME_MODES: Record<string, ThemeMode> = { themeSystem: "system", themeLight: "light", themeDark: "dark" };
   const menuHost: MenuHost = {
+    blocked: () => modalOpen(),
     run(id) {
       if (id === "quit" || id === "closeWindow") void requestClose();
       else if (WORKSPACE_IDS.has(id)) showWorkspace(Number(id.slice(-1)));
@@ -1136,7 +1137,7 @@
       .catch((error) => console.error("Could not build the native menu", error));
   });
   $effect(() => {
-    void [ui.view, ui.view?.revision, ui.selection.length, boardView, themeMode, inspectorCollapsed, canvasPanel, busy, updater.readyVersion, updater.autoChecks];
+    void [ui.view, ui.view?.revision, ui.selection.length, boardView, themeMode, inspectorCollapsed, canvasPanel, busy, updater.readyVersion, updater.autoChecks, menu, layerAction, review, unsaved, rename, picker, applying, cleaningJournals, showingShortcuts, ui.mode];
     if (!nativeMenu) return;
     nativeMenu.refresh().catch((error) => console.error("Could not refresh the native menu", error));
   });
