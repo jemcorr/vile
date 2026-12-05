@@ -145,8 +145,10 @@ pub enum DeviceCommand {
     },
     /// Write back every field an earlier apply's journal planned, as its
     /// backup holds it, even after a write cut off mid-way. Fields the
-    /// journal did not plan keep what the keyboard holds. Without
-    /// --approve, prints the plan and its digest and sends no write
+    /// journal did not plan keep what the keyboard holds. vile cannot tell
+    /// two keyboards with the same firmware apart, so pass the --path of the
+    /// keyboard the journal came from. Without --approve, prints the plan and
+    /// its digest and sends no write
     Restore {
         /// The journal directory of the apply to undo
         #[arg(long, value_name = "DIR")]

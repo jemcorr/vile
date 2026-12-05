@@ -544,7 +544,9 @@ fn a_restore_on_another_keyboard_is_refused() {
     .unwrap();
     let digest = reviewed.review().digest.clone();
     reviewed.approve(&digest, &journal, &mut |_| {}).unwrap();
-    // A second simulator: its serial differs, as another board's would.
+    // A second simulator. The simulator gives each keyboard its own serial;
+    // real Vial boards all report `vial:f64c2b3c`, so two boards with one
+    // firmware are not told apart (see `vile device restore --help`).
     let other = keyboard(&fixture());
     let mut two = SimBackend::new();
     two.add(keyboard(&fixture()));
