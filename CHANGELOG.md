@@ -1,6 +1,11 @@
 # Changelog
 
-## [Unreleased]
+## [0.6.0] - 2026-12-04
+
+vile can be driven from the keyboard: every area of the window, every list
+and every menu is reachable without the mouse, and macOS gets a native menu
+bar. Checked in the native macOS app; Windows and Linux are covered by tests
+only.
 
 ### Added
 
