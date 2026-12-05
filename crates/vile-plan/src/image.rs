@@ -593,6 +593,15 @@ impl Image {
                     buffer.resize(shape.macro_buffer_size, 0);
                     out.insert(Field::Macros, Value::Bytes(buffer));
                 }
+            } else if stored.last().is_some_and(|flag| *flag != 0) {
+                // A write that stopped before its last step left the validity
+                // byte set, so the firmware plays no macro (dynamic_keymap.c
+                // 250-256). The macros already match: clear only that byte.
+                let mut buffer = stored.clone();
+                if let Some(flag) = buffer.last_mut() {
+                    *flag = 0;
+                }
+                out.insert(Field::Macros, Value::Bytes(buffer));
             }
         }
 

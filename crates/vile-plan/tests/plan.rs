@@ -386,3 +386,25 @@ fn a_new_hid_path_after_a_replug_is_the_same_keyboard() {
     assert_eq!(after.digest(), before.digest());
     assert!(after.approve(&before.digest()).is_ok());
 }
+
+#[test]
+fn a_set_validity_byte_under_equal_macros_plans_clearing_it() {
+    let doc = fixture();
+    let mut kb = keyboard(&doc);
+    let flag = kb.state().macros.len() - 1;
+    kb.state_mut().macros[flag] = 0xFF;
+    let snap = snapshot(kb);
+    let p = plan(&snap, Staged::Document(&doc), &snap, &none()).unwrap();
+    let steps: Vec<_> = p
+        .steps
+        .iter()
+        .filter(|s| s.op.field == Field::Macros)
+        .collect();
+    assert_eq!(steps.len(), 1, "{}", p.review());
+    let (Value::Bytes(from), Value::Bytes(to)) = (&steps[0].op.from, &steps[0].op.to) else {
+        panic!("not a buffer step");
+    };
+    assert_eq!(from[flag], 0xFF);
+    assert_eq!(to[flag], 0);
+    assert_eq!(from[..flag], to[..flag]);
+}
