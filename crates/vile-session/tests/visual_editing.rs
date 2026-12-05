@@ -153,7 +153,12 @@ fn wrong_uid_sidecar_is_ignored_and_external_changes_are_protected() {
     let view = Session::new().open_path(&path).unwrap();
     assert!(view.names.layers.is_empty());
     assert!(view.warnings.iter().any(|w| w.contains("sidecar")));
-    assert!(session.save().unwrap_err().contains("changed on disk"));
+    let error = session.save().unwrap_err();
+    assert!(error.contains("changed on disk"), "{error}");
+    assert!(
+        error.contains("open it again or save it under another name"),
+        "{error}"
+    );
     std::fs::remove_file(&path).unwrap();
     assert!(session.save().is_err());
 }

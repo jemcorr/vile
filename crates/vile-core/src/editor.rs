@@ -43,7 +43,7 @@ pub enum DiffBase {
 pub enum SaveError {
     #[error("no file path; use save as")]
     NoPath,
-    #[error("{0} changed on disk since it was opened; reload it or save it under another name")]
+    #[error("{0} changed on disk since it was opened; open it again or save it under another name")]
     ChangedOnDisk(String),
     #[error("refusing to save: the serialized file does not load back identically (bug in vile)")]
     SelfCheck,
