@@ -3,6 +3,7 @@ import type { KeyLike } from "./keymap";
 import {
   KEY_HINTS,
   SHORTCUT_LIST,
+  acceleratorFor,
   formatShortcut,
   matchShortcut,
   shortcut,
@@ -103,5 +104,18 @@ describe("key hints", () => {
         expect(text).not.toMatch(/\bF\d+\b/);
       }
     }
+  });
+});
+
+describe("acceleratorFor", () => {
+  it("gives the first mac combo as a Tauri accelerator", () => {
+    expect(acceleratorFor("saveAs")).toBe("CmdOrCtrl+Shift+S");
+    expect(acceleratorFor("nextRegion")).toBe("Ctrl+Tab");
+    expect(acceleratorFor("workspace3")).toBe("CmdOrCtrl+3");
+    expect(acceleratorFor("zoomOut")).toBe("CmdOrCtrl+-");
+  });
+
+  it("returns null for an unknown id", () => {
+    expect(acceleratorFor("noSuchShortcut")).toBeNull();
   });
 });

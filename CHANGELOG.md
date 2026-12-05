@@ -31,6 +31,16 @@
 - ⌘/ (Ctrl+/) or "Help: keyboard shortcuts" in the palette opens a sheet
   listing every shortcut for your platform, with a filter field. The palette
   footer shows how to open it.
+- On macOS, vile has its own menu bar: File, Edit, View, Go, Window and Help
+  list every command with its shortcut, and items that cannot run are
+  greyed out.
+
+### Changed
+
+- Focus rings are drawn on the control's own border instead of as a second
+  ring outside it (`c5308a5`).
+- In windows narrower than 900 px, the workspace switcher keeps its content
+  width instead of stretching across the window (`a29b345`).
 
 ### Fixed
 

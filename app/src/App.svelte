@@ -10,6 +10,7 @@
   import { actionFor, isMacPlatform, layerTabName, type Action } from "./lib/keymap";
   import { cycle, entryPoint, mainRegion, regionElements, regionOf, type Focusable, type RegionId } from "./lib/regions";
   import { formatShortcut, matchShortcut, platformOf } from "./lib/shortcuts";
+  import { buildNativeMenu, markHandled, type MenuHost } from "./lib/native-menu";
   import { nextStep, readZoom, writeZoom, type ZoomSetting } from "./lib/zoom";
   import { keyboardRange, matrixRange } from "./lib/range";
   import { COMMANDS, commandReason } from "./lib/palette";
@@ -1064,6 +1065,47 @@
       || ui.mode === "insert" || ui.mode === "palette"
       || document.querySelector('[aria-modal="true"]') !== null;
   }
+  // The native menu exists on macOS inside Tauri only. It is built once and refreshed as the state it reads changes.
+  const runsInTauri = "__TAURI_INTERNALS__" in window;
+  let nativeMenu: { refresh: () => Promise<void> } | null = $state.raw(null);
+  const WORKSPACE_IDS = new Set(["workspace1", "workspace2", "workspace3", "workspace4", "workspace5", "workspace6"]);
+  const NEEDS_VIEW_IDS = new Set([...WORKSPACE_IDS, "nextRegion", "previousRegion", "goToLayer", "findKeycode"]);
+  const THEME_MODES: Record<string, ThemeMode> = { themeSystem: "system", themeLight: "light", themeDark: "dark" };
+  const menuHost: MenuHost = {
+    run(id) {
+      if (id === "quit" || id === "closeWindow") void requestClose();
+      else if (WORKSPACE_IDS.has(id)) showWorkspace(Number(id.slice(-1)));
+      else if (id === "nextRegion") focusRegion(1);
+      else if (id === "previousRegion") focusRegion(-1);
+      // Without a layer number the palette's layer stage asks for one.
+      else if (id === "palette" || id === "goToLayer") ui.mode = "palette";
+      else if (id === "shortcuts") showingShortcuts = true;
+      else void command(id);
+    },
+    enabled(id) {
+      if (id === "palette") return true;
+      if (NEEDS_VIEW_IDS.has(id)) return !!ui.view;
+      return !reason(id);
+    },
+    checked(id) {
+      if (id === "viewKeyboard") return boardView === "keyboard";
+      if (id === "viewMatrix") return boardView === "matrix";
+      return THEME_MODES[id] === themeMode;
+    },
+  };
+  onMount(() => {
+    if (!runsInTauri || !isMacPlatform(navigator.platform)) return;
+    buildNativeMenu(menuHost)
+      .then((built) => {
+        nativeMenu = built;
+      })
+      .catch((error) => console.error("Could not build the native menu", error));
+  });
+  $effect(() => {
+    void [ui.view, ui.view?.revision, ui.selection.length, boardView, themeMode, inspectorCollapsed, canvasPanel, busy, updater.readyVersion, updater.autoChecks];
+    if (!nativeMenu) return;
+    nativeMenu.refresh().catch((error) => console.error("Could not refresh the native menu", error));
+  });
   function onkeydown(e: KeyboardEvent): void {
     if (canvasPanel && e.key.startsWith("Arrow")) return;
     if (e.key === "Escape" && (canvasBoardMenu)) { e.preventDefault();  canvasBoardMenu = false; return; }
@@ -1074,6 +1116,7 @@
     }
     if (review && matchShortcut(e, ["save"], platformOf(navigator.platform)) === "save") {
       e.preventDefault();
+      markHandled("save");
       void confirmSave();
       return;
     }
@@ -1082,12 +1125,14 @@
     // Find works from text fields too. Its default (the WebView find bar) is suppressed here.
     if (ui.view && matchShortcut(e, ["findKeycode"], p) === "findKeycode") {
       e.preventDefault();
+      markHandled("findKeycode");
       void command("findKeycode");
       return;
     }
     // Works without a layout. The sheet's own handler closes it on the same key.
     if (matchShortcut(e, ["shortcuts"], p) === "shortcuts") {
       e.preventDefault();
+      markHandled("shortcuts");
       showingShortcuts = true;
       return;
     }
@@ -1098,6 +1143,7 @@
     );
     if (regionKey && ui.view) {
       e.preventDefault();
+      markHandled(regionKey);
       if (regionKey === "nextRegion") focusRegion(1);
       else if (regionKey === "previousRegion") focusRegion(-1);
       else showWorkspace(Number(regionKey.slice(-1)));
@@ -1112,6 +1158,7 @@
     ) {
       // Also blocks the WebView reload that Ctrl+R would start.
       e.preventDefault();
+      markHandled("renameLayer");
       void command("renameLayer");
       return;
     }
@@ -1123,6 +1170,7 @@
       !(e.target instanceof Element && e.target.closest("input,textarea,select,[contenteditable]"))
     ) {
       e.preventDefault();
+      markHandled("selectAll");
       const keys = boardView === "matrix" ? matrixKeys : ui.view.board?.keys ?? [];
       ui.selection = keys.map((key) => key.id);
       if (!ui.cursor) ui.anchor = keys[0]?.id ?? null;
@@ -1165,6 +1213,7 @@
     if (!action) return;
     e.preventDefault();
     if (action.kind === "zoomIn" || action.kind === "zoomOut" || action.kind === "zoomFit") {
+      markHandled(action.kind);
       if (!canvasPanel) setZoom(action.kind === "zoomFit" ? "fit" : nextStep(boardScale, action.kind === "zoomIn" ? 1 : -1));
       return;
     }
@@ -1191,6 +1240,7 @@
       return;
     }
     if (action.kind === "palette") {
+      markHandled("palette");
       ui.mode = "palette";
       return;
     }
@@ -1211,7 +1261,10 @@
       clear: "clearKeys",
     };
     const id = map[action.kind];
-    if (id) void command(id);
+    if (id) {
+      markHandled(id);
+      void command(id);
+    }
   }
   function dismissInteraction(clearSelection: boolean): boolean {
     const hadTransient = !!(

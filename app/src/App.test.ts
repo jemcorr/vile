@@ -36,6 +36,20 @@ vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect()
 vi.mock("./lib/layer-export", () => ({ renderLayerSheet: renderSheet }));
 vi.mock("./lib/api", () => ({ api: fake, errorText: (e: unknown) => String(e) }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: () => Promise.resolve(() => {}) }));
+// The native menu is only built inside Tauri. jsdom has no Tauri runtime, so the constructors must stay unused.
+const menuApi = vi.hoisted(() => {
+  const ctor = () => ({
+    new: vi.fn(async () => ({
+      setAsAppMenu: vi.fn(async () => null),
+      setEnabled: vi.fn(async () => undefined),
+      setChecked: vi.fn(async () => undefined),
+      setAsWindowsMenuForNSApp: vi.fn(async () => undefined),
+      setAsHelpMenuForNSApp: vi.fn(async () => undefined),
+    })),
+  });
+  return { Menu: ctor(), Submenu: ctor(), MenuItem: ctor(), CheckMenuItem: ctor(), PredefinedMenuItem: ctor() };
+});
+vi.mock("@tauri-apps/api/menu", () => menuApi);
 let app: ReturnType<typeof mount> | undefined;
 async function settle() {
   for (let i = 0; i < 5; i++) {
@@ -1967,5 +1981,18 @@ describe("keyboard shortcuts sheet", () => {
     await settle();
     await runCommand("Help: keyboard shortcuts");
     expect(document.querySelector(".shortcuts-sheet")).not.toBeNull();
+  });
+});
+
+describe("native menu", () => {
+  it("builds no menu outside Tauri, even on macOS", async () => {
+    const platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+    try {
+      app = mount(App, { target: document.body });
+      await settle();
+      expect(menuApi.Menu.new).not.toHaveBeenCalled();
+    } finally {
+      platform.mockRestore();
+    }
   });
 });

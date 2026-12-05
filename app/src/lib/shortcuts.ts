@@ -361,3 +361,19 @@ export const KEY_HINTS: KeyHint[] = [
   { scope: "dialog", label: "Close", keys: { mac: "Escape", other: "Escape" } },
   { scope: "global", label: "Move inside a group", keys: { mac: "Arrows, Home, End", other: "Arrows, Home, End" } },
 ];
+
+/**
+ * The Tauri accelerator for a shortcut's first mac combo, or null when it has none.
+ * Single letters are uppercased. Other keys (digits, `=`, `-`, `/`, `Tab`, `Enter`) pass through.
+ */
+export function acceleratorFor(id: string): string | null {
+  const combo = SHORTCUT_LIST.find((entry) => entry.id === id)?.mac[0];
+  if (!combo) return null;
+  const parts: string[] = [];
+  if (combo.primary) parts.push("CmdOrCtrl");
+  if (combo.ctrl) parts.push("Ctrl");
+  if (combo.alt) parts.push("Alt");
+  if (combo.shift) parts.push("Shift");
+  parts.push(/^[a-z]$/i.test(combo.key) ? combo.key.toUpperCase() : combo.key);
+  return parts.join("+");
+}
