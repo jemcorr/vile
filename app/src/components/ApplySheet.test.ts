@@ -18,7 +18,7 @@ vi.mock("@tauri-apps/api/event", () => ({
 }));
 
 let mounted: ReturnType<typeof mount> | undefined;
-const props = { ondone: vi.fn(), onpick: vi.fn(), oncancel: vi.fn(), onwriting: vi.fn() };
+const props = { ondone: vi.fn(), onpick: vi.fn(), oncancel: vi.fn(), onwriting: vi.fn(), onretry: vi.fn() };
 async function settle() {
   for (let i = 0; i < 6; i++) {
     await Promise.resolve();
@@ -330,11 +330,10 @@ describe("ApplySheet", () => {
     expect(text()).toContain(title);
     expect(text()).toContain(`cli message for ${kind}`);
     expect(text()).toContain(step);
-    fake.api.applyReview.mockResolvedValue(review());
     button(action).click();
     await settle();
     if (kind === "other_keyboard") expect(props.onpick).toHaveBeenCalled();
-    else expect(text()).toContain("Write 3 changes");
+    else expect(props.onretry).toHaveBeenCalled();
   });
 
   it("asks for a replug after a timed-out unlock", async () => {

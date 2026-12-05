@@ -1552,10 +1552,11 @@ describe("keyboard reads", () => {
     fake.applyReview.mockResolvedValue(writeReview);
     fake.applyApprove.mockResolvedValue(writeVerdict);
     fake.compareDevice.mockResolvedValue(fromKeyboard());
+    fake.listDevices.mockResolvedValue(devices);
     app = mount(App, { target: document.body });
     await settle();
     await runCommand("Write to keyboard…");
-    expect(fake.listDevices).not.toHaveBeenCalled();
+    expect(fake.listDevices).toHaveBeenCalledOnce();
     expect(fake.applyReview).toHaveBeenCalledWith("hid:2", null);
     button("Write 1 change").click();
     await settle();
@@ -1564,6 +1565,41 @@ describe("keyboard reads", () => {
     await settle();
     expect(fake.compareDevice).toHaveBeenCalledWith("hid:2");
     expect(document.querySelector(".apply-dialog")).toBeNull();
+  });
+
+  it("writes to the keyboard at its new path after a replug", async () => {
+    fake.getView.mockResolvedValue(fromKeyboard());
+    fake.listDevices.mockResolvedValue([corne("hid:7", "vial:f64c2b3c-7")]);
+    fake.applyReview.mockReturnValue(new Promise(() => {}));
+    app = mount(App, { target: document.body });
+    await settle();
+    await runCommand("Write to keyboard…");
+    expect(fake.applyReview).toHaveBeenCalledWith("hid:7", null);
+  });
+
+  it("asks which keyboard when its path is gone and two listed keyboards share its UID", async () => {
+    fake.getView.mockResolvedValue(fromKeyboard());
+    fake.listDevices.mockResolvedValue([devices[0], corne("hid:8", "vial:f64c2b3c-8")]);
+    app = mount(App, { target: document.body });
+    await settle();
+    await runCommand("Write to keyboard…");
+    expect(fake.applyReview).not.toHaveBeenCalled();
+    expect(document.querySelector(".picker-dialog")).not.toBeNull();
+  });
+
+  it("reviews again at the keyboard's new path after a replug", async () => {
+    fake.getView.mockResolvedValue(fromKeyboard());
+    fake.listDevices.mockResolvedValueOnce(devices).mockResolvedValue([corne("hid:7", "vial:f64c2b3c-7")]);
+    fake.applyReview
+      .mockRejectedValueOnce({ kind: "device", message: "No Vial keyboard at hid:2", counts: null, journal: null })
+      .mockReturnValue(new Promise(() => {}));
+    app = mount(App, { target: document.body });
+    await settle();
+    await runCommand("Write to keyboard…");
+    expect(document.body.textContent).toContain("The keyboard is not available");
+    button("Review again").click();
+    await settle();
+    expect(fake.applyReview).toHaveBeenLastCalledWith("hid:7", null);
   });
 
   it("does not close the window while a keyboard write runs", async () => {

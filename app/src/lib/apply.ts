@@ -7,6 +7,7 @@ import type {
   ApplyErrorKind,
   ApplyProgress,
   ApplySection,
+  DeviceDto,
   UnlockKey,
 } from "./types";
 
@@ -24,6 +25,17 @@ export const SECTION_NAMES: Record<ApplySection, string> = {
   "layout-options": "Layout options",
   macros: "Macros",
 };
+
+/**
+ * The listed keyboard to use: the one at `path`, else the only one with `uid`
+ * (macOS gives a replugged keyboard a new path). Null when neither is listed.
+ */
+export function findKeyboard(devices: DeviceDto[], path: string, uid: string | null): DeviceDto | null {
+  const atPath = devices.find((d) => d.path === path);
+  if (atPath) return atPath;
+  const same = uid === null ? [] : devices.filter((d) => d.uid === uid);
+  return same.length === 1 ? same[0]! : null;
+}
 
 /** An invoke rejection as an ApplyError; anything else is a device error. */
 export function asApplyError(e: unknown): ApplyError {

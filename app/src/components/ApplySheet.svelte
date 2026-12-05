@@ -33,9 +33,11 @@
     onpick: () => void;
     /** True while the approved write runs, false once it ends. */
     onwriting: (active: boolean) => void;
+    /** Review again. The app finds the keyboard again, at its new path after a replug, and opens a new sheet. */
+    onretry: () => void;
     oncancel: () => void;
   }
-  let { path, keyboardName, ondone, onpick, oncancel, onwriting }: Props = $props();
+  let { path, keyboardName, ondone, onpick, onretry, oncancel, onwriting }: Props = $props();
 
   type Phase = "reviewing" | "review" | "applying" | "done" | "failed";
   let phase = $state<Phase>("reviewing");
@@ -338,7 +340,7 @@
         {:else if canReviewAgain(error.kind)}<button
             class="primary"
             data-autofocus
-            onclick={() => void load(null)}>Review again</button
+            onclick={onretry}>Review again</button
           >{/if}
       </div>
     {/if}

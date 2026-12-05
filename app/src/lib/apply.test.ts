@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { asApplyError, foldProgress, newRun, unlockFraction } from "./apply";
+import { asApplyError, findKeyboard, foldProgress, newRun, unlockFraction } from "./apply";
+import type { DeviceDto } from "./types";
 
 describe("apply progress", () => {
   it("counts the unlock polls down and notices released keys", () => {
@@ -28,5 +29,33 @@ describe("apply progress", () => {
       counts: null,
       journal: null,
     });
+  });
+});
+
+describe("findKeyboard", () => {
+  const device = (path: string, uid: string | null): DeviceDto => ({
+    path,
+    vendorId: 0x4653,
+    productId: 0x0004,
+    product: "Corne v4",
+    serial: "vial:f64c2b3c",
+    uid,
+    vialProtocol: 6,
+    error: null,
+  });
+
+  it("keeps the keyboard at its path", () => {
+    const at = device("hid:2", "1");
+    expect(findKeyboard([device("hid:1", "1"), at], "hid:2", "1")).toBe(at);
+  });
+  it("finds the one keyboard with the UID at a new path", () => {
+    const moved = device("hid:7", "1");
+    expect(findKeyboard([device("hid:3", "2"), moved], "hid:2", "1")).toBe(moved);
+  });
+  it("finds nothing when two keyboards share the UID", () => {
+    expect(findKeyboard([device("hid:1", "1"), device("hid:7", "1")], "hid:2", "1")).toBeNull();
+  });
+  it("finds nothing without a UID", () => {
+    expect(findKeyboard([device("hid:7", null)], "hid:2", null)).toBeNull();
   });
 });

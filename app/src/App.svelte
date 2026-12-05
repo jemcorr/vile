@@ -17,7 +17,7 @@
   import { setFocusFallback } from "./lib/focus";
   import KeyboardPicker from "./components/KeyboardPicker.svelte";
   import ApplySheet from "./components/ApplySheet.svelte";
-  import { WRITE_RUNNING_TEXT } from "./lib/apply";
+  import { WRITE_RUNNING_TEXT, findKeyboard } from "./lib/apply";
   import { PANELS, type Panel } from "./lib/modes";
   import { comboOverlays } from "./lib/combos";
   import { changeCount, changeGroups, compareErrorText, type ChangeJump } from "./lib/changes";
@@ -736,6 +736,23 @@
       busy = false;
     }
   }
+  /** Opens the write sheet for the keyboard at `path`, or at its new path after a replug. Otherwise asks which keyboard. */
+  async function writeTo(path: string | null): Promise<void> {
+    if (path === null) {
+      picker = { mode: "apply", discard: false, error: "" };
+      return;
+    }
+    busy = true;
+    try {
+      const device = findKeyboard(await api.listDevices(), path, ui.view?.uid ?? null);
+      if (device) applying = { path: device.path, name: device.product || "the keyboard" };
+      else picker = { mode: "apply", discard: false, error: "" };
+    } catch (e) {
+      picker = { mode: "apply", discard: false, error: errorText(e) };
+    } finally {
+      busy = false;
+    }
+  }
   /** After a write, read the keyboard again so the diff shows what it holds now. */
   async function afterApply(): Promise<void> {
     if (!applying) return;
@@ -743,7 +760,12 @@
     applying = null;
     busy = true;
     try {
-      setView(await api.compareDevice(path));
+      const device = findKeyboard(await api.listDevices(), path, ui.view?.uid ?? null);
+      if (!device) {
+        picker = { mode: "compare", discard: false, error: "" };
+        return;
+      }
+      setView(await api.compareDevice(device.path));
       notify(`Read ${name} again after the write.`);
     } catch (e) {
       notify(`Could not read ${name} again: ${errorText(e)}`, true);
@@ -901,9 +923,7 @@
         notify("Apply or revert the macro draft before writing to the keyboard");
         return;
       }
-      const k = ui.view?.keyboard;
-      if (k) applying = { path: k.path, name: k.product || "the keyboard" };
-      else picker = { mode: "apply", discard: false, error: "" };
+      await writeTo(ui.view?.keyboard?.path ?? null);
       return;
     }
     if (id === "save" || id === "saveAs") {
@@ -1679,6 +1699,11 @@
     }}
     onwriting={(active) => (writing = active)}
     ondone={() => void afterApply()}
+    onretry={() => {
+      const path = applying?.path ?? null;
+      applying = null;
+      void writeTo(path);
+    }}
   />{/if}
 {#if picker}<KeyboardPicker
     mode={picker.mode}
