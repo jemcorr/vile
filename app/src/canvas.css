@@ -2083,7 +2083,8 @@ kbd {
     gap: var(--space-2);
   }
   .workspace-switcher {
-    flex: 1;
+    flex: 0 1 auto;
+    max-width: 100%;
     margin: 0;
   }
 }
