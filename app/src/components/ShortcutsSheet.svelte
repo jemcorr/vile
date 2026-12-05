@@ -1,5 +1,6 @@
 <script lang="ts">
   import { focusScope } from "../lib/focus";
+  import { markHandled } from "../lib/native-menu";
   import { KEY_HINTS, SHORTCUT_LIST, formatCombo, matchShortcut, platformOf, type Scope } from "../lib/shortcuts";
 
   interface Props {
@@ -63,6 +64,7 @@
       e.preventDefault();
       // Stop here so the window handler does not reopen the sheet in the same key press.
       e.stopPropagation();
+      markHandled("shortcuts");
       oncancel();
     }
   }

@@ -9,7 +9,8 @@
   import { ui } from "../lib/state.svelte";
   import { updateReason } from "../lib/updater.svelte";
   import { focusScope } from "../lib/focus";
-  import { formatShortcut } from "../lib/shortcuts";
+  import { formatShortcut, matchShortcut, platformOf } from "../lib/shortcuts";
+  import { markHandled } from "../lib/native-menu";
 
   interface Props {
     layerCount: number;
@@ -74,6 +75,14 @@
   }
 
   function keydown(e: KeyboardEvent): void {
+    // The shortcut that opened the palette closes it.
+    if (matchShortcut(e, ["palette"], platformOf(navigator.platform))) {
+      e.preventDefault();
+      e.stopPropagation();
+      markHandled("palette");
+      onclose();
+      return;
+    }
     if (e.key === "Escape") {
       e.preventDefault();
       onclose();

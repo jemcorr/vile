@@ -1788,6 +1788,18 @@ describe("regions", () => {
     expect(document.querySelector('[aria-modal="true"]')).not.toBeNull();
   });
 
+  it("Ctrl+R again closes the rename dialog", async () => {
+    await mountKeymap();
+    keyEl("r0c0").focus();
+    press({ key: "r", ctrlKey: true });
+    await settle();
+    const dialog = document.querySelector<HTMLElement>('[aria-modal="true"]')!;
+    expect(dialog).not.toBeNull();
+    press({ key: "r", ctrlKey: true }, document.activeElement as HTMLElement);
+    await settle();
+    expect(document.querySelector('[aria-modal="true"]')).toBeNull();
+  });
+
   it("ArrowRight on the Keymap tab opens Combos", async () => {
     await mountKeymap();
     button("Keymap").focus();

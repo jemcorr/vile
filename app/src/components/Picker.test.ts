@@ -219,6 +219,16 @@ describe("picker keyboard", () => {
     expect(document.activeElement).toBe(outside);
   });
 
+  it("closes the search popup when canvas-find-keycode fires again", async () => {
+    await picker(undefined, false);
+    window.dispatchEvent(new Event("canvas-find-keycode"));
+    await settle();
+    expect(document.querySelector('[data-picker-open="true"]')).not.toBeNull();
+    window.dispatchEvent(new Event("canvas-find-keycode"));
+    await settle();
+    expect(document.querySelector('[data-picker-open="true"]')).toBeNull();
+  });
+
   it("walks a browsed category with arrows and picks the second tile in DOM order", async () => {
     const { choose, key } = await picker();
     const tiles = [...document.querySelectorAll<HTMLElement>(".results .tile")].map(

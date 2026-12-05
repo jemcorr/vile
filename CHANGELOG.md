@@ -46,6 +46,8 @@ only.
   ring outside it (`c5308a5`).
 - In windows narrower than 900 px, the workspace switcher keeps its content
   width instead of stretching across the window (`a29b345`).
+- Pressing ⌘K, ⌘F, ⌘/ or ⌘R again closes the palette, keycode search,
+  shortcut sheet or rename dialog it opened.
 
 ### Fixed
 

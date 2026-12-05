@@ -128,3 +128,15 @@ it("shows the shortcut help hint in the footer", async () => {
   expect(footer?.textContent).toContain("All shortcuts");
   expect(footer?.textContent).toContain(formatShortcut("shortcuts", navigator.platform));
 });
+
+it("closes when its own shortcut is pressed again", async () => {
+  const { onrun, onclose } = mountPalette();
+  await tick();
+  const input = document.querySelector<HTMLInputElement>('input[aria-label="command"]')!;
+  input.dispatchEvent(
+    new KeyboardEvent("keydown", { key: "k", ctrlKey: true, bubbles: true, cancelable: true }),
+  );
+  await tick();
+  expect(onclose).toHaveBeenCalledTimes(1);
+  expect(onrun).not.toHaveBeenCalled();
+});

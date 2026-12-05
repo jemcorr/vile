@@ -114,9 +114,9 @@
   onMount(() => {
     const open = () => void showPicker('Basic', floatingRoot.querySelector('button[data-category="Basic"]')!);
     const findKeycode = () => {
+      // The shortcut that opened the search closes it.
       if (floatingOpen && floatingSearching) {
-        searchInput?.focus();
-        searchInput?.select();
+        hidePicker(true);
         return;
       }
       const active = document.activeElement;

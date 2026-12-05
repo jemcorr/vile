@@ -1724,6 +1724,15 @@
       tabindex="-1"
       use:focusScope={() => (rename = null)}
       aria-label="Name item"
+      onkeydown={(e) => {
+        // The shortcut that opened a layer rename closes it.
+        if (rename?.kind === "layer" && matchShortcut(e, ["renameLayer"], platformOf(navigator.platform))) {
+          e.preventDefault();
+          e.stopPropagation();
+          markHandled("renameLayer");
+          rename = null;
+        }
+      }}
     >
       <form
         class="rename-form"
