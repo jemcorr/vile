@@ -1,5 +1,24 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+
+- Closing the window, quitting or restarting for an update waits while a
+  write to the keyboard runs, instead of cutting it off.
+- After a replug, Write to keyboard, Review again and the read after a write
+  find the keyboard again by its UID instead of using its old connection.
+- A macro write cut off before its last step left every macro disabled, and
+  writing the same layout again changed nothing. Writing it again now clears
+  the leftover byte, and reading such a keyboard warns about it.
+- The macOS menu bar no longer runs commands behind an open sheet or dialog.
+- Write errors and the journal sheet say what a journal holds instead of
+  pointing to a runbook, the CLI or an undo the app does not have. A file
+  changed on disk asks you to open it again.
+- A write that stops on a journal error keeps what was sent and reports a
+  failed relock first.
+- The README and CLI help describe keyboard writes.
+
 ## [0.6.0] - 2026-12-04
 
 vile can be driven from the keyboard: every area of the window, every list
