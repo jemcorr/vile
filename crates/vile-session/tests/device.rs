@@ -232,3 +232,25 @@ fn a_keyboard_layout_written_back_has_nothing_pending() {
     assert!(v.diff.is_empty(), "{:?}", v.diff);
     assert!(!v.dirty, "the keyboard holds every edit");
 }
+
+#[test]
+fn a_keyboard_whose_macro_buffer_is_marked_unfinished_says_so() {
+    let keyboard = owner();
+    {
+        let mut kb = keyboard.lock().unwrap();
+        let macros = &mut kb.state_mut().macros;
+        let flag = macros.len() - 1;
+        macros[flag] = 0xFF;
+    }
+    let mut backend = SimBackend::new();
+    let path = backend.add(keyboard.clone());
+    let mut s = Session::new();
+    let v = s.open_device_read(read(&mut backend, &path)).unwrap();
+    assert!(
+        v.warnings
+            .iter()
+            .any(|w| w.starts_with("The keyboard plays no macro")),
+        "{:?}",
+        v.warnings
+    );
+}

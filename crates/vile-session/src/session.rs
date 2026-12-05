@@ -330,6 +330,7 @@ impl Session {
         self.macro_capacity = capability_value(&snapshot.capabilities.macro_buffer_size);
         self.geometry_source = source;
         self.keyboard = Some(keyboard);
+        warnings.extend(macro_buffer_warning(&snapshot));
         warnings.extend(self.store_definition(&snapshot));
         self.warnings = warnings;
         self.view_result()
@@ -360,6 +361,7 @@ impl Session {
         }
         self.revision += 1;
         self.keyboard = Some(keyboard);
+        warnings.extend(macro_buffer_warning(&snapshot));
         warnings.extend(self.store_definition(&snapshot));
         self.warnings = warnings;
         self.view_result()
@@ -461,6 +463,19 @@ fn baseline(read: DeviceRead) -> Result<(Snapshot, KeyboardDto), String> {
 fn capability_value<T: Copy + Into<u64>>(capability: &Capability<T>) -> Option<usize> {
     match capability {
         Capability::Present(value) => usize::try_from((*value).into()).ok(),
+        _ => None,
+    }
+}
+
+/// A warning when the keyboard's macro buffer ends in a nonzero validity
+/// byte: the firmware then plays no macro.
+fn macro_buffer_warning(snapshot: &Snapshot) -> Option<String> {
+    match snapshot.domains.get(&vile_device::Domain::Macros) {
+        Some(vile_device::DomainRead::Read { raw })
+            if raw.last().is_some_and(|flag| *flag != 0) =>
+        {
+            Some("The keyboard plays no macro: its macro buffer is marked as unfinished. Write the layout to the keyboard again to clear it".into())
+        }
         _ => None,
     }
 }
