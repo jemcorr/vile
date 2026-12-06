@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+
+- ⌘⇧O (Ctrl+Shift+O) opens a layout from a connected keyboard.
+
 ## [0.7.0] - 2026-12-05
 
 Writes to the keyboard are harder to break and easier to recover from.

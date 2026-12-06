@@ -44,6 +44,14 @@ export const SHORTCUT_LIST: Shortcut[] = [
     other: [{ key: "o", primary: true }],
   },
   {
+    id: "openKeyboard",
+    label: "Open from keyboard…",
+    scope: "global",
+    inText: true,
+    mac: [{ key: "o", primary: true, shift: true }],
+    other: [{ key: "o", primary: true, shift: true }],
+  },
+  {
     id: "save",
     label: "Save",
     scope: "global",

@@ -150,6 +150,22 @@ describe("save as and redo", () => {
     });
   });
 
+  it("maps Shift+Cmd+O to Open from keyboard and Cmd+O to Open on macOS", () => {
+    expect(resolveAction("normal", key("O", { metaKey: true, shiftKey: true }), "MacIntel")).toEqual({
+      kind: "openKeyboard",
+    });
+    expect(resolveAction("normal", key("o", { metaKey: true }), "MacIntel")).toEqual({ kind: "open" });
+  });
+
+  it("maps Ctrl+Shift+O to Open from keyboard on Windows and Linux", () => {
+    expect(resolveAction("normal", key("O", { ctrlKey: true, shiftKey: true }), "Win32")).toEqual({
+      kind: "openKeyboard",
+    });
+    expect(resolveAction("normal", key("O", { ctrlKey: true, shiftKey: true }), "Linux x86_64")).toEqual({
+      kind: "openKeyboard",
+    });
+  });
+
   it("ignores Cmd+Y on macOS and maps Ctrl+Y to redo on Windows and Linux", () => {
     expect(resolveAction("normal", key("y", { metaKey: true }), "MacIntel")).toBeNull();
     expect(resolveAction("normal", key("y", { ctrlKey: true }), "Win32")).toEqual({ kind: "redo" });

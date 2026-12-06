@@ -1239,7 +1239,7 @@
         control &&
         !target.closest("[data-key-id]") &&
         !e.key.startsWith("Arrow") &&
-        !matchShortcut(e, ["open", "save", "saveAs", "undo", "redo", "palette", "zoomIn", "zoomOut", "zoomFit"], p)
+        !matchShortcut(e, ["open", "openKeyboard", "save", "saveAs", "undo", "redo", "palette", "zoomIn", "zoomOut", "zoomFit"], p)
       )
         return;
     }
@@ -1285,6 +1285,7 @@
     }
     const map: Partial<Record<Action["kind"], string>> = {
       open: "open",
+      openKeyboard: "openKeyboard",
       save: "save",
       saveAs: "saveAs",
       undo: "undo",

@@ -43,6 +43,7 @@ export type Action =
   | { kind: "save" }
   | { kind: "saveAs" }
   | { kind: "open" }
+  | { kind: "openKeyboard" }
   | { kind: "zoomIn" }
   | { kind: "zoomOut" }
   | { kind: "zoomFit" };
@@ -50,6 +51,7 @@ export type Action =
 /** Shortcut id (from lib/shortcuts.ts) to the action it runs. */
 const PRIMARY_ACTIONS: Record<string, Action> = {
   open: { kind: "open" },
+  openKeyboard: { kind: "openKeyboard" },
   save: { kind: "save" },
   saveAs: { kind: "saveAs" },
   undo: { kind: "undo" },
