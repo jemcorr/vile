@@ -2125,3 +2125,19 @@ describe("macro key caption on the board", () => {
     expect(boardKey("r0c1").querySelector("text.slot-caption")).toBeNull();
   });
 });
+
+describe("macro key in the inspector", () => {
+  it("shows the macro's actions and opens it in the Macros editor", async () => {
+    fake.getView.mockResolvedValue(macroBoardView());
+    app = mount(App, { target: document.body });
+    await settle();
+    ui.selection = ["r0c0"];
+    ui.cursor = "r0c0";
+    await settle();
+    expect(document.querySelector(".inspector .slot-contents")?.textContent).toBe("A");
+    document.querySelector<HTMLButtonElement>('.inspector button[aria-label="Edit macro 0"]')!.click();
+    await settle();
+    expect(ui.panel).toBe("macros");
+    expect(document.querySelector('[aria-label="Editing macro M0"]')).not.toBeNull();
+  });
+});

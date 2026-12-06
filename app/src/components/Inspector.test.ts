@@ -3,7 +3,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { mount, tick, unmount } from "svelte";
 import Inspector from "./Inspector.svelte";
 import Modifiers from "./Modifiers.svelte";
-import type { KeycodeView } from "../lib/types";
+import type { KeycodeView, ViewModel } from "../lib/types";
+import { ui } from "../lib/state.svelte";
 
 const api = vi.hoisted(() => ({ keycodeView: vi.fn() }));
 vi.mock("../lib/api", () => ({ api, errorText: String }));
@@ -126,5 +127,94 @@ describe("Modifiers", () => {
     await settle();
     expect(group().getAttribute("tabindex")).toBe("0");
     expect(group().getAttribute("aria-label")).toBe(reason);
+  });
+});
+
+describe("Inspector slot contents", () => {
+  afterEach(() => {
+    ui.view = null;
+    ui.jump = null;
+  });
+  function slotKey(code: number): KeycodeView {
+    return {
+      code,
+      wire: `0x${code.toString(16)}`,
+      label: "slot",
+      description: "Slot key",
+      tooltip: "Plays a slot.",
+      category: "Macros",
+      parts: { kind: "tap", base: code, wrapMods: 0, hold: { kind: "none" } },
+    };
+  }
+  function slotView(): ViewModel {
+    return {
+      macros: [
+        {
+          index: 0,
+          actions: [
+            { kind: "down", keys: ["KC_LSFT"], text: "", delay: 0 },
+            { kind: "tap", keys: ["KC_A"], text: "", delay: 0 },
+            { kind: "text", keys: [], text: "hello", delay: 0 },
+            { kind: "delay", keys: [], text: "", delay: 50 },
+            { kind: "up", keys: ["KC_LSFT"], text: "", delay: 0 },
+          ],
+        },
+        { index: 1, actions: [] },
+      ],
+      tapDances: [{ index: 1, onTap: "KC_A", onHold: "KC_LCTL", onDoubleTap: "KC_NO", onTapHold: "KC_NO", tappingTerm: 200 }],
+      names: { layers: {}, macros: {}, combos: {} },
+      keycodes: {
+        "macro[0][0][1]": { label: "Shift" },
+        "macro[0][1][1]": { label: "A" },
+        "macro[0][4][1]": { label: "Shift" },
+        "tap_dance[1][0]": { label: "A" },
+        "tap_dance[1][1]": { label: "Ctrl" },
+      },
+    } as unknown as ViewModel;
+  }
+
+  it("shows every macro action and opens the macro in its editor", async () => {
+    ui.view = slotView();
+    const { target } = render([slotKey(0x7700)]);
+    await settle();
+    expect(target.querySelector(".slot-contents")?.textContent).toBe('↓Shift A "hello" 50 ms ↑Shift');
+    target.querySelector<HTMLButtonElement>('button[aria-label="Edit macro 0"]')!.click();
+    expect(ui.jump).toEqual({ kind: "slot", panel: "macros", index: 0 });
+  });
+
+  it("shows every set tap dance action and opens the tap dance in its editor", async () => {
+    ui.view = slotView();
+    const { target } = render([slotKey(0x5701)]);
+    await settle();
+    expect(target.querySelector(".slot-contents")?.textContent).toBe("Tap A · Hold Ctrl");
+    target.querySelector<HTMLButtonElement>('button[aria-label="Edit tap dance 1"]')!.click();
+    expect(ui.jump).toEqual({ kind: "slot", panel: "tapDances", index: 1 });
+  });
+
+  it("marks an empty slot and still offers to edit it", async () => {
+    ui.view = slotView();
+    const { target } = render([slotKey(0x7701)]);
+    await settle();
+    const contents = target.querySelector(".slot-contents")!;
+    expect(contents.textContent).toBe("Empty");
+    expect(contents.classList).toContain("empty");
+    expect(target.querySelector('button[aria-label="Edit macro 1"]')).not.toBeNull();
+  });
+
+  it("shows no slot section for other keys, several keys or a missing slot", async () => {
+    ui.view = slotView();
+    const { target } = render([basicKey()]);
+    await settle();
+    expect(target.querySelector(".slot-detail")).toBeNull();
+    await unmount(component!);
+    component = undefined;
+    const several = render([slotKey(0x7700), slotKey(0x7701)]);
+    await settle();
+    expect(several.target.querySelector(".slot-detail")).toBeNull();
+    await unmount(component!);
+    component = undefined;
+    const missing = render([slotKey(0x7705)]);
+    await settle();
+    expect(missing.target.querySelector(".slot-detail")).toBeNull();
   });
 });

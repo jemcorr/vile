@@ -4,6 +4,8 @@
   import { pointerDrop } from "../lib/pointer-drag.svelte";
   import Modifiers from "./Modifiers.svelte";
   import { roving } from "../lib/roving";
+  import { ui } from "../lib/state.svelte";
+  import { PANEL_OF, slotDetail } from "../lib/slots";
   let {
     keys,
     layerCount,
@@ -64,6 +66,10 @@
           : { kind: "none" };
     onpatch({ hold: value });
   }
+  const detail = $derived(keys.length === 1 ? slotDetail(ui.view, keys[0]!.code) : null);
+  function openSlot(): void {
+    if (detail) ui.jump = { kind: "slot", panel: PANEL_OF[detail.feature], index: detail.index };
+  }
   let holdGroup: HTMLElement | undefined = $state();
   let holdLayerGrid: HTMLElement | undefined = $state();
   let layerGrid: HTMLElement | undefined = $state();
@@ -73,6 +79,7 @@
   <h2 title={keys.length === 1 ? `${keys[0]!.tooltip}\n${keys[0]!.wire}` : undefined}>
     {keys.length === 1 ? keys[0]!.description : `${keys.length} keys selected`}
   </h2>
+  {#if detail}<div class="slot-detail"><p class="slot-contents" class:empty={!detail.full}>{detail.full || "Empty"}</p><button type="button" class="quiet-button" aria-label={`Edit ${detail.feature === "macro" ? "macro" : "tap dance"} ${detail.index}`} title={`Open ${detail.feature === "macro" ? "Macro" : "Tap dance"} ${detail.index} in its editor`} onclick={openSlot}>Edit</button></div>{/if}
   {#if keys.length === 1}<details class="keycode-details"><summary>Keycode details</summary><code class="raw">{keys[0]!.wire}</code><p>{keys[0]!.tooltip}</p></details>{/if}
   {#if taps}
     <div class="control">
@@ -182,6 +189,20 @@
     flex-wrap: wrap;
   }
   small {
+    color: var(--muted);
+  }
+  .slot-detail {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+  }
+  .slot-contents {
+    flex: 1;
+    margin: 0;
+    font-size: 12px;
+    overflow-wrap: anywhere;
+  }
+  .slot-contents.empty {
     color: var(--muted);
   }
 </style>
