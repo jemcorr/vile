@@ -1618,7 +1618,7 @@
       <h1>Edit your keyboard visually.</h1>
       <div class="empty-actions">
         <button onclick={() => void command("open")}>Open a Vial layout <kbd>{formatShortcut("open", navigator.platform)}</kbd></button>
-        <button onclick={() => void command("openKeyboard")}>Read a keyboard</button>
+        <button onclick={() => void command("openKeyboard")}>Read a keyboard <kbd>{formatShortcut("openKeyboard", navigator.platform)}</kbd></button>
       </div>
     </main>{/if}
   {#if ui.mode === "insert"}<div class="overlay">
