@@ -1,4 +1,4 @@
-import { enabledOf, firstUseJump, usesPhrase, usesOf } from "./slots";
+import { enabledOf, firstUseJump, fitCaption, slotDetail, slotOfCode, usesPhrase, usesOf } from "./slots";
 import { describe, expect, it } from "vitest";
 import {
   altRepeatSet,
@@ -81,6 +81,10 @@ describe("macros", () => {
     expect(macroText(macro, label)).toBe("↓Shift A \"hi\" 50 ms");
   });
 
+  it("reads every action when the limit allows", () => {
+    expect(macroParts(macro, label, 5)).toEqual(["↓Shift", "A", '"hi"', "50 ms", "↑KC_LSFT"]);
+  });
+
   it("prefers the macro name and hides an empty macro", () => {
     expect(macroText(macro, label, "Wake")).toBe("Wake");
     const empty = { index: 1, actions: [] };
@@ -93,6 +97,11 @@ describe("tap dances", () => {
   it("names the set actions and joins them with a middle dot", () => {
     const td = { index: 2, onTap: "KC_A", onHold: "KC_NO", onDoubleTap: "KC_B", onTapHold: "KC_NO", tappingTerm: 200 };
     expect(tapDanceText(td, label)).toBe("Tap A · Double tap B");
+  });
+
+  it("drops the action names in the bare form", () => {
+    const td = { index: 2, onTap: "KC_A", onHold: "KC_NO", onDoubleTap: "KC_B", onTapHold: "KC_NO", tappingTerm: 200 };
+    expect(tapDanceText(td, label, true)).toBe("A · B");
   });
 });
 
@@ -165,5 +174,90 @@ describe("slot uses, jumps and switches", () => {
     expect(enabledOf("keyOverride", { options: 7 })).toBe(false);
     expect(enabledOf("altRepeat", { options: 8 })).toBe(true);
     expect(enabledOf("combo", { options: 8 })).toBeUndefined();
+  });
+});
+
+describe("slot details for board keys", () => {
+  const actions = [
+    { kind: "down" as const, keys: ["KC_LSFT"], text: "", delay: 0 },
+    { kind: "tap" as const, keys: ["KC_A", "KC_NO"], text: "", delay: 0 },
+    { kind: "text" as const, keys: [], text: "hi", delay: 0 },
+    { kind: "delay" as const, keys: [], text: "", delay: 50 },
+    { kind: "up" as const, keys: ["KC_LSFT"], text: "", delay: 0 },
+  ];
+  const keycodes = Object.fromEntries(Object.entries(labels).map(([path, text]) => [path, { label: text }]));
+  const named = {
+    macros: [
+      { index: 0, actions: [] },
+      { index: 3, actions },
+    ],
+    tapDances: [{ index: 2, onTap: "KC_A", onHold: "KC_NO", onDoubleTap: "KC_B", onTapHold: "KC_NO", tappingTerm: 200 }],
+    names: { layers: {}, macros: { "3": "Wake" }, combos: {} },
+    keycodes,
+  } as unknown as ViewModel;
+  const unnamed = { ...named, names: { layers: {}, macros: {}, combos: {} } } as ViewModel;
+
+  it("maps macro and tap dance keycodes to their slots", () => {
+    expect(slotOfCode(0x7700)).toEqual({ feature: "macro", index: 0 });
+    expect(slotOfCode(0x77ff)).toEqual({ feature: "macro", index: 255 });
+    expect(slotOfCode(0x5702)).toEqual({ feature: "tapDance", index: 2 });
+    expect(slotOfCode(0x76ff)).toBeNull();
+    expect(slotOfCode(0x5800)).toBeNull();
+    expect(slotOfCode(4)).toBeNull();
+  });
+
+  it("gives a named macro its name, every action, and both on hover", () => {
+    expect(slotDetail(named, 0x7703)).toEqual({
+      feature: "macro",
+      index: 3,
+      short: "Wake",
+      full: '↓Shift A "hi" 50 ms ↑KC_LSFT',
+      hover: 'Wake: ↓Shift A "hi" 50 ms ↑KC_LSFT',
+    });
+  });
+
+  it("summarizes an unnamed macro from its first actions", () => {
+    expect(slotDetail(unnamed, 0x7703)).toEqual({
+      feature: "macro",
+      index: 3,
+      short: '↓Shift A "hi" 50 ms',
+      full: '↓Shift A "hi" 50 ms ↑KC_LSFT',
+      hover: '↓Shift A "hi" 50 ms ↑KC_LSFT',
+    });
+  });
+
+  it("gives an empty slot empty texts, even when named", () => {
+    const emptyNamed = { ...named, names: { layers: {}, macros: { "0": "Idle" }, combos: {} } } as ViewModel;
+    expect(slotDetail(emptyNamed, 0x7700)).toEqual({ feature: "macro", index: 0, short: "", full: "", hover: "" });
+  });
+
+  it("gives a tap dance its bare labels and its named actions", () => {
+    expect(slotDetail(named, 0x5702)).toEqual({
+      feature: "tapDance",
+      index: 2,
+      short: "A · B",
+      full: "Tap A · Double tap B",
+      hover: "Tap A · Double tap B",
+    });
+  });
+
+  it("puts two-line keycap labels on one line", () => {
+    const twoLine = { ...named, keycodes: { ...keycodes, "tap_dance[2][0]": { label: "Speed\n0" } } } as unknown as ViewModel;
+    expect(slotDetail(twoLine, 0x5702)?.short).toBe("Speed 0 · B");
+  });
+
+  it("has no detail for other keycodes, missing slots or no view", () => {
+    expect(slotDetail(named, 4)).toBeNull();
+    expect(slotDetail(named, 0x7705)).toBeNull();
+    expect(slotDetail(named, 0x5700)).toBeNull();
+    expect(slotDetail(null, 0x7700)).toBeNull();
+  });
+
+  it("cuts a caption to the limit with an ellipsis", () => {
+    expect(fitCaption("Wake", 9)).toBe("Wake");
+    expect(fitCaption("abcdefghi", 9)).toBe("abcdefghi");
+    expect(fitCaption("abcdefghij", 9)).toBe("abcdefgh…");
+    expect(fitCaption('↓Shift A "hi" 50 ms', 9)).toBe("↓Shift A…");
+    expect(fitCaption("A · Ctrl · B", 9)).toBe("A · Ctrl…");
   });
 });
