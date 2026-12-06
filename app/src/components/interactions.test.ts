@@ -524,4 +524,20 @@ describe("macro and tap dance keys on the board", () => {
     await slotBoard(false);
     expect(title("a")).toBe("Plays a slot. · M0");
   });
+
+  it("captions a key with the macro name or a cut summary, under the unchanged label", async () => {
+    await slotBoard();
+    const caption = (id: string) =>
+      document.querySelector(`[data-key-id="${id}"] text.slot-caption`)?.textContent ?? null;
+    expect(caption("a")).toBe("↓Shift A…");
+    expect(caption("b")).toBe("Wake");
+    expect(caption("c")).toBeNull();
+    expect(caption("d")).toBe("A · Ctrl");
+    expect(document.querySelector('[data-key-id="a"] text')?.textContent).toBe("M0");
+  });
+
+  it("draws no caption without slot details", async () => {
+    await slotBoard(false);
+    expect(document.querySelector("text.slot-caption")).toBeNull();
+  });
 });

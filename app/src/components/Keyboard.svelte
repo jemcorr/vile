@@ -2,7 +2,7 @@
   import { pointerDrag, pointerDrop } from "../lib/pointer-drag.svelte";
   import type { BoardKeyDto, KeyCellDto, KeycodeView } from "../lib/types";
   import { shortLabel } from "../lib/changes";
-  import type { SlotDetail } from "../lib/slots";
+  import { fitCaption, type SlotDetail } from "../lib/slots";
   import type { ComboOverlay } from "../lib/combos";
   import { bounds, hitKey, marqueeKeys, rotate, unrotate, type Point } from "../lib/interactions";
   import { matrixLabel, type GridPosition } from "../lib/matrix";
@@ -82,6 +82,12 @@
   }: Props = $props();
   const U = 60,
     GAP = 4;
+  /**
+   * Caption glyphs per 1u of key width, the ellipsis included. A 1u face is 56 units wide (U - GAP).
+   * The caption is 9px system sans, about 5.4 units per digit or capital, so 9 glyphs take about 49
+   * units and leave about 3.5 units each side.
+   */
+  const CAPTION_CHARS = 9;
   const box = $derived(bounds(keys));
   const content = $derived({ x: box.x * U, y: box.y * U, w: box.w * U + GAP, h: box.h * U + GAP });
   let size: Size = $state({ w: 0, h: 0 });
@@ -440,6 +446,7 @@
     {@const lines = (cell?.label ?? "").split("\n")}
     {@const hold = cell?.kind === "modTap" || cell?.kind === "layerTap"}
     {@const detail = cell ? detailOf(cell.code) : null}
+    {@const caption = detail?.short ? fitCaption(detail.short, Math.max(2, Math.floor(CAPTION_CHARS * k.w))) : ""}
     <g
       data-key-id={k.id}
       class={`key kind-${cell?.kind ?? "no"}`}
@@ -502,8 +509,9 @@
       {#each hold ? [...lines].reverse() : lines as line, li (li)}<text
           class:hold-line={hold && li === 0}
           x={(k.x + k.w / 2) * U + GAP / 2}
-          y={(k.y + k.h / 2) * U + GAP / 2 + (li - (lines.length - 1) / 2) * 17 + 5}>{line}</text
+          y={(k.y + k.h / 2) * U + GAP / 2 + (li - (lines.length - 1) / 2) * 17 + 5 - (caption ? 4 : 0)}>{line}</text
         >{/each}
+      {#if caption}<text class="slot-caption" x={(k.x + k.w / 2) * U + GAP / 2} y={(k.y + k.h) * U - 6}>{caption}</text>{/if}
       {#if matrix}<text class="matrix-label" x={k.x * U + GAP + 5} y={k.y * U + GAP + 12}>{matrixLabel({ row: k.row, col: k.col })}</text>{/if}
       {#if cell?.changed}<circle cx={(k.x + k.w) * U - 7} cy={k.y * U + 10} r="3" />{/if}
     </g>
@@ -559,6 +567,11 @@
   }
   .key text.hold-line {
     font-size: 10px;
+    fill: var(--muted);
+  }
+  .key text.slot-caption {
+    font-size: 9px;
+    font-weight: 450;
     fill: var(--muted);
   }
   .kind-trns {

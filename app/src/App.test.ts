@@ -2115,3 +2115,13 @@ describe("macro key hover on the board", () => {
     expect(boardKey("r0c0").querySelector("title")?.textContent).toBe("Play macro slot 0. · M0\nWake: A");
   });
 });
+
+describe("macro key caption on the board", () => {
+  it("shows the macro name under the key label", async () => {
+    fake.getView.mockResolvedValue(macroBoardView());
+    app = mount(App, { target: document.body });
+    await settle();
+    expect(boardKey("r0c0").querySelector("text.slot-caption")?.textContent).toBe("Wake");
+    expect(boardKey("r0c1").querySelector("text.slot-caption")).toBeNull();
+  });
+});
