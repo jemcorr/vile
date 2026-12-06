@@ -1,10 +1,13 @@
 # Changelog
 
-## [Unreleased]
+## [0.8.0] - 2026-12-06
 
 ### Added
 
 - ⌘⇧O (Ctrl+Shift+O) opens a layout from a connected keyboard.
+- Macro and tap dance keys on the Keymap board show what they play: a short
+  caption on the key, the full sequence on hover, and the slot's contents
+  with an Edit button in the inspector.
 
 ## [0.7.0] - 2026-12-05
 
