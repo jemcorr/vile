@@ -4,7 +4,8 @@ import { mount, unmount, tick } from "svelte";
 import KeycodeInput from "./KeycodeInput.svelte";
 import Keyboard from "./Keyboard.svelte";
 import { startPointerDrag, suppressDragClick } from "../lib/pointer-drag.svelte";
-import type { BoardKeyDto, KeyCellDto, KeycodeView, SearchHitDto } from "../lib/types";
+import type { BoardKeyDto, KeyCellDto, KeycodeView, SearchHitDto, ViewModel } from "../lib/types";
+import { slotDetail } from "../lib/slots";
 const mocks = vi.hoisted(() => ({ search: vi.fn(), resolve: vi.fn() }));
 vi.mock("../lib/api", () => ({
   api: { searchKeycodes: mocks.search, resolveKeycode: mocks.resolve },
@@ -439,5 +440,88 @@ describe("picker pointer dragging", () => {
     window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
     pointer(window, "pointerup", 150, 30);
     expect(assign).not.toHaveBeenCalled();
+  });
+});
+
+describe("macro and tap dance keys on the board", () => {
+  const slotKeys: BoardKeyDto[] = ["a", "b", "c", "d"].map((id, col) => ({ id, row: 0, col, x: col, y: 0, w: 1, h: 1 }));
+  // M0 (unnamed, five actions), M2 (named Wake), M1 (empty), TD1.
+  const slotCodes = [0x7700, 0x7702, 0x7701, 0x5701];
+  const slotCells: KeyCellDto[] = slotKeys.map((key, i) => {
+    const code = slotCodes[i]!;
+    const macro = code >= 0x7700;
+    const wire = macro ? `M${code - 0x7700}` : `TD(${code - 0x5700})`;
+    return {
+      id: key.id,
+      code,
+      wire,
+      label: macro ? `M${code - 0x7700}` : `TD${code - 0x5700}`,
+      kind: macro ? "macro" : "tapDance",
+      changed: false,
+      path: `layout[0][0][${key.col}]`,
+      description: wire,
+      tooltip: "Plays a slot.",
+      previous: wire,
+    };
+  });
+  const slotView = {
+    macros: [
+      {
+        index: 0,
+        actions: [
+          { kind: "down", keys: ["KC_LSFT"], text: "", delay: 0 },
+          { kind: "tap", keys: ["KC_A"], text: "", delay: 0 },
+          { kind: "text", keys: [], text: "hello", delay: 0 },
+          { kind: "delay", keys: [], text: "", delay: 50 },
+          { kind: "up", keys: ["KC_LSFT"], text: "", delay: 0 },
+        ],
+      },
+      { index: 1, actions: [] },
+      { index: 2, actions: [{ kind: "tap", keys: ["KC_A"], text: "", delay: 0 }] },
+    ],
+    tapDances: [{ index: 1, onTap: "KC_A", onHold: "KC_LCTL", onDoubleTap: "KC_NO", onTapHold: "KC_NO", tappingTerm: 200 }],
+    names: { layers: {}, macros: { "2": "Wake" }, combos: {} },
+    keycodes: {
+      "macro[0][0][1]": { label: "Shift" },
+      "macro[0][1][1]": { label: "A" },
+      "macro[0][4][1]": { label: "Shift" },
+      "macro[2][0][1]": { label: "A" },
+      "tap_dance[1][0]": { label: "A" },
+      "tap_dance[1][1]": { label: "Ctrl" },
+    },
+  } as unknown as ViewModel;
+  async function slotBoard(withDetails = true) {
+    mounted = mount(Keyboard, {
+      target: document.body,
+      props: {
+        keys: slotKeys,
+        cells: slotCells,
+        cursor: "a",
+        selection: [],
+        onkeyclick: vi.fn(),
+        onmarquee: vi.fn(),
+        onblankclick: vi.fn(),
+        ondragkey: vi.fn(),
+        onassign: vi.fn(),
+        onedit: vi.fn(),
+        onmenu: vi.fn(),
+        ...(withDetails ? { detailOf: (code: number) => slotDetail(slotView, code) } : {}),
+      },
+    });
+    await settle();
+  }
+  const title = (id: string) => document.querySelector(`[data-key-id="${id}"] title`)?.textContent;
+
+  it("adds every action to the hover of a macro or tap dance key", async () => {
+    await slotBoard();
+    expect(title("a")).toBe('Plays a slot. · M0\n↓Shift A "hello" 50 ms ↑Shift');
+    expect(title("b")).toBe("Plays a slot. · M2\nWake: A");
+    expect(title("c")).toBe("Plays a slot. · M1");
+    expect(title("d")).toBe("Plays a slot. · TD(1)\nTap A · Hold Ctrl");
+  });
+
+  it("adds nothing to the hover without slot details, as on mini boards", async () => {
+    await slotBoard(false);
+    expect(title("a")).toBe("Plays a slot. · M0");
   });
 });

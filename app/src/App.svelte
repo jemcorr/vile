@@ -20,6 +20,7 @@
   import { WRITE_RUNNING_TEXT, findKeyboard } from "./lib/apply";
   import { PANELS, type Panel } from "./lib/modes";
   import { comboOverlays } from "./lib/combos";
+  import { slotDetail } from "./lib/slots";
   import { changeCount, changeGroups, compareErrorText, type ChangeJump } from "./lib/changes";
   import { renderLayerSheet } from "./lib/layer-export";
   import {
@@ -1521,6 +1522,7 @@
             onedit={editKey}
             onmenu={menuKey}
             overlays={ui.showCombos && boardView === "keyboard" ? comboOverlays(ui.view.combos, cells, ui.view.board.keys) : []}
+            detailOf={(code) => slotDetail(ui.view, code)}
           />
         </div>
         <div class="board-caption">

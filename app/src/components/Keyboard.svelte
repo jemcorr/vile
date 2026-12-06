@@ -2,6 +2,7 @@
   import { pointerDrag, pointerDrop } from "../lib/pointer-drag.svelte";
   import type { BoardKeyDto, KeyCellDto, KeycodeView } from "../lib/types";
   import { shortLabel } from "../lib/changes";
+  import type { SlotDetail } from "../lib/slots";
   import type { ComboOverlay } from "../lib/combos";
   import { bounds, hitKey, marqueeKeys, rotate, unrotate, type Point } from "../lib/interactions";
   import { matrixLabel, type GridPosition } from "../lib/matrix";
@@ -51,6 +52,8 @@
     revealTick?: number;
     /** Keycodes at the comparison point, by path. Read for the "Was" hover of changed keys. */
     baseline?: Record<string, KeycodeView>;
+    /** What a macro or tap dance keycode plays, for the key's hover and caption. Mini boards omit it. */
+    detailOf?: (code: number) => SlotDetail | null;
   }
   let {
     keys,
@@ -75,6 +78,7 @@
     scale: shownScale = $bindable(1),
     occluders = () => [],
     revealTick = 0,
+    detailOf = () => null,
   }: Props = $props();
   const U = 60,
     GAP = 4;
@@ -435,6 +439,7 @@
     {@const cell = cells[i]}
     {@const lines = (cell?.label ?? "").split("\n")}
     {@const hold = cell?.kind === "modTap" || cell?.kind === "layerTap"}
+    {@const detail = cell ? detailOf(cell.code) : null}
     <g
       data-key-id={k.id}
       class={`key kind-${cell?.kind ?? "no"}`}
@@ -476,7 +481,7 @@
       }}
     >
       <title
-        >{cell?.tooltip ?? ""} · {cell?.wire ?? ""}{cell?.changed
+        >{cell?.tooltip ?? ""} · {cell?.wire ?? ""}{detail?.hover ? `\n${detail.hover}` : ""}{cell?.changed
           ? `\nWas ${baseline[cell.path] ? shortLabel(baseline[cell.path]) : cell.previous}`
           : ""}</title
       >

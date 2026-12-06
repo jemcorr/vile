@@ -2076,3 +2076,42 @@ describe("native menu", () => {
     }
   });
 });
+
+/** The default view with r0c0 set to macro 0, named Wake, which taps A. */
+function macroBoardView(): ViewModel {
+  const v = view();
+  const macroKey: KeycodeView = {
+    code: 0x7700,
+    wire: "M0",
+    label: "M0",
+    description: "Macro Wake",
+    tooltip: "Play macro slot 0.",
+    category: "Macros",
+    parts: { kind: "tap", base: 0x7700, wrapMods: 0, hold: { kind: "none" } },
+  };
+  v.layers[0]![0] = {
+    ...v.layers[0]![0]!,
+    wire: "M0",
+    label: "M0",
+    kind: "macro",
+    code: 0x7700,
+    description: "Macro 0",
+    tooltip: "Play macro slot 0.",
+    previous: "M0",
+  };
+  v.macros = [{ index: 0, actions: [{ kind: "tap", keys: ["KC_A"], text: "", delay: 0 }] }];
+  v.names = { layers: {}, macros: { "0": "Wake" }, combos: {} };
+  v.keycodes = { ...v.keycodes, "layout[0][0][0]": macroKey, "macro[0][0][1]": key };
+  return v;
+}
+const boardKey = (id: string) =>
+  document.querySelector(`.keyboard-viewport svg.keyboard [data-key-id="${id}"]`)!;
+
+describe("macro key hover on the board", () => {
+  it("adds the macro's name and actions to the key hover", async () => {
+    fake.getView.mockResolvedValue(macroBoardView());
+    app = mount(App, { target: document.body });
+    await settle();
+    expect(boardKey("r0c0").querySelector("title")?.textContent).toBe("Play macro slot 0. · M0\nWake: A");
+  });
+});
