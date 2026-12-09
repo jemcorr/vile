@@ -3,7 +3,7 @@
 //! `clearField` in `App.svelte`), and the encoder field helpers.
 
 use vile_core::KeyPartsPatch;
-use vile_session::{KeycodeView, OpDto, ViewModel};
+use vile_session::{KeyRefDto, KeycodeView, OpDto, ViewModel};
 
 use super::{AppModel, DRAFT_ASSIGN, DRAFT_FIRST, Effect};
 use crate::modes::{Mode, Panel};
@@ -201,6 +201,65 @@ impl AppModel {
             let op = OpDto::ReplaceFields {
                 paths,
                 keycode: key.wire.clone(),
+            };
+            self.apply(op, "Updated", out);
+        }
+    }
+
+    /// A key dragged onto another (`ondragkey`).
+    pub(super) fn drag_key(&mut self, from: &str, to: String, copy: bool, out: &mut Vec<Effect>) {
+        if self.draft_blocks(DRAFT_FIRST, out) {
+            return;
+        }
+        let layer = self.ui.layer;
+        if copy {
+            let source = self
+                .view
+                .as_ref()
+                .and_then(|v| v.layers.get(layer))
+                .and_then(|cells| cells.iter().find(|c| c.id == from))
+                .map(|c| c.wire.clone());
+            if let Some(keycode) = source {
+                let op = OpDto::SetKeys {
+                    layer,
+                    keys: vec![to],
+                    keycode,
+                };
+                self.apply(op, "Updated", out);
+            }
+        } else {
+            let op = OpDto::SwapKeys {
+                a: vec![KeyRefDto {
+                    layer,
+                    key: from.to_string(),
+                }],
+                b: vec![KeyRefDto { layer, key: to }],
+            };
+            self.apply(op, "Updated", out);
+        }
+    }
+
+    /// A picker keycode dropped on a board key (`onassign`).
+    pub(super) fn drop_keycode(&mut self, id: String, wire: String, out: &mut Vec<Effect>) {
+        if self.draft_blocks(DRAFT_ASSIGN, out) {
+            return;
+        }
+        let op = OpDto::SetKeys {
+            layer: self.ui.layer,
+            keys: vec![id],
+            keycode: wire,
+        };
+        self.apply(op, "Updated", out);
+    }
+
+    /// The keycode dialog submitted `wire` (`KeycodeInput onsubmit`).
+    pub(super) fn submit_keycode(&mut self, wire: String, out: &mut Vec<Effect>) {
+        self.ui.mode = Mode::Normal;
+        let paths = self.selected_paths();
+        if !paths.is_empty() && !self.draft_blocks(DRAFT_ASSIGN, out) {
+            let op = OpDto::ReplaceFields {
+                paths,
+                keycode: wire,
             };
             self.apply(op, "Updated", out);
         }

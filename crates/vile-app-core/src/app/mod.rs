@@ -350,6 +350,24 @@ pub enum Command {
     EditKey(String),
     /// Context menu on a board key.
     MenuKey(String),
+    /// A key dragged onto another; `copy` copies its keycode instead of swapping.
+    DragKey {
+        /// The dragged key id.
+        from: String,
+        /// The key it landed on.
+        to: String,
+        /// Copy instead of swap.
+        copy: bool,
+    },
+    /// A picker keycode dropped on a board key.
+    DropKeycode {
+        /// The key id.
+        id: String,
+        /// The keycode's wire name.
+        wire: String,
+    },
+    /// The keycode dialog submitted this keycode.
+    SubmitKeycode(String),
     /// Choose a layer tab.
     SelectLayer(usize),
     /// Open the layer menu on a layer tab.
@@ -841,6 +859,9 @@ impl AppModel {
                 }
                 self.sheets.menu = Some(MenuKind::Keys);
             }
+            Command::DragKey { from, to, copy } => self.drag_key(&from, to, copy, out),
+            Command::DropKeycode { id, wire } => self.drop_keycode(id, wire, out),
+            Command::SubmitKeycode(wire) => self.submit_keycode(wire, out),
             Command::SelectLayer(layer) => self.select_layer(layer),
             Command::LayerMenu(layer) => {
                 self.select_layer(layer);
