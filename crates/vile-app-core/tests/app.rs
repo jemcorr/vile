@@ -474,13 +474,17 @@ fn picked(code: u16, wire: &str) -> KeycodeView {
 #[test]
 fn file_name_comes_from_a_windows_path() {
     let src = temp_copy("corne.vil");
+    // On Unix the backslashes are part of one file name; on Windows the real path has them.
+    #[cfg(unix)]
     let windows = src.parent().unwrap().join("C:\\Users\\example\\layout.vil");
+    #[cfg(not(unix))]
+    let windows = src.parent().unwrap().join("layout.vil");
     std::fs::copy(&src, &windows).unwrap();
     let mut session = Session::new();
     session.open_path(&windows).unwrap();
     let m = AppModel::with_session(session, "MacIntel", Default::default());
     assert_eq!(m.file_name(), "layout.vil");
-    assert!(!m.file_name().contains("C:\\Users"));
+    assert!(!m.file_name().contains('\\'));
 }
 
 /// vitest: App.test.ts "desktop editing workflow > shows only definition-confirmed knob bindings and keeps unknown slots accessible"
