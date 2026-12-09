@@ -4,8 +4,11 @@
 //! [`Command::Key`] with target `Board`. Registry shortcuts reach the model through `RunCommand`
 //! key bindings instead.
 //!
-//! Each key also gets an empty, upright element at its rotated centre (`key-<id>` debug selector)
-//! so tests can find it; WP3.2c gives these their accessibility labels.
+//! Each key also gets an empty, upright element at its rotated centre (`key-<id>` debug selector).
+//! It is the key's accessibility node (role `Button`, the `Keyboard.svelte` `aria-label`, the
+//! selection as `selected`) and carries the hover tooltip (the Svelte `<title>`, from
+//! `AppModel::key_hover`). It is not focusable: the board is one Tab stop and arrows move the
+//! cursor through the model.
 
 pub mod hit;
 pub mod paint;
@@ -14,16 +17,17 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-    Bounds, Context, DispatchPhase, Entity, FocusHandle, InteractiveElement, IntoElement,
-    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels,
-    Render, Role, SharedString, StatefulInteractiveElement, Styled, Subscription, WeakEntity,
-    Window, canvas, div, prelude::*, px,
+    AccessibleAction, AnyView, Bounds, Context, DispatchPhase, Entity, FocusHandle,
+    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, ParentElement, Pixels, Render, Role, SharedString, StatefulInteractiveElement,
+    Styled, Subscription, WeakEntity, Window, canvas, div, prelude::*, px,
 };
 use vile_app_core::app::{Command, KeyTarget};
 use vile_app_core::geometry::{Point, Size, rotate};
 use vile_app_core::registry::KeyLike;
 use vile_session::dto::BoardKeyDto;
 use vile_ui::theme::ActiveTheme;
+use vile_ui::tooltip::Tooltip;
 
 use super::{AppState, Shell};
 use hit::{Gesture, U, painted_key};
@@ -183,6 +187,31 @@ pub fn key_like(event: &KeyDownEvent) -> Option<KeyLike> {
     })
 }
 
+/// A key's hover tooltip: `vile_ui`'s text tooltip inside a wrapper whose debug selector
+/// (`key-tooltip:<text>`) lets tests see which text is showing.
+struct KeyTip {
+    text: SharedString,
+    inner: AnyView,
+}
+
+impl Render for KeyTip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let text = self.text.clone();
+        div()
+            .debug_selector(move || format!("key-tooltip:{text}"))
+            .child(self.inner.clone())
+    }
+}
+
+fn key_tooltip(text: SharedString) -> impl Fn(&mut Window, &mut gpui::App) -> AnyView + 'static {
+    let build = Tooltip::text(text.clone());
+    move |window, cx| {
+        let inner = build(window, cx);
+        let text = text.clone();
+        cx.new(|_| KeyTip { text, inner }).into()
+    }
+}
+
 /// The temporary layer switcher; WP3.3 replaces it with the layer bar.
 fn layer_tabs(
     app: &Entity<AppState>,
@@ -222,10 +251,15 @@ impl Render for BoardView {
         let board_keys = self.keys(cx);
         let view = self.view_transform(cx);
         let keys = paint::keys(&self.state.read(cx).model, &board_keys);
-        // Upright identification elements at each key's rotated centre.
+        let shell = self.shell.clone();
+        // Upright accessibility and tooltip elements at each key's rotated centre.
         let markers: Vec<_> = keys
             .iter()
-            .map(|k| {
+            .enumerate()
+            .map(|(i, k)| {
+                let model = &self.state.read(cx).model;
+                let label = paint::key_aria_label(model, &k.key);
+                let hover = model.key_hover(&k.key.id);
                 let key = &k.key;
                 let c = view.to_px(rotate(
                     key,
@@ -240,8 +274,21 @@ impl Render for BoardView {
                 );
                 let id = key.id.clone();
                 let half = 2.0 * view.scale;
+                let (shell, click_id) = (shell.clone(), key.id.clone());
                 div()
+                    .id(("key", i))
                     .debug_selector(move || format!("key-{id}"))
+                    .role(Role::Button)
+                    .aria_label(label)
+                    .aria_selected(k.selected)
+                    .when(!hover.is_empty(), |d| d.tooltip(key_tooltip(hover.into())))
+                    .on_a11y_action(AccessibleAction::Click, move |_, window, cx| {
+                        let cmd = Command::ClickKey {
+                            id: click_id.clone(),
+                            toggle: false,
+                        };
+                        shell.update(cx, |s, cx| s.dispatch(cmd, window, cx)).ok();
+                    })
                     .absolute()
                     .left(px((c.x + half - w / 2.0) as f32))
                     .top(px((c.y + half - h / 2.0) as f32))

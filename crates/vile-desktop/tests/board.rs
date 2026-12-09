@@ -7,7 +7,7 @@ use gpui::{
     Bounds, Entity, Modifiers, MouseButton, MouseUpEvent, Pixels, TestAppContext,
     VisualTestContext, point, px,
 };
-use vile_app_core::app::{AppModel, Command};
+use vile_app_core::app::{AppModel, Command, Effect};
 use vile_app_core::geometry::{Point, marquee_keys};
 use vile_app_core::modes::Mode;
 use vile_app_core::settings::Settings;
@@ -19,7 +19,7 @@ use vile_desktop::views::board::paint;
 use vile_device::ReadLimits;
 use vile_device::worker::read_selected;
 use vile_session::Session;
-use vile_session::dto::BoardKeyDto;
+use vile_session::dto::{BoardKeyDto, MacroActionDto, MacroDto, TapDanceDto, ViewModel};
 
 // The bundled simulator profiles, as in `crates/vile-session/tests/profiles.rs`.
 const PROFILES: [&str; 8] = [
@@ -497,12 +497,272 @@ fn marks_selected_and_cursor(cx: &mut TestAppContext) {
     assert_eq!(painted(&shell, vcx), (false, true));
 }
 
-// vitest-skip: components/interactions.test.ts "board pointer controller > marks a changed key and shows its value at the comparison point on hover" WP3.2c (hover text and AX labels; the change mark is painted from KeyCellDto::changed)
-// vitest-skip: components/interactions.test.ts "board pointer controller > uses detailed behavior in the board hover while keeping the drawn label compact" WP3.2c (hover text)
 // vitest-skip: components/interactions.test.ts "picker pointer dragging > assigns only the key under the drop and suppresses the source click" WP3.5 (picker)
 // vitest-skip: components/interactions.test.ts "picker pointer dragging > cancels picker dragging on Escape without assignment" WP3.5 (picker)
-// vitest-skip: components/interactions.test.ts "macro and tap dance keys on the board > adds every action to the hover of a macro or tap dance key" WP3.2c (hover text)
-// vitest-skip: components/interactions.test.ts "macro and tap dance keys on the board > adds nothing to the hover without slot details, as on mini boards" WP3.2c (hover text)
 // vitest-skip: components/interactions.test.ts "macro and tap dance keys on the board > captions a key with the macro name or a cut summary, under the unchanged label" covered by AppModel::key_caption tests in vile-app-core; painted here
 // vitest-skip: components/interactions.test.ts "macro and tap dance keys on the board > draws no caption without slot details" mini boards are P5
 // vitest-skip: components/interactions.test.ts "explicit keycode completion > *" WP3.5 (keycode input, not the board)
+
+// ===== WP3.2c: key labels, hover tooltips and accessibility =====
+
+/// Replaces the model's view through a definition refresh, as the core tests do.
+fn inject(m: &mut AppModel, edit: impl FnOnce(&mut ViewModel)) {
+    let request = m
+        .start()
+        .into_iter()
+        .find_map(|e| match e {
+            Effect::RefreshDefinition { request } => Some(request),
+            _ => None,
+        })
+        .expect("a definition refresh");
+    m.on_definition_refreshed(request, |s| {
+        let mut v = s.view().ok_or("no document")?;
+        edit(&mut v);
+        Ok(v)
+    });
+}
+
+/// The accessibility tree of the last frame, as GPUI's debug JSON.
+fn ax_tree(cx: &mut VisualTestContext) -> serde_json::Value {
+    cx.simulate_accessibility_activation();
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let json = cx
+        .update(|window, _| window.debug_a11y_tree_json())
+        .expect("an accessibility tree");
+    serde_json::from_str(&json).unwrap()
+}
+
+/// The `aria` objects of the tree's `Button` nodes.
+fn ax_buttons(tree: &serde_json::Value) -> Vec<serde_json::Value> {
+    tree["nodes"]
+        .as_object()
+        .unwrap()
+        .values()
+        .map(|n| n["aria"].clone())
+        .filter(|a| a["role"] == "Button")
+        .collect()
+}
+
+fn ax_key(tree: &serde_json::Value, label: &str) -> serde_json::Value {
+    ax_buttons(tree)
+        .into_iter()
+        .find(|a| a["label"] == label)
+        .unwrap_or_else(|| panic!("no key button labelled {label:?}"))
+}
+
+/// Hovers a key long enough for its tooltip; true when the tooltip shows exactly `text`.
+fn hover_shows(cx: &mut VisualTestContext, id: &str, text: &str) -> bool {
+    let at = centre(cx, id);
+    cx.simulate_mouse_move(at, None, Modifiers::default());
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(600));
+    cx.run_until_parked();
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let sel: &'static str = Box::leak(format!("key-tooltip:{text}").into_boxed_str());
+    cx.debug_bounds(sel).is_some()
+}
+
+fn key_name(k: &BoardKeyDto) -> String {
+    k.name.clone().unwrap_or_else(|| k.id.clone())
+}
+
+#[gpui::test]
+fn every_key_is_a_labelled_button_and_no_tab_stop(cx: &mut TestAppContext) {
+    let (shell, vcx) = mount(cx, corne_model("ax-all"));
+    let ks = keys(&shell, vcx);
+    let tree = ax_tree(vcx);
+    for k in &ks {
+        let label = shell.read_with(vcx, |s, cx| paint::key_aria_label(s.model(cx), k));
+        assert!(label.starts_with(&format!("{}: ", key_name(k))), "{label}");
+        assert!(
+            label.len() > key_name(k).len() + 2,
+            "{label} names no keycode"
+        );
+        let node = ax_key(&tree, &label);
+        assert_eq!(node["selected"], false, "{label}");
+    }
+    // The board is one Tab stop: the keys add none.
+    assert!(tree["frame"]["tab_stop_count"].as_u64().unwrap() < ks.len() as u64);
+    // Selecting a key shows in its node.
+    click_key(vcx, &ks[0].id, Modifiers::default());
+    let label = shell.read_with(vcx, |s, cx| paint::key_aria_label(s.model(cx), &ks[0]));
+    assert_eq!(ax_key(&ax_tree(vcx), &label)["selected"], true);
+}
+
+/// vitest: components/interactions.test.ts "board pointer controller > marks a changed key and shows its value at the comparison point on hover"
+#[gpui::test]
+fn changed_key_label_and_hover(cx: &mut TestAppContext) {
+    let mut m = corne_model("ax-changed");
+    let first = paint::board_keys(&m)[0].clone();
+    inject(&mut m, |v| {
+        let i = v.layers[0].iter().position(|c| c.id == first.id).unwrap();
+        let path = v.layers[0][i].path.clone();
+        let mut before = v.keycodes[&path].clone();
+        before.code = 4;
+        before.wire = "KC_A".into();
+        before.label = "A".into();
+        before.description = "A".into();
+        v.baseline.keycodes.insert(path, before);
+        let cell = &mut v.layers[0][i];
+        cell.changed = true;
+        cell.code = 5;
+        cell.wire = "KC_B".into();
+        cell.label = "B".into();
+        cell.description = "B".into();
+        cell.previous = "KC_A".into();
+    });
+    let (shell, vcx) = mount(cx, m);
+    let hover = shell.read_with(vcx, |s, cx| s.model(cx).key_hover(&first.id));
+    assert!(hover.contains("\nWas A"), "{hover}");
+    let label = format!("{}: B, changed", key_name(&first));
+    ax_key(&ax_tree(vcx), &label);
+    let painted = shell.read_with(vcx, |s, cx| {
+        let m = s.model(cx);
+        paint::keys(m, &paint::board_keys(m))[0].changed
+    });
+    assert!(painted);
+    assert!(hover_shows(vcx, &first.id, &hover));
+}
+
+/// vitest: components/interactions.test.ts "board pointer controller > uses detailed behavior in the board hover while keeping the drawn label compact"
+#[gpui::test]
+fn hover_has_the_detail_and_the_label_stays_compact(cx: &mut TestAppContext) {
+    let (shell, vcx) = mount(cx, corne_model("ax-detail"));
+    let first = keys(&shell, vcx)[0].clone();
+    let (cell, hover, lines) = shell.read_with(vcx, |s, cx| {
+        let m = s.model(cx);
+        let cell = m.view().unwrap().layers[m.ui.layer]
+            .iter()
+            .find(|c| c.id == first.id)
+            .unwrap()
+            .clone();
+        let lines = paint::keys(m, &paint::board_keys(m))[0].lines.clone();
+        (cell, m.key_hover(&first.id), lines)
+    });
+    assert!(!cell.tooltip.is_empty());
+    assert_eq!(hover, format!("{} · {}", cell.tooltip, cell.wire));
+    assert_eq!(lines.join("\n"), cell.label);
+    assert!(lines.iter().all(|l| !l.contains(&cell.tooltip)));
+    assert!(!hover_shows(vcx, &first.id, "not the hover"));
+    assert!(hover_shows(vcx, &first.id, &hover));
+}
+
+/// The four keys of the TS `slotBoard`: macros 0 and 2, macro 1 (empty) and tap dance 1.
+fn slot_model(tag: &str, with_details: bool) -> (AppModel, Vec<String>) {
+    let mut m = corne_model(tag);
+    let ids: Vec<String> = paint::board_keys(&m)[..4]
+        .iter()
+        .map(|k| k.id.clone())
+        .collect();
+    let codes = [0x7700_u16, 0x7702, 0x7701, 0x5701];
+    let cell_ids = ids.clone();
+    inject(&mut m, move |v| {
+        for (id, code) in cell_ids.iter().zip(codes) {
+            let cell = v.layers[0].iter_mut().find(|c| &c.id == id).unwrap();
+            let macro_ = code >= 0x7700;
+            let wire = if macro_ {
+                format!("M{}", code - 0x7700)
+            } else {
+                format!("TD({})", code - 0x5700)
+            };
+            cell.code = code;
+            cell.label = if macro_ {
+                wire.clone()
+            } else {
+                format!("TD{}", code - 0x5700)
+            };
+            cell.kind = if macro_ { "macro" } else { "tapDance" }.into();
+            cell.changed = false;
+            cell.description = wire.clone();
+            cell.tooltip = "Plays a slot.".into();
+            cell.previous = wire.clone();
+            cell.wire = wire;
+        }
+        if !with_details {
+            v.macros.clear();
+            v.tap_dances.clear();
+            return;
+        }
+        let act = |kind: &str, keys: &[&str], text: &str, delay| MacroActionDto {
+            kind: kind.into(),
+            keys: keys.iter().map(|k| k.to_string()).collect(),
+            text: text.into(),
+            delay,
+        };
+        v.macros = vec![
+            MacroDto {
+                index: 0,
+                actions: vec![
+                    act("down", &["KC_LSFT"], "", 0),
+                    act("tap", &["KC_A"], "", 0),
+                    act("text", &[], "hello", 0),
+                    act("delay", &[], "", 50),
+                    act("up", &["KC_LSFT"], "", 0),
+                ],
+            },
+            MacroDto {
+                index: 1,
+                actions: vec![],
+            },
+            MacroDto {
+                index: 2,
+                actions: vec![act("tap", &["KC_A"], "", 0)],
+            },
+        ];
+        v.tap_dances = vec![TapDanceDto {
+            index: 1,
+            on_tap: "KC_A".into(),
+            on_hold: "KC_LCTL".into(),
+            on_double_tap: "KC_NO".into(),
+            on_tap_hold: "KC_NO".into(),
+            tapping_term: 200,
+        }];
+        v.names.macros = [(2, "Wake".to_string())].into();
+        let template = v.keycodes.values().next().unwrap().clone();
+        for (path, label) in [
+            ("macro[0][0][1]", "Shift"),
+            ("macro[0][1][1]", "A"),
+            ("macro[0][4][1]", "Shift"),
+            ("macro[2][0][1]", "A"),
+            ("tap_dance[1][0]", "A"),
+            ("tap_dance[1][1]", "Ctrl"),
+        ] {
+            let mut k = template.clone();
+            k.label = label.into();
+            v.keycodes.insert(path.into(), k);
+        }
+    });
+    (m, ids)
+}
+
+/// vitest: components/interactions.test.ts "macro and tap dance keys on the board > adds every action to the hover of a macro or tap dance key"
+#[gpui::test]
+fn slot_hover_lists_every_action(cx: &mut TestAppContext) {
+    let (m, ids) = slot_model("ax-slots", true);
+    let (shell, vcx) = mount(cx, m);
+    let title = |vcx: &mut VisualTestContext, id: &str| {
+        shell.read_with(vcx, |s, cx| s.model(cx).key_hover(id))
+    };
+    let expected = [
+        "Plays a slot. · M0\n↓Shift A \"hello\" 50 ms ↑Shift",
+        "Plays a slot. · M2\nWake: A",
+        "Plays a slot. · M1",
+        "Plays a slot. · TD(1)\nTap A · Hold Ctrl",
+    ];
+    for (id, want) in ids.iter().zip(expected) {
+        assert_eq!(title(vcx, id), want);
+    }
+    assert!(hover_shows(vcx, &ids[0], expected[0]));
+}
+
+/// vitest: components/interactions.test.ts "macro and tap dance keys on the board > adds nothing to the hover without slot details, as on mini boards"
+#[gpui::test]
+fn slot_hover_without_details(cx: &mut TestAppContext) {
+    let (m, ids) = slot_model("ax-noslots", false);
+    let (shell, vcx) = mount(cx, m);
+    let hover = shell.read_with(vcx, |s, cx| s.model(cx).key_hover(&ids[0]));
+    assert_eq!(hover, "Plays a slot. · M0");
+    assert!(hover_shows(vcx, &ids[0], &hover));
+}

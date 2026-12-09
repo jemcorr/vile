@@ -34,6 +34,18 @@ pub struct RunCommand {
     pub id: CommandId,
 }
 
+/// A registry command whose menu item is disabled. Nothing handles it, so the macOS menu
+/// validation (GPUI's `is_action_available`) reports the item disabled. GPUI's mac menus
+/// auto-enable items from that validation and ignore `MenuItem::Action::disabled`, so a disabled
+/// item needs an action no one handles. It gets the same key bindings as [`RunCommand`] (bound
+/// first, so `RunCommand` wins dispatch) only so the menu still shows the shortcut.
+#[derive(Clone, PartialEq, gpui::Action)]
+#[action(namespace = vile, no_json)]
+pub struct DisabledCommand {
+    /// The command the item would run.
+    pub id: CommandId,
+}
+
 actions!(
     vile_menu,
     [
@@ -151,10 +163,16 @@ pub fn bindings(
     include: impl Fn(CommandId) -> bool,
     cx: &App,
 ) -> Vec<KeyBinding> {
-    binding_specs(platform, include)
-        .into_iter()
-        .map(|spec| {
+    let specs = binding_specs(platform, include);
+    let shadows = specs
+        .iter()
+        .filter(|s| matches!(s.command, MenuCommand::Command(_)))
+        .map(|s| (s.clone(), true));
+    shadows
+        .chain(specs.iter().map(|s| (s.clone(), false)))
+        .map(|(spec, shadow)| {
             let action: Box<dyn gpui::Action> = match spec.command {
+                MenuCommand::Command(id) if shadow => Box::new(DisabledCommand { id }),
                 MenuCommand::Command(id) => Box::new(RunCommand { id }),
                 MenuCommand::Quit => Box::new(crate::Quit),
                 MenuCommand::CloseWindow => Box::new(CloseWindow),
@@ -175,8 +193,9 @@ pub fn modal_allows(action: &RunCommand) -> bool {
     open_during_dialogs(MenuCommand::Command(action.id))
 }
 
-fn action_for(command: MenuCommand) -> Box<dyn gpui::Action> {
+fn action_for(command: MenuCommand, disabled: bool) -> Box<dyn gpui::Action> {
     match command {
+        MenuCommand::Command(id) if disabled => Box::new(DisabledCommand { id }),
         MenuCommand::Command(id) => Box::new(RunCommand { id }),
         MenuCommand::Quit => Box::new(crate::Quit),
         MenuCommand::CloseWindow => Box::new(CloseWindow),
@@ -192,7 +211,7 @@ fn action_item(
 ) -> MenuItem {
     MenuItem::Action {
         name: label.into(),
-        action: action_for(command),
+        action: action_for(command, disabled),
         os_action,
         checked,
         disabled,
@@ -293,6 +312,10 @@ pub fn install_handlers(cx: &mut App) {
     cx.on_action(|_: &Minimize, cx| with_active_window(cx, |w| w.minimize_window()));
     cx.on_action(|_: &Zoom, cx| with_active_window(cx, |w| w.zoom_window()));
     cx.on_action(|_: &ToggleFullscreen, cx| with_active_window(cx, |w| w.toggle_fullscreen()));
+    // A menu item or shortcut that no window handles (no main window, or focus outside the
+    // shell's dispatch path) reaches the shell here. Its presence also makes GPUI's menu
+    // validation report every `RunCommand` item enabled; disabled items use `DisabledCommand`.
+    cx.on_action(|a: &RunCommand, cx| crate::views::shell::run_global(a, cx));
     cx.on_action(|_: &CloseWindow, cx| {
         if crate::apply::quit_or_restart_allowed(cx) {
             with_active_window(cx, |w| w.remove_window());
@@ -525,18 +548,78 @@ mod tests {
             else {
                 continue;
             };
-            let Some(run) = action.as_any().downcast_ref::<RunCommand>() else {
-                assert!(!disabled, "{name} must stay enabled");
-                continue;
+            let any = action.as_any();
+            let id = match (
+                any.downcast_ref::<RunCommand>(),
+                any.downcast_ref::<DisabledCommand>(),
+            ) {
+                (Some(r), None) => {
+                    assert!(!disabled, "{name}");
+                    r.id
+                }
+                (None, Some(d)) => {
+                    assert!(disabled, "{name}");
+                    d.id
+                }
+                _ => {
+                    assert!(!disabled, "{name} must stay enabled");
+                    continue;
+                }
             };
-            let stays_enabled = modal_allows(run)
-                || matches!(
-                    run.id,
-                    CommandId::Undo | CommandId::Redo | CommandId::Shortcuts
-                );
+            let stays_enabled = modal_allows(&RunCommand { id })
+                || matches!(id, CommandId::Undo | CommandId::Redo | CommandId::Shortcuts);
             assert_eq!(*disabled, !stays_enabled, "{name}");
             checked_any = true;
         }
         assert!(checked_any);
+    }
+
+    /// macOS asks GPUI's `is_action_available` whether a menu item is enabled and ignores
+    /// `MenuItem::Action::disabled`: the app must answer the same as the model, with or without
+    /// a window.
+    #[gpui::test]
+    fn menu_validation_follows_the_model(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            cx.bind_keys(bindings(Platform::Mac, |_| true, cx));
+            install_handlers(cx);
+            let menus = build_menus(
+                Platform::Mac,
+                |id| !matches!(id, CommandId::Save | CommandId::Undo),
+                |_| false,
+                false,
+            );
+            let mut seen = 0;
+            for item in menus.iter().flat_map(|m| m.items.iter()) {
+                if let MenuItem::Action {
+                    name,
+                    action,
+                    disabled,
+                    ..
+                } = item
+                    && (action.as_any().is::<RunCommand>()
+                        || action.as_any().is::<DisabledCommand>())
+                {
+                    assert_eq!(cx.is_action_available(action.as_ref()), !disabled, "{name}");
+                    seen += 1;
+                }
+            }
+            assert!(seen > 20);
+            let open = RunCommand {
+                id: CommandId::Open,
+            };
+            assert!(cx.is_action_available(&open));
+            let save = DisabledCommand {
+                id: CommandId::Save,
+            };
+            assert!(!cx.is_action_available(&save));
+            // The disabled item still shows its shortcut.
+            assert!(
+                cx.key_bindings()
+                    .borrow()
+                    .bindings_for_action(&save)
+                    .next()
+                    .is_some()
+            );
+        });
     }
 }

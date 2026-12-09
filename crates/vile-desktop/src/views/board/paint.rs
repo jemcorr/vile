@@ -88,6 +88,25 @@ pub fn board_keys(model: &AppModel) -> Vec<BoardKeyDto> {
     }
 }
 
+/// The accessible name of a board key on the current layer: `name: description`, plus
+/// `, changed` (the `aria-label` in `Keyboard.svelte`).
+pub fn key_aria_label(model: &AppModel, key: &BoardKeyDto) -> String {
+    let cell = model
+        .view()
+        .and_then(|v| v.layers.get(model.ui.layer))
+        .and_then(|c| c.iter().find(|c| c.id == key.id));
+    format!(
+        "{}: {}{}",
+        key.name.as_deref().unwrap_or(&key.id),
+        cell.map_or("", |c| c.description.as_str()),
+        if cell.is_some_and(|c| c.changed) {
+            ", changed"
+        } else {
+            ""
+        }
+    )
+}
+
 /// One key, ready to paint.
 #[derive(Debug, Clone, PartialEq)]
 pub struct KeyPaint {

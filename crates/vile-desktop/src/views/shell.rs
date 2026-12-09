@@ -324,6 +324,22 @@ impl Shell {
     }
 }
 
+/// Runs a `RunCommand` that no window's dispatch path handled (the app-level fallback from
+/// `menus::install_handlers`): it goes to the first shell window, behind the same modal guard.
+pub fn run_global(a: &menus::RunCommand, cx: &mut gpui::App) {
+    let Some(handle) = cx.windows().into_iter().find_map(|w| w.downcast::<Shell>()) else {
+        return;
+    };
+    handle
+        .update(cx, |shell, window, cx| {
+            if shell.modal_open(cx) && !menus::modal_allows(a) {
+                return;
+            }
+            shell.run_command(a, window, cx);
+        })
+        .ok();
+}
+
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !self.rendered {
@@ -364,6 +380,8 @@ impl Render for Shell {
                     div()
                         .id("workspace-keymap")
                         .role(Role::Tab)
+                        .aria_label("Keymap")
+                        .aria_selected(!canvas_panel)
                         .px_3()
                         .py_1()
                         .rounded_md()

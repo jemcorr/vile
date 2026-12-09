@@ -194,7 +194,8 @@ type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 /// A disabled button takes no click and no focus, and shows its reason as a tooltip.
 ///
 /// Accessibility: role `Button`; the accessible name is `aria_label` or else the label.
-/// GPUI at this rev has no `aria-disabled`, so the reason is the accessible description.
+/// GPUI at this rev has no `aria-disabled` setter: a disabled button marks its own AccessKit node
+/// disabled through `a11y_synthetic_children`, and the reason is the accessible description.
 #[derive(IntoElement)]
 pub struct Button {
     id: ElementId,
@@ -369,6 +370,7 @@ impl RenderOnce for Button {
                 .opacity(0.36)
                 .cursor_not_allowed()
                 .aria_description(reason.clone())
+                .a11y_synthetic_children(|b| b.parent_node().set_disabled())
                 .tooltip(Tooltip::text(reason))
                 .into_any_element();
         }
@@ -489,6 +491,7 @@ impl RenderOnce for Switch {
                 .opacity(0.36)
                 .cursor_not_allowed()
                 .aria_description(reason.clone())
+                .a11y_synthetic_children(|b| b.parent_node().set_disabled())
                 .tooltip(Tooltip::text(reason))
                 .into_any_element();
         }
