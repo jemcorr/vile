@@ -43,7 +43,8 @@ pub fn category_title(name: &str) -> String {
 }
 
 /// The category bar built from catalog data: the distinct `category` of the hits of an empty
-/// search, in order of first appearance. Custom keycodes or MIDI appear when the catalog has them.
+/// search, in the core's picker order. Categories the core does not know (custom keycodes,
+/// MIDI) follow in order of first appearance.
 pub fn categories(hits: &[SearchHitDto]) -> Vec<PickerCategory> {
     let mut out: Vec<PickerCategory> = Vec::new();
     for hit in hits {
@@ -55,6 +56,14 @@ pub fn categories(hits: &[SearchHitDto]) -> Vec<PickerCategory> {
             });
         }
     }
+    // Known categories keep the core's picker order; others follow in first-appearance order.
+    let rank = |name: &str| {
+        vile_core::keycode::PickerCategory::ALL
+            .iter()
+            .position(|c| c.as_str() == name)
+            .unwrap_or(usize::MAX)
+    };
+    out.sort_by_key(|c| rank(&c.name));
     out
 }
 

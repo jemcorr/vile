@@ -409,3 +409,25 @@ fn modifier_toggles_and_sides() {
     assert_eq!(view.reason_line(), None);
     assert_eq!(view.group_label(), "Modifiers unavailable");
 }
+
+/// Not in vitest: the category bar keeps the core's order whatever order the hits arrive in.
+#[test]
+fn categories_follow_the_core_order() {
+    let hit = |category: &str| {
+        let mut h = swap();
+        h.category = category.to_string();
+        h
+    };
+    let hits = [
+        hit("Custom"),
+        hit("Media"),
+        hit("Basic"),
+        hit("Layers"),
+        hit("Basic"),
+    ];
+    let names: Vec<String> = vile_app_core::picker::categories(&hits)
+        .into_iter()
+        .map(|c| c.name)
+        .collect();
+    assert_eq!(names, ["Basic", "Layers", "Media", "Custom"]);
+}

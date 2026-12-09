@@ -15,6 +15,19 @@ pub enum PickerCategory {
     Special,
 }
 impl PickerCategory {
+    /// Every category in picker order.
+    pub const ALL: [PickerCategory; 10] = [
+        Self::Basic,
+        Self::Symbols,
+        Self::Numbers,
+        Self::Modifiers,
+        Self::Layers,
+        Self::Mouse,
+        Self::Media,
+        Self::Macros,
+        Self::Quantum,
+        Self::Special,
+    ];
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Basic => "Basic",
