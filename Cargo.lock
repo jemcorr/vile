@@ -8384,6 +8384,7 @@ dependencies = [
  "ttf-parser",
  "usvg 0.51.0",
  "vile-app-core",
+ "vile-core",
  "vile-session",
 ]
 

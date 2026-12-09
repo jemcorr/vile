@@ -1,5 +1,9 @@
 //! Display list: the sheet as drawing items in CSS pixels, drawn in order.
 
+use crate::cards::{
+    Align, BODY_FONT, CAP, CARD_PAD, CARD_RADIUS, CHIP_LINE, CHIP_PAD_Y, CHIP_RADIUS, Part,
+    TITLE_FONT, TITLE_LINE, Tone,
+};
 use crate::plan::{
     BoardKey, GAP, HEADING_LINE, HEADING_SIZE, KEY_RADIUS, Measure, PADDING, Rect, Sheet,
     TILE_RADIUS, UNIT, Weight, rotate_point,
@@ -152,6 +156,131 @@ fn styled(item: Item, fill: &str, border: &str) -> Item {
     }
 }
 
+/// A text item whose `y` is the top of the line.
+fn text_item(
+    x: f64,
+    top: f64,
+    text: &str,
+    size: f32,
+    weight: Weight,
+    color: &str,
+    anchor: Anchor,
+) -> Item {
+    Item::Text {
+        x: x as f32,
+        y: top as f32 + size * TOP_BASELINE,
+        text: text.to_string(),
+        size,
+        weight,
+        color: color.to_string(),
+        anchor,
+        max_width: None,
+        rotate: 0.0,
+    }
+}
+
+/// Draws one card part at the block origin `(ox, oy)`, as `drawPart` does in the TypeScript.
+fn draw_part(items: &mut Vec<Item>, part: &Part, ox: f64, oy: f64, sheet: &Sheet) {
+    let theme = &sheet.theme;
+    match part {
+        Part::Cap { x, y, kind, label } => {
+            let (cx, cy) = (ox + x, oy + y);
+            items.push(styled(
+                Item::RoundRect {
+                    x: (cx + 1.0) as f32,
+                    y: (cy + 1.0) as f32,
+                    w: (CAP - 2.0) as f32,
+                    h: (CAP - 2.0) as f32,
+                    radius: 7.0,
+                    fill: None,
+                    stroke: None,
+                },
+                theme.key_color(kind),
+                &theme.border,
+            ));
+            let hold = *kind == "modTap" || *kind == "layerTap";
+            let mut lines: Vec<&str> = label.split('\n').collect();
+            if hold {
+                lines.reverse();
+            }
+            let count = lines.len() as f64;
+            let line_height = f64::min(16.0, (CAP - 12.0) / count);
+            for (index, line) in lines.iter().enumerate() {
+                let small = hold && index == 0;
+                let size = if small { 10.0_f32 } else { 14.0 };
+                let center_y = cy + CAP / 2.0 + (index as f64 - (count - 1.0) / 2.0) * line_height;
+                items.push(Item::Text {
+                    x: (cx + CAP / 2.0) as f32,
+                    y: center_y as f32 + size * MIDDLE_BASELINE,
+                    text: (*line).to_string(),
+                    size,
+                    weight: Weight::Regular,
+                    color: if small {
+                        theme.muted.clone()
+                    } else {
+                        theme.key_foreground.clone()
+                    },
+                    anchor: Anchor::Middle,
+                    max_width: Some((CAP - 8.0) as f32),
+                    rotate: 0.0,
+                });
+            }
+        }
+        Part::Chip { x, y, w, h, lines } => {
+            items.push(Item::RoundRect {
+                x: (ox + x) as f32,
+                y: (oy + y) as f32,
+                w: *w as f32,
+                h: *h as f32,
+                radius: CHIP_RADIUS as f32,
+                fill: Some(theme.key.clone()),
+                stroke: Some(Stroke {
+                    color: theme.border.clone(),
+                    width: 1.0,
+                }),
+            });
+            for (index, line) in lines.iter().enumerate() {
+                items.push(text_item(
+                    ox + x + w / 2.0,
+                    oy + y + CHIP_PAD_Y + index as f64 * CHIP_LINE,
+                    line,
+                    BODY_FONT.0,
+                    BODY_FONT.1,
+                    &theme.key_foreground,
+                    Anchor::Middle,
+                ));
+            }
+        }
+        Part::Text {
+            x,
+            y,
+            text,
+            size,
+            weight,
+            tone,
+            align,
+        } => {
+            let color = match tone {
+                Tone::Muted => &theme.muted,
+                Tone::Foreground => &theme.foreground,
+            };
+            let anchor = match align {
+                Align::Left => Anchor::Start,
+                Align::Center => Anchor::Middle,
+            };
+            items.push(text_item(
+                ox + x,
+                oy + y,
+                text,
+                *size,
+                *weight,
+                color,
+                anchor,
+            ));
+        }
+    }
+}
+
 /// Builds the display list. `measure` finds the labels that need squeezing.
 pub fn build(sheet: &Sheet, _measure: &dyn Measure) -> DisplayList {
     let theme = &sheet.theme;
@@ -246,6 +375,53 @@ pub fn build(sheet: &Sheet, _measure: &dyn Measure) -> DisplayList {
                     max_width: Some(f64::max(1.0, key.w * UNIT - 14.0) as f32),
                     rotate: key.r as f32,
                 });
+            }
+        }
+    }
+    for section in &sheet.sections {
+        items.push(text_item(
+            PADDING,
+            section.y,
+            section.heading,
+            HEADING_SIZE,
+            Weight::Semibold,
+            &theme.foreground,
+            Anchor::Start,
+        ));
+        for entry in &section.entries {
+            items.push(Item::RoundRect {
+                x: entry.x as f32,
+                y: entry.y as f32,
+                w: entry.w as f32,
+                h: entry.h as f32,
+                radius: CARD_RADIUS as f32,
+                fill: None,
+                stroke: Some(Stroke {
+                    color: theme.border.clone(),
+                    width: 1.0,
+                }),
+            });
+            for (i, line) in entry.title.iter().enumerate() {
+                items.push(text_item(
+                    entry.x + CARD_PAD,
+                    entry.y + CARD_PAD + i as f64 * TITLE_LINE,
+                    line,
+                    TITLE_FONT.0,
+                    TITLE_FONT.1,
+                    &theme.foreground,
+                    Anchor::Start,
+                ));
+            }
+            for block in &entry.blocks {
+                for part in &block.parts {
+                    draw_part(
+                        &mut items,
+                        part,
+                        entry.x + CARD_PAD,
+                        entry.y + block.y,
+                        sheet,
+                    );
+                }
             }
         }
     }

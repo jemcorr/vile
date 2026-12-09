@@ -3,9 +3,13 @@
 
 use std::path::PathBuf;
 
+use vile_export::cards::{
+    AltRepeat, Combo, Features, KeyOverride, Keycode, MacroAction, MacroSlot, TapDance,
+};
 use vile_export::plan::{BoardKey, Cell, LayerExportView, LayerView, Rect, Theme};
 use vile_export::{fonts, pdf, png, svg};
 use vile_session::Session;
+use vile_session::dto::ViewModel;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let out = PathBuf::from(
@@ -63,6 +67,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .collect(),
         }],
         theme: Theme::dark(),
+        features: features(&model),
     };
     let fontdb = fonts::system_fontdb();
     let svg_text = svg::layer_svg(&view, &fontdb)?;
@@ -73,4 +78,88 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     )?;
     std::fs::write(out.join("corne-l0.pdf"), pdf::svg_to_pdf(&svg_text)?)?;
     Ok(())
+}
+
+/// The feature cards' input, read from the same view as the layers.
+fn features(model: &ViewModel) -> Features {
+    Features {
+        layer_count: model.layer_count,
+        keycodes: model
+            .keycodes
+            .iter()
+            .map(|(path, k)| {
+                (
+                    path.clone(),
+                    Keycode {
+                        code: k.code,
+                        category: k.category.clone(),
+                        label: k.label.clone(),
+                    },
+                )
+            })
+            .collect(),
+        combo_names: model.names.combos.clone(),
+        macro_names: model.names.macros.clone(),
+        combos: model
+            .combos
+            .iter()
+            .map(|c| Combo {
+                index: c.index,
+                keys: c.keys.clone(),
+                output: c.output.clone(),
+                output_label: c.output_label.clone(),
+            })
+            .collect(),
+        macros: model
+            .macros
+            .iter()
+            .map(|m| MacroSlot {
+                index: m.index,
+                actions: m
+                    .actions
+                    .iter()
+                    .map(|a| MacroAction {
+                        kind: a.kind.clone(),
+                        keys: a.keys.clone(),
+                        text: a.text.clone(),
+                        delay: a.delay,
+                    })
+                    .collect(),
+            })
+            .collect(),
+        tap_dances: model
+            .tap_dances
+            .iter()
+            .map(|t| TapDance {
+                index: t.index,
+                on_tap: t.on_tap.clone(),
+                on_hold: t.on_hold.clone(),
+                on_double_tap: t.on_double_tap.clone(),
+                on_tap_hold: t.on_tap_hold.clone(),
+                tapping_term: t.tapping_term,
+            })
+            .collect(),
+        key_overrides: model
+            .key_overrides
+            .iter()
+            .map(|k| KeyOverride {
+                index: k.index,
+                trigger: k.trigger.clone(),
+                replacement: k.replacement.clone(),
+                layers: k.layers,
+                trigger_mods: k.trigger_mods,
+            })
+            .collect(),
+        alt_repeat_keys: model
+            .alt_repeat_keys
+            .iter()
+            .map(|r| AltRepeat {
+                index: r.index,
+                keycode: r.keycode.clone(),
+                alt_keycode: r.alt_keycode.clone(),
+                allowed_mods: r.allowed_mods,
+                options: r.options,
+            })
+            .collect(),
+    }
 }

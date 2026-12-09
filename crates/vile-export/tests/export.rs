@@ -34,6 +34,7 @@ fn view() -> LayerExportView {
             ],
         }],
         theme: Theme::dark(),
+        features: Default::default(),
     }
 }
 

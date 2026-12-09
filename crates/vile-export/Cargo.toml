@@ -12,6 +12,7 @@ unsafe_code = "forbid"
 
 [dependencies]
 vile-app-core = { path = "../vile-app-core" }
+vile-core = { path = "../vile-core" }
 resvg = { version = "=0.51.0", default-features = false, features = ["text"] }
 usvg = { version = "=0.51.0", default-features = false, features = ["text", "memmap-fonts"] }
 tiny-skia = "=0.12.0"

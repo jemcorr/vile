@@ -1,8 +1,8 @@
 //! Layer sheet plan, ported from `planLayerSheet` in `app/src/lib/layer-export.ts`.
-//! Layout numbers and texts match the TypeScript; the feature cards (combos, macros,
-//! tap dances, key overrides, alt repeat) are not ported.
+//! Layout numbers and texts match the TypeScript. The feature cards are in `cards.rs`.
 
 use crate::ExportError;
+use crate::cards::{Features, Section, layout_features};
 
 pub const UNIT: f64 = 60.0;
 pub const GAP: f64 = 4.0;
@@ -12,6 +12,8 @@ pub const KEY_RADIUS: f64 = 7.0;
 pub const TILE_RADIUS: f64 = 12.0;
 pub const HEADING_SIZE: f32 = 20.0;
 pub const HEADING_LINE: f64 = 26.0;
+const MAX_DIMENSION: u64 = 16384;
+const MAX_PIXELS: u64 = 16_777_216;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Weight {
@@ -158,6 +160,7 @@ pub struct LayerExportView {
     pub keys: Vec<BoardKey>,
     pub layers: Vec<LayerView>,
     pub theme: Theme,
+    pub features: Features,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -176,6 +179,8 @@ pub struct Sheet {
     pub theme: Theme,
     pub keys: Vec<BoardKey>,
     pub tiles: Vec<Tile>,
+    /// Feature card sections below the layer grid, in editor order.
+    pub sections: Vec<Section>,
     pub bounds: Rect,
     pub board_width: f64,
     pub tile_width: f64,
@@ -191,7 +196,7 @@ impl Sheet {
         (self.width * SCALE, self.height * SCALE)
     }
 
-    /// The error the TypeScript raises when there is nothing to draw.
+    /// The errors the TypeScript raises: nothing to draw, or an image that is too large.
     pub fn validate(&self) -> Result<(), ExportError> {
         if self.keys.is_empty() {
             return Err(ExportError::Empty(
@@ -202,6 +207,17 @@ impl Sheet {
             return Err(ExportError::Empty(
                 "No layers to export. Every layer contains only blank or transparent keys.".into(),
             ));
+        }
+        let (width, height) = self.pixel_size();
+        let too_large = !(width * height).is_finite()
+            || width > MAX_DIMENSION as f64
+            || height > MAX_DIMENSION as f64
+            || width * height > MAX_PIXELS as f64;
+        if too_large {
+            return Err(ExportError::TooLarge {
+                width: width.ceil() as u64,
+                height: height.ceil() as u64,
+            });
         }
         Ok(())
     }
@@ -311,11 +327,13 @@ pub fn plan_layer_sheet(view: &LayerExportView, measure: &dyn Measure) -> Sheet 
     }
     let rows = tiles.len().div_ceil(columns) as f64;
     let width = columns as f64 * tile_width + (columns as f64 + 1.0) * PADDING;
-    let height = rows * tile_height + (rows + 1.0) * PADDING;
+    let layer_bottom = rows * tile_height + (rows + 1.0) * PADDING;
+    let (sections, height) = layout_features(&view.features, measure, width, layer_bottom);
     Sheet {
         keyboard_name: view.keyboard_name.clone(),
         theme: view.theme.clone(),
         keys: view.keys.clone(),
+        sections,
         tiles: tiles
             .into_iter()
             .enumerate()
