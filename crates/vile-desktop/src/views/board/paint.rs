@@ -20,8 +20,8 @@ pub const FIT_CAP: FitCap = FitCap {
     max_height: 455.0,
 };
 
-/// Maps SVG units to px inside the board area. WP3.2b replaces the fit with zoom and pan
-/// (`view_box_for`, `zoom_at`, `clamp_center`); everything else reads only this.
+/// Maps SVG units to px inside the board area: the fit, or a zoomed and panned view box
+/// (`view_box_for`, `zoom_at`, `clamp_center`). Painting, hit testing and markers read only this.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ViewTransform {
     /// px per SVG unit.
@@ -42,6 +42,17 @@ impl ViewTransform {
             offset: Point {
                 x: (area.w - content.w * scale) / 2.0 - content.x * scale,
                 y: (area.h - content.h * scale) / 2.0 - content.y * scale,
+            },
+        }
+    }
+
+    /// The view box `vb` (SVG units) shown at `scale` px per SVG unit.
+    pub fn view_box(vb: VBox, scale: f64) -> Self {
+        Self {
+            scale,
+            offset: Point {
+                x: -vb.x * scale,
+                y: -vb.y * scale,
             },
         }
     }

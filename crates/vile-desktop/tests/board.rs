@@ -4,13 +4,14 @@
 use std::path::PathBuf;
 
 use gpui::{
-    Bounds, Entity, Modifiers, MouseButton, MouseUpEvent, Pixels, TestAppContext,
-    VisualTestContext, point, px,
+    Bounds, Entity, Modifiers, MouseButton, MouseUpEvent, PinchEvent, Pixels, ScrollDelta,
+    ScrollEvent, TestAppContext, VisualTestContext, point, px,
 };
 use vile_app_core::app::{AppModel, Command, Effect};
 use vile_app_core::geometry::{Point, marquee_keys};
 use vile_app_core::modes::Mode;
-use vile_app_core::settings::Settings;
+use vile_app_core::registry::CommandId;
+use vile_app_core::settings::{BoardZoom, Settings};
 use vile_core::board::KeyRect;
 use vile_desktop::startup::PLATFORM;
 use vile_desktop::views::Shell;
@@ -765,4 +766,208 @@ fn slot_hover_without_details(cx: &mut TestAppContext) {
     let hover = shell.read_with(vcx, |s, cx| s.model(cx).key_hover(&ids[0]));
     assert_eq!(hover, "Plays a slot. · M0");
     assert!(hover_shows(vcx, &ids[0], &hover));
+}
+
+// Zoom, pan, pinch and reveal (`Keyboard.svelte`'s wheel, gesture and `revealCursor`). The
+// Svelte suite has no board zoom cases; `zoom.test.ts`, `reveal.test.ts` and the App zoom case
+// are ported in vile-app-core.
+
+fn settle(cx: &mut VisualTestContext) {
+    cx.run_until_parked();
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+}
+
+fn run(shell: &Entity<Shell>, cx: &mut VisualTestContext, cmd: Command) {
+    shell.update_in(cx, |s, window, cx| s.dispatch(cmd, window, cx));
+    settle(cx);
+}
+
+fn zoom(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> BoardZoom {
+    shell.read_with(cx, |s, cx| s.model(cx).settings.board_zoom)
+}
+
+fn scroll(cx: &mut VisualTestContext, at: gpui::Point<Pixels>, dy: f32, modifiers: Modifiers) {
+    cx.simulate_event(ScrollEvent {
+        position: at,
+        delta: ScrollDelta::Pixels(point(px(0.), px(dy))),
+        modifiers,
+        ..Default::default()
+    });
+    settle(cx);
+}
+
+fn canvas(cx: &mut VisualTestContext) -> Bounds<Pixels> {
+    cx.debug_bounds("board-canvas").expect("board canvas")
+}
+
+fn inside(outer: Bounds<Pixels>, b: Bounds<Pixels>) -> bool {
+    b.origin.x >= outer.origin.x
+        && b.origin.y >= outer.origin.y
+        && b.bottom_right().x <= outer.bottom_right().x
+        && b.bottom_right().y <= outer.bottom_right().y
+}
+
+/// The key whose centre is nearest the canvas centre, at a zoom that overflows the test window.
+fn middle_key(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> String {
+    run(shell, cx, Command::SetBoardZoom(BoardZoom::Scale(3.0)));
+    let mid = canvas(cx).center();
+    let ks = keys(shell, cx);
+    let dist = |p: gpui::Point<Pixels>| f32::from(p.x - mid.x).hypot(f32::from(p.y - mid.y));
+    ks.iter()
+        .min_by(|a, b| dist(centre(cx, &a.id)).total_cmp(&dist(centre(cx, &b.id))))
+        .unwrap()
+        .id
+        .clone()
+}
+
+fn near(a: gpui::Point<Pixels>, b: gpui::Point<Pixels>) -> bool {
+    (f32::from(a.x - b.x)).abs() < 1.0 && (f32::from(a.y - b.y)).abs() < 1.0
+}
+
+#[gpui::test]
+fn zoom_in_then_click_selects_the_key_under_the_pointer(cx: &mut TestAppContext) {
+    let (shell, vcx) = mount(cx, corne_model("zoom-click"));
+    for _ in 0..8 {
+        run(&shell, vcx, Command::Run(CommandId::ZoomIn));
+    }
+    assert!(matches!(zoom(&shell, vcx), BoardZoom::Scale(s) if s > 1.0));
+    let area = canvas(vcx);
+    let ks = keys(&shell, vcx);
+    let mut clicked = 0;
+    for k in &ks {
+        let b = bounds(vcx, &k.id).unwrap();
+        // The floating inspector card covers part of the board.
+        let card = vcx.debug_bounds("inspector-card");
+        if !area.contains(&b.center()) || card.is_some_and(|c| c.contains(&b.center())) {
+            continue;
+        }
+        click(vcx, b.center(), Modifiers::default());
+        assert_eq!(selection(&shell, vcx), vec![k.id.clone()]);
+        clicked += 1;
+    }
+    assert!(clicked > 0 && clicked < ks.len(), "zoomed past the area");
+}
+
+#[gpui::test]
+fn wheel_pans_a_zoomed_board(cx: &mut TestAppContext) {
+    let (shell, vcx) = mount(cx, corne_model("wheel-pan"));
+    let id = keys(&shell, vcx)[0].id.clone();
+    let fit = bounds(vcx, &id).unwrap();
+    let mid = canvas(vcx).center();
+    // At fit a plain wheel does nothing.
+    scroll(vcx, mid, -40., Modifiers::default());
+    assert_eq!(bounds(vcx, &id).unwrap(), fit);
+    run(&shell, vcx, Command::SetBoardZoom(BoardZoom::Scale(4.0)));
+    let before = bounds(vcx, &id).unwrap();
+    // GPUI's negative y is the DOM's positive deltaY: scroll down, the board moves up.
+    scroll(vcx, mid, -40., Modifiers::default());
+    let after = bounds(vcx, &id).unwrap();
+    assert!((f32::from(before.origin.y - after.origin.y) - 40.).abs() < 1.0);
+    assert_eq!(before.origin.x, after.origin.x);
+}
+
+#[gpui::test]
+fn command_wheel_zooms_around_the_pointer(cx: &mut TestAppContext) {
+    let (shell, vcx) = mount(cx, corne_model("wheel-zoom"));
+    let id = middle_key(&shell, vcx);
+    let at = centre(vcx, &id);
+    let size = bounds(vcx, &id).unwrap().size;
+    scroll(vcx, at, 10., cmd());
+    assert!(matches!(zoom(&shell, vcx), BoardZoom::Scale(s) if s > 3.0));
+    assert!(bounds(vcx, &id).unwrap().size.width > size.width);
+    assert!(
+        near(centre(vcx, &id), at),
+        "the key stays under the pointer"
+    );
+    // ctrl-wheel too, and zooming out again.
+    let ctrl = Modifiers {
+        control: true,
+        ..Default::default()
+    };
+    scroll(vcx, at, -10., ctrl);
+    assert!(near(centre(vcx, &id), at));
+    click(vcx, at, Modifiers::default());
+    assert_eq!(selection(&shell, vcx), vec![id]);
+}
+
+#[gpui::test]
+fn pinch_zooms_around_the_pointer(cx: &mut TestAppContext) {
+    let (shell, vcx) = mount(cx, corne_model("pinch"));
+    let id = middle_key(&shell, vcx);
+    let at = centre(vcx, &id);
+    vcx.simulate_event(PinchEvent {
+        position: at,
+        delta: 0.2,
+        ..Default::default()
+    });
+    settle(vcx);
+    assert!(matches!(zoom(&shell, vcx), BoardZoom::Scale(s) if (s - 3.6).abs() < 1e-6));
+    assert!(near(centre(vcx, &id), at));
+}
+
+#[gpui::test]
+fn reveal_brings_an_off_screen_key_into_view(cx: &mut TestAppContext) {
+    let (shell, vcx) = mount(cx, corne_model("reveal"));
+    run(&shell, vcx, Command::SetBoardZoom(BoardZoom::Scale(3.0)));
+    let area = canvas(vcx);
+    let ks = keys(&shell, vcx);
+    let far = ks
+        .iter()
+        .find(|k| !inside(area, bounds(vcx, &k.id).unwrap()))
+        .expect("an off-screen key")
+        .id
+        .clone();
+    shell.update_in(vcx, |s, window, cx| {
+        s.run_effects(vec![Effect::RevealKey(far.clone())], window, cx)
+    });
+    settle(vcx);
+    assert!(inside(area, bounds(vcx, &far).unwrap()));
+}
+
+#[gpui::test]
+fn arrows_reveal_the_cursor_key(cx: &mut TestAppContext) {
+    let (shell, vcx) = mount(cx, corne_model("reveal-arrows"));
+    run(&shell, vcx, Command::SetBoardZoom(BoardZoom::Scale(3.0)));
+    let area = canvas(vcx);
+    let cursor =
+        |vcx: &mut VisualTestContext| shell.read_with(vcx, |s, cx| s.model(cx).ui.cursor.clone());
+    let mut seen_hidden = false;
+    for _ in 0..12 {
+        vcx.simulate_keystrokes("right");
+        settle(vcx);
+        let id = cursor(vcx);
+        if id.is_empty() {
+            continue;
+        }
+        assert!(inside(area, bounds(vcx, &id).unwrap()), "{id} in view");
+        seen_hidden = true;
+    }
+    assert!(seen_hidden, "arrows moved the cursor");
+}
+
+#[gpui::test]
+fn fit_restores_the_fitted_board(cx: &mut TestAppContext) {
+    let (shell, vcx) = mount(cx, corne_model("fit"));
+    let ks = keys(&shell, vcx);
+    let fitted: Vec<_> = ks.iter().map(|k| bounds(vcx, &k.id).unwrap()).collect();
+    let canvas_size = canvas(vcx).size;
+    let mid = canvas(vcx).center();
+    scroll(vcx, mid, 60., cmd());
+    scroll(vcx, mid, -40., Modifiers::default());
+    assert_ne!(bounds(vcx, &ks[0].id).unwrap(), fitted[0]);
+    run(&shell, vcx, Command::Run(CommandId::ZoomFit));
+    assert_eq!(zoom(&shell, vcx), BoardZoom::Fit);
+    let now: Vec<_> = ks.iter().map(|k| bounds(vcx, &k.id).unwrap()).collect();
+    assert_eq!(now, fitted);
+    // The fit is capped at 1040×455 px.
+    let (l, r) = (
+        now.iter()
+            .map(|b| f32::from(b.origin.x))
+            .fold(f32::MAX, f32::min),
+        now.iter()
+            .map(|b| f32::from(b.bottom_right().x))
+            .fold(f32::MIN, f32::max),
+    );
+    assert!(r - l <= 1040.0 && r - l <= f32::from(canvas_size.width));
 }

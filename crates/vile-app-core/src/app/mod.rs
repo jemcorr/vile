@@ -430,6 +430,8 @@ pub enum Command {
     OpenInspectedSlot,
     /// The view reports the board's fitted scale (for zoom steps).
     BoardScale(f64),
+    /// The board's pointer zoom (wheel, pinch) chose this zoom (`onzoom` in `Keyboard.svelte`).
+    SetBoardZoom(crate::settings::BoardZoom),
     /// Open the changes sheet from the count.
     OpenChanges,
     /// The changes sheet's primary button.
@@ -933,6 +935,10 @@ impl AppModel {
             Command::FinishTriggers => self.done_triggers(out),
             Command::OpenInspectedSlot => self.open_inspected_slot(out),
             Command::BoardScale(scale) => self.ui.board_scale = scale,
+            Command::SetBoardZoom(zoom) => {
+                self.settings.board_zoom = zoom;
+                out.push(Effect::SaveSettings);
+            }
             Command::OpenChanges => self.open_changes(),
             Command::ConfirmSave => self.confirm_save(out),
             Command::ReviewSaveAs => {

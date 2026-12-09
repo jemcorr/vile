@@ -3,9 +3,8 @@
 //! synchronous answers and `Shell::later` for async ones.
 //!
 //! Not wired yet, each a no-op until its WP: updates (`RestartToUpdate`, `RequestRestart`,
-//! `CheckForUpdates`, `SetAutoUpdates`: no updater in the GPUI app yet, P6), `RevealKey`
-//! (zoom, WP3.2b), `FindKeycode` (picker, WP3.5), focus on feature slots (P5) and on the
-//! changes sheet's save button (WP3.7). `ExportLayers` answers "canceled" because the PNG
+//! `CheckForUpdates`, `SetAutoUpdates`: no updater in the GPUI app yet, P6), `FindKeycode`
+//! (picker, WP3.5), focus on feature slots (P5) and on the changes sheet's save button (WP3.7). `ExportLayers` answers "canceled" because the PNG
 //! export pipeline is not ported to the desktop yet.
 
 use std::time::Duration;
@@ -158,8 +157,14 @@ impl Shell {
             | Effect::RequestRestart
             | Effect::CheckForUpdates { .. }
             | Effect::SetAutoUpdates(_)
-            | Effect::RevealKey(_)
             | Effect::FindKeycode => {}
+            Effect::RevealKey(id) => {
+                // The board may be the one dispatching (arrows): reveal after it returns.
+                let board = self.board.downgrade();
+                cx.defer(move |cx| {
+                    board.update(cx, |b, cx| b.reveal(&id, cx)).ok();
+                });
+            }
             Effect::StartTimer { timer, ms } => {
                 self.timers.retain(|(t, _)| *t != timer);
                 let task = cx.spawn_in(window, async move |this, cx| {

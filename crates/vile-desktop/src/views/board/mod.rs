@@ -9,6 +9,12 @@
 //! selection as `selected`) and carries the hover tooltip (the Svelte `<title>`, from
 //! `AppModel::key_hover`). It is not focusable: the board is one Tab stop and arrows move the
 //! cursor through the model.
+//!
+//! Zoom and pan follow `Keyboard.svelte`: the model's `board_zoom` setting picks the scale (the
+//! capped fit, or an absolute scale), the view keeps the pan centre. Plain wheel pans when the
+//! board is larger than the area; ⌘/ctrl-wheel and trackpad pinch zoom around the pointer; a
+//! middle-button drag pans. Arrow moves (`RevealKey`) and zoom commands bring the cursor key into
+//! view; pointer selection and pointer zoom never pan.
 
 pub mod hit;
 pub mod paint;
@@ -19,12 +25,17 @@ use std::rc::Rc;
 use gpui::{
     AccessibleAction, AnyView, Bounds, Context, DispatchPhase, Entity, FocusHandle,
     InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, ParentElement, Pixels, Render, Role, SharedString, StatefulInteractiveElement,
-    Styled, Subscription, WeakEntity, Window, canvas, div, prelude::*, px,
+    MouseUpEvent, ParentElement, PinchEvent, Pixels, Render, Role, ScrollEvent, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window, canvas, div, prelude::*,
+    px,
 };
 use vile_app_core::app::{Command, KeyTarget};
-use vile_app_core::geometry::{Point, Size, rotate};
+use vile_app_core::geometry::{
+    Box as VBox, Point, REVEAL_MARGIN, RevealRect, Size, clamp_center, clamp_scale, fit_scale,
+    reveal_shift, rotate, view_box_for, zoom_at,
+};
 use vile_app_core::registry::KeyLike;
+use vile_app_core::settings::BoardZoom;
 use vile_session::dto::BoardKeyDto;
 use vile_ui::theme::ActiveTheme;
 use vile_ui::tooltip::Tooltip;
@@ -44,6 +55,16 @@ pub struct BoardView {
     drop: Option<String>,
     /// The painted key under the pointer.
     pub hover: Option<String>,
+    /// Pan centre in SVG units; `None` is the content centre.
+    center: Option<Point>,
+    /// The content box the centre belongs to; a new one resets the centre.
+    content: Option<VBox>,
+    /// A middle-button pan: press position (window px), centre and scale at the press.
+    pan: Option<(gpui::Point<Pixels>, Point, f64)>,
+    /// The zoom setting last rendered, to reveal the cursor when a command changes it.
+    shown_zoom: Option<BoardZoom>,
+    /// The zoom the pointer set last (wheel, pinch); it does not reveal.
+    pointer_zoom_to: Option<BoardZoom>,
     _observe: Subscription,
 }
 
@@ -64,6 +85,11 @@ impl BoardView {
             gesture: None,
             drop: None,
             hover: None,
+            center: None,
+            content: None,
+            pan: None,
+            shown_zoom: None,
+            pointer_zoom_to: None,
             _observe,
         }
     }
@@ -72,14 +98,154 @@ impl BoardView {
         paint::board_keys(&self.state.read(cx).model)
     }
 
-    /// The current SVG-to-area transform (the fit until WP3.2b adds zoom and pan).
-    pub fn view_transform(&self, cx: &gpui::App) -> ViewTransform {
+    fn frame(&self, cx: &gpui::App) -> Frame {
         let a = self.area.get();
-        let area = Size {
+        let size = Size {
             w: f64::from(f32::from(a.size.width)),
             h: f64::from(f32::from(a.size.height)),
         };
-        ViewTransform::fit(paint::content(&self.keys(cx)), area)
+        let content = paint::content(&self.keys(cx));
+        let fit_s = fit_scale(content, size, paint::FIT_CAP);
+        let zoom = self.state.read(cx).model.settings.board_zoom;
+        let s = match zoom {
+            BoardZoom::Fit => fit_s,
+            BoardZoom::Scale(z) => clamp_scale(z),
+        };
+        let centre = Point {
+            x: content.x + content.w / 2.0,
+            y: content.y + content.h / 2.0,
+        };
+        let center = match self.center {
+            Some(c) if self.content == Some(content) => c,
+            _ => centre,
+        };
+        let c = clamp_center(center, content, size, s, PAN_MARGIN);
+        Frame {
+            content,
+            size,
+            fit_s,
+            s,
+            c,
+            zoom,
+        }
+    }
+
+    /// The current SVG-to-area transform: the capped fit, or the zoomed and panned view box.
+    pub fn view_transform(&self, cx: &gpui::App) -> ViewTransform {
+        let f = self.frame(cx);
+        if !f.live() {
+            return ViewTransform::fit(f.content, f.size);
+        }
+        ViewTransform::view_box(view_box_for(f.c, f.size, f.s), f.s)
+    }
+
+    fn set_center(&mut self, c: Point, f: &Frame, cx: &mut Context<Self>) {
+        self.content = Some(f.content);
+        self.center = Some(c);
+        cx.notify();
+    }
+
+    /// Brings key `id` fully into view, [`REVEAL_MARGIN`] px clear of the area's edges, when
+    /// zoomed past fit (`revealCursor`). A key that cannot fit is centred.
+    pub fn reveal(&mut self, id: &str, cx: &mut Context<Self>) {
+        let f = self.frame(cx);
+        if f.zoom == BoardZoom::Fit || !f.live() || id.is_empty() {
+            return;
+        }
+        let keys = self.keys(cx);
+        let Some(key) = keys.iter().find(|k| k.id == id) else {
+            return;
+        };
+        let b = key_box(key);
+        let to_x = |x: f64| f.size.w / 2.0 + (x - f.c.x) * f.s;
+        let to_y = |y: f64| f.size.h / 2.0 + (y - f.c.y) * f.s;
+        let shift = reveal_shift(
+            RevealRect {
+                l: to_x(b.l),
+                t: to_y(b.t),
+                r: to_x(b.r),
+                b: to_y(b.b),
+            },
+            RevealRect {
+                l: 0.0,
+                t: 0.0,
+                r: f.size.w,
+                b: f.size.h,
+            },
+            &[],
+            REVEAL_MARGIN,
+        );
+        if shift.dx == 0.0 && shift.dy == 0.0 {
+            return;
+        }
+        let c = Point {
+            x: f.c.x - shift.dx / f.s,
+            y: f.c.y - shift.dy / f.s,
+        };
+        self.set_center(clamp_center(c, f.content, f.size, f.s, PAN_MARGIN), &f, cx);
+    }
+
+    /// Zooms to `s1` keeping the point under `pos` (window px) in place, and stores the zoom.
+    fn zoom_around(
+        &mut self,
+        pos: gpui::Point<Pixels>,
+        s1: f64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let f = self.frame(cx);
+        if !f.live() {
+            return;
+        }
+        let u = self.units(pos, cx);
+        let p = Point {
+            x: u.x * U,
+            y: u.y * U,
+        };
+        self.set_center(zoom_at(f.c, p, f.s, s1), &f, cx);
+        let zoom = BoardZoom::Scale(s1);
+        self.pointer_zoom_to = Some(zoom);
+        self.dispatch(Command::SetBoardZoom(zoom), window, cx);
+    }
+
+    fn wheel(&mut self, e: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let f = self.frame(cx);
+        if !f.live() {
+            return;
+        }
+        // GPUI deltas point the content's way; the DOM's point the view's way.
+        let d = e.delta.pixel_delta(window.line_height());
+        let (dx, dy) = (-f64::from(f32::from(d.x)), -f64::from(f32::from(d.y)));
+        if e.modifiers.control || e.modifiers.platform {
+            cx.stop_propagation();
+            let d = dy.clamp(-50.0, 50.0);
+            self.zoom_around(e.position, clamp_scale(f.s * (-d * 0.01).exp()), window, cx);
+        } else if f.s > f.fit_s + 1e-6 {
+            cx.stop_propagation();
+            let c = Point {
+                x: f.c.x + dx / f.s,
+                y: f.c.y + dy / f.s,
+            };
+            self.set_center(clamp_center(c, f.content, f.size, f.s, PAN_MARGIN), &f, cx);
+        }
+    }
+
+    fn pinch(&mut self, e: &PinchEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let f = self.frame(cx);
+        if !f.live() {
+            return;
+        }
+        cx.stop_propagation();
+        let s1 = clamp_scale(f.s * (1.0 + f64::from(e.delta)));
+        self.zoom_around(e.position, s1, window, cx);
+    }
+
+    fn pan_down(&mut self, e: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let f = self.frame(cx);
+        if f.live() {
+            self.pan = Some((e.position, f.c, f.s));
+            cx.stop_propagation();
+        }
     }
 
     fn units(&self, p: gpui::Point<Pixels>, cx: &gpui::App) -> Point {
@@ -106,6 +272,15 @@ impl BoardView {
     }
 
     fn moved(&mut self, e: &MouseMoveEvent, cx: &mut Context<Self>) {
+        if let Some((start, from, s)) = self.pan {
+            let f = self.frame(cx);
+            let c = Point {
+                x: from.x - f64::from(f32::from(e.position.x - start.x)) / s,
+                y: from.y - f64::from(f32::from(e.position.y - start.y)) / s,
+            };
+            self.set_center(clamp_center(c, f.content, f.size, s, PAN_MARGIN), &f, cx);
+            return;
+        }
         let p = self.units(e.position, cx);
         let keys = self.keys(cx);
         if let Some(g) = &mut self.gesture {
@@ -147,11 +322,63 @@ impl BoardView {
     /// Ends a gesture without a command (Escape, `cancel`).
     pub fn cancel(&mut self, cx: &mut Context<Self>) -> bool {
         self.drop = None;
+        self.pan = None;
         let had = self.gesture.take().is_some();
         if had {
             cx.notify();
         }
         had
+    }
+}
+
+/// How far (px) the content edge may move inside the area when panned (`clampCenter`'s default).
+const PAN_MARGIN: f64 = 24.0;
+
+/// The resolved zoom and pan of one layout.
+struct Frame {
+    content: VBox,
+    size: Size,
+    fit_s: f64,
+    s: f64,
+    c: Point,
+    zoom: BoardZoom,
+}
+
+impl Frame {
+    fn live(&self) -> bool {
+        self.s > 0.0 && self.size.w > 0.0 && self.size.h > 0.0
+    }
+}
+
+/// Left, top, right, bottom edges in SVG units.
+struct Edges4 {
+    l: f64,
+    t: f64,
+    r: f64,
+    b: f64,
+}
+
+/// The key's painted outline (rotated, with its secondary part) as a box in SVG units (`keyBox`).
+fn key_box(key: &BoardKeyDto) -> Edges4 {
+    let mut parts = vec![(key.x, key.y, key.w, key.h)];
+    if let Some(s) = &key.secondary {
+        parts.push((key.x + s.x, key.y + s.y, s.w, s.h));
+    }
+    let pts: Vec<Point> = parts
+        .iter()
+        .flat_map(|&(x, y, w, h)| {
+            [(x, y), (x + w, y), (x, y + h), (x + w, y + h)]
+                .map(|(x, y)| rotate(key, Point { x, y }))
+        })
+        .collect();
+    let fold = |f: fn(f64, f64) -> f64, init: f64, g: fn(&Point) -> f64| {
+        pts.iter().map(g).fold(init, f) * U
+    };
+    Edges4 {
+        l: fold(f64::min, f64::INFINITY, |p| p.x),
+        t: fold(f64::min, f64::INFINITY, |p| p.y),
+        r: fold(f64::max, f64::NEG_INFINITY, |p| p.x),
+        b: fold(f64::max, f64::NEG_INFINITY, |p| p.y),
     }
 }
 
@@ -249,6 +476,32 @@ fn layer_tabs(
 impl Render for BoardView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let board_keys = self.keys(cx);
+        let content = paint::content(&board_keys);
+        if self.content != Some(content) {
+            self.content = Some(content);
+            self.center = None;
+        }
+        let zoom = self.state.read(cx).model.settings.board_zoom;
+        if zoom == BoardZoom::Fit {
+            self.center = None;
+        }
+        if let Some(prev) = self.shown_zoom
+            && prev != zoom
+            && self.pointer_zoom_to != Some(zoom)
+        {
+            let cursor = self.state.read(cx).model.ui.cursor.clone();
+            self.reveal(&cursor, cx);
+        }
+        self.shown_zoom = Some(zoom);
+        self.pointer_zoom_to = None;
+        let frame = self.frame(cx);
+        let scale = if frame.s > 0.0 { frame.s } else { 1.0 };
+        if (self.state.read(cx).model.ui.board_scale - scale).abs() > 1e-9 {
+            let state = self.state.clone();
+            cx.defer(move |cx| {
+                state.update(cx, |s, _| s.model.dispatch(Command::BoardScale(scale)));
+            });
+        }
         let view = self.view_transform(cx);
         let keys = paint::keys(&self.state.read(cx).model, &board_keys);
         let shell = self.shell.clone();
@@ -328,8 +581,17 @@ impl Render for BoardView {
                     }
                 });
                 window.on_mouse_event(move |e: &MouseUpEvent, phase, window, cx| {
-                    if phase == DispatchPhase::Bubble && e.button == MouseButton::Left {
-                        this.update(cx, |b, cx| b.up(e, window, cx)).ok();
+                    if phase != DispatchPhase::Bubble {
+                        return;
+                    }
+                    match e.button {
+                        MouseButton::Left => {
+                            this.update(cx, |b, cx| b.up(e, window, cx)).ok();
+                        }
+                        MouseButton::Middle => {
+                            this.update(cx, |b, _| b.pan = None).ok();
+                        }
+                        _ => {}
                     }
                 });
             },
@@ -371,6 +633,10 @@ impl Render for BoardView {
                     .min_h(px(120.))
                     .when(self.hover.is_some(), |d| d.cursor_pointer())
                     .on_mouse_down(MouseButton::Left, cx.listener(Self::down))
+                    .on_mouse_down(MouseButton::Middle, cx.listener(Self::pan_down))
+                    .on_scroll(cx.listener(Self::wheel))
+                    .on_pinch(cx.listener(Self::pinch))
+                    .overflow_hidden()
                     .child(painter)
                     .children(markers),
             )

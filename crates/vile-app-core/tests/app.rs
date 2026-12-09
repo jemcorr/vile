@@ -711,6 +711,15 @@ fn zoom_steps_and_fit_are_stored_in_settings() {
     assert_eq!(serde_json::to_value(m.settings.board_zoom).unwrap(), "fit");
 }
 
+/// The board's pointer zoom stores its level like the zoom buttons do.
+#[test]
+fn pointer_zoom_is_stored_in_settings() {
+    let mut m = corne();
+    let fx = m.dispatch(Command::SetBoardZoom(BoardZoom::Scale(1.7)));
+    assert!(fx.contains(&Effect::SaveSettings));
+    assert_eq!(m.settings.board_zoom, BoardZoom::Scale(1.7));
+}
+
 /// vitest: App.test.ts "desktop editing workflow > keeps the Keymap inspector as a floating card that collapses and remembers it"
 ///
 /// State part only: collapsing is a persisted setting. The card layout is a view concern.
