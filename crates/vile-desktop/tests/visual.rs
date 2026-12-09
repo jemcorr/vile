@@ -1,0 +1,41 @@
+//! Review screenshots of the shell. Not pixel asserts. Run with
+//! `cargo test -p vile-desktop --test visual -- --ignored`.
+//! PNGs go to `target/visual/vile-desktop/shell-<theme>.png` in the workspace root.
+//!
+//! `VisualTestAppContext` needs the process main thread on macOS and libtest runs tests on
+//! spawned threads, so this runs `vile-app --screenshots <dir>` (feature `screenshots`).
+#![cfg(target_os = "macos")]
+
+use std::path::PathBuf;
+use std::process::Command;
+
+#[test]
+#[ignore = "needs a macOS GPU session; writes review PNGs"]
+fn render_shell_screenshots() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let dir = root.join("target/visual/vile-desktop");
+    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+    let status = Command::new(cargo)
+        .args([
+            "run",
+            "-q",
+            "-p",
+            "vile-desktop",
+            "--features",
+            "screenshots",
+            "--",
+        ])
+        .arg("--screenshots")
+        .arg(&dir)
+        .current_dir(&root)
+        .status()
+        .expect("start vile-app");
+    assert!(status.success(), "vile-app --screenshots failed: {status}");
+    for name in ["shell-light.png", "shell-dark.png"] {
+        let path = dir.join(name);
+        let len = std::fs::metadata(&path)
+            .unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+            .len();
+        assert!(len > 0, "{} is empty", path.display());
+    }
+}

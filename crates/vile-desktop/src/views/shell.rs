@@ -1,0 +1,468 @@
+//! The root view: toolbar, workspace tabs, main area, toast, overlays.
+//!
+//! Data flow: input becomes a [`Command`]; [`Shell::dispatch`] hands it to the model, runs the
+//! returned `Effect`s (see `crate::effects`), syncs the overlays with the model (palette, apply
+//! sheet) and re-renders. Async effect results come back through [`Shell::later`] as another
+//! model call on the main thread.
+
+use std::path::PathBuf;
+
+use gpui::{
+    AnyWindowHandle, Context, Entity, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent,
+    ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled, Subscription,
+    Task, Window, div, prelude::*, px,
+};
+use vile_app_core::app::{AppModel, Command, Effect, KeyTarget, Timer};
+use vile_app_core::focus::RegionId;
+use vile_app_core::modes::Mode;
+use vile_app_core::registry::{CommandId, format_shortcut};
+use vile_ui::actions::ModalGuardExt;
+use vile_ui::controls::Button;
+use vile_ui::focus::RegionHost;
+use vile_ui::overlay::{OverlayId, OverlayStack};
+use vile_ui::palette::open_palette;
+use vile_ui::theme::ActiveTheme;
+use vile_ui::toast::{Toast, ToastData};
+
+use super::{board, palette, toolbar};
+use crate::apply::{ApplySheet, Closed, Notice};
+use crate::menus;
+use crate::startup::{PLATFORM, WriteToKeyboard, trace};
+
+/// The model, as an entity other views can read and observe.
+pub struct AppState {
+    /// The headless app model.
+    pub model: AppModel,
+}
+
+/// The window's root view.
+pub struct Shell {
+    /// The model.
+    pub state: Entity<AppState>,
+    /// Sheets, dialogs, popovers and menus of this window.
+    pub overlays: OverlayStack,
+    /// Focus regions by the core's region ids.
+    pub regions: RegionHost<RegionId>,
+    /// The board's focus handle (the `Board` region).
+    pub board_focus: FocusHandle,
+    toolbar_focus: FocusHandle,
+    window: AnyWindowHandle,
+    pub(crate) timers: Vec<(Timer, Task<()>)>,
+    palette: Option<OverlayId>,
+    _palette_sub: Option<Subscription>,
+    sheet: Option<(Entity<ApplySheet>, Subscription)>,
+    /// Where `Effect::SaveSettings` writes; `None` skips saving (tests, screenshots).
+    pub settings_path: Option<PathBuf>,
+    /// Quit after the first frame (`--smoke`).
+    pub smoke: bool,
+    rendered: bool,
+    _observe: Subscription,
+}
+
+impl Shell {
+    /// A shell over `model`. Call [`Shell::start`] to run the model's start-up effects.
+    pub fn new(model: AppModel, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let state = cx.new(|_| AppState { model });
+        let _observe = cx.observe(&state, |_, _, cx| cx.notify());
+        let board_focus = cx.focus_handle();
+        let toolbar_focus = cx.focus_handle();
+        let regions = RegionHost::new();
+        regions.register(RegionId::Board, &board_focus, window, cx);
+        regions.register(RegionId::Toolbar, &toolbar_focus, window, cx);
+        window.focus(&board_focus, cx);
+        crate::startup::guard_window(window, cx);
+        let mut shell = Self {
+            state,
+            overlays: OverlayStack::new(),
+            regions,
+            board_focus,
+            toolbar_focus,
+            window: window.window_handle(),
+            timers: Vec::new(),
+            palette: None,
+            _palette_sub: None,
+            sheet: None,
+            settings_path: None,
+            smoke: false,
+            rendered: false,
+            _observe,
+        };
+        shell.dispatch(
+            Command::RegionsVisible(vec![
+                RegionId::Toolbar,
+                RegionId::Workspaces,
+                RegionId::Board,
+            ]),
+            window,
+            cx,
+        );
+        shell
+    }
+
+    /// Runs the model's start-up effects (the definition refresh).
+    pub fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let fx = self.state.update(cx, |s, _| s.model.start());
+        self.run_effects(fx, window, cx);
+    }
+
+    /// The model.
+    pub fn model<'a>(&self, cx: &'a gpui::App) -> &'a AppModel {
+        &self.state.read(cx).model
+    }
+
+    /// The open palette overlay, if any.
+    pub fn palette_open(&self) -> bool {
+        self.palette.is_some_and(|id| self.overlays.contains(id))
+    }
+
+    /// Sends one command to the model and runs what it asks for.
+    pub fn dispatch(&mut self, cmd: Command, window: &mut Window, cx: &mut Context<Self>) {
+        let fx = self.state.update(cx, |s, _| s.model.dispatch(cmd));
+        self.after(fx, window, cx);
+    }
+
+    fn after(&mut self, fx: Vec<Effect>, window: &mut Window, cx: &mut Context<Self>) {
+        self.run_effects(fx, window, cx);
+        self.sync_overlays(window, cx);
+        cx.notify();
+    }
+
+    /// Runs `f` on the model on the main thread soon, with this window, then its effects.
+    /// Async effect results (device reads, dialogs, jobs) come back through here.
+    pub fn later(
+        &self,
+        cx: &mut Context<Self>,
+        f: impl FnOnce(&mut AppModel) -> Vec<Effect> + 'static,
+    ) {
+        let handle = self.window;
+        let this = cx.entity().downgrade();
+        cx.defer(move |cx| {
+            let _ = handle.update(cx, |_, window, cx| {
+                if let Some(this) = this.upgrade() {
+                    this.update(cx, |s, cx| {
+                        let fx = s.state.update(cx, |st, _| f(&mut st.model));
+                        s.after(fx, window, cx);
+                    });
+                }
+            });
+        });
+    }
+
+    /// Opens or closes the overlays that follow model state: the palette (`Mode::Palette`)
+    /// and the apply sheet (`sheets.applying`).
+    fn sync_overlays(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (palette_mode, applying) = {
+            let m = self.model(cx);
+            (m.ui.mode == Mode::Palette, m.sheets.applying.is_some())
+        };
+        if palette_mode && !self.palette_open() {
+            let provider = palette::Provider {
+                state: self.state.clone(),
+                shell: cx.entity().downgrade(),
+            };
+            let (id, view) = open_palette(&self.overlays, provider, palette::texts(), window, cx);
+            // The overlay closes itself on Escape and on a run; leaving palette mode in the
+            // model follows when the palette view goes away, however it closed.
+            let sub = cx.observe_release_in(&view, window, |this, _, window, cx| {
+                this.palette = None;
+                if this.model(cx).ui.mode == Mode::Palette {
+                    this.dispatch(palette::escape(), window, cx);
+                }
+            });
+            self.palette = Some(id);
+            self._palette_sub = Some(sub);
+        } else if !palette_mode && let Some(id) = self.palette.take() {
+            self.overlays.close(id, window, cx);
+            self._palette_sub = None;
+        }
+        if applying && self.sheet.is_none() {
+            self.open_apply_sheet(window, cx);
+        }
+    }
+
+    /// Opens the apply sheet on the open document (the spike's sheet; P4 rebuilds it).
+    pub fn open_apply_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.sheet.is_some() {
+            return;
+        }
+        let model = self.model(cx);
+        let doc = match model.session().document() {
+            Ok(doc) => doc.clone(),
+            Err(e) => {
+                cx.set_global(Notice(Some(e.into())));
+                cx.notify();
+                return;
+            }
+        };
+        let label = model
+            .view()
+            .and_then(|v| v.path.as_deref())
+            .and_then(|p| std::path::Path::new(p).file_name())
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "the open layout".into());
+        let sheet = cx.new(|cx| ApplySheet::new(doc, label, cx));
+        let sub = cx.subscribe_in(&sheet, window, |this, _, _: &Closed, window, cx| {
+            this.sheet = None;
+            window.focus(&this.board_focus, cx);
+            if this.model(cx).sheets.applying.is_some() {
+                this.dispatch(Command::ApplyCancel, window, cx);
+            }
+            cx.notify();
+        });
+        let focus = sheet.read(cx).focus.clone();
+        window.focus(&focus, cx);
+        self.sheet = Some((sheet, sub));
+        cx.notify();
+    }
+
+    /// A modal sheet, dialog or mode is open: the model's, an overlay, or the apply sheet.
+    pub fn modal_open(&self, cx: &gpui::App) -> bool {
+        self.model(cx).modal_open() || self.overlays.modal_open() || self.sheet.is_some()
+    }
+
+    fn run_command(&mut self, a: &menus::RunCommand, window: &mut Window, cx: &mut Context<Self>) {
+        self.dispatch(Command::Menu(a.id), window, cx);
+    }
+
+    fn toast(&self, cx: &mut Context<Self>) -> Option<Toast> {
+        let m = self.model(cx);
+        let busy = m.pending_shown();
+        let t = m.toast.clone();
+        if !(m.toast_visible || busy) {
+            return None;
+        }
+        let mut data = if busy {
+            ToastData::new("Working…", "Dismiss message")
+        } else {
+            let t = t.clone()?;
+            let mut d = ToastData::new(t.text, "Dismiss message")
+                .error(t.error)
+                .dismissible(t.error || t.sticky);
+            if !t.detail.is_empty() {
+                d = d.detail(t.detail);
+            }
+            d
+        };
+        if !busy && let Some(action) = t.as_ref().and_then(|t| t.action.as_ref()) {
+            let shell = cx.entity().downgrade();
+            data = data.action(action.label().to_string(), move |window, cx| {
+                shell
+                    .update(cx, |s, cx| s.dispatch(Command::ToastAction, window, cx))
+                    .ok();
+            });
+        }
+        let shell = cx.entity().downgrade();
+        Some(
+            Toast::new("toast", data)
+                .visible(true)
+                .on_dismiss(move |_, window, cx| {
+                    shell
+                        .update(cx, |s, cx| s.dispatch(Command::DismissToast, window, cx))
+                        .ok();
+                }),
+        )
+    }
+
+    fn empty_state(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let c = cx.theme().colors.clone();
+        fn run(
+            id: CommandId,
+            cx: &mut Context<Shell>,
+        ) -> impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static {
+            cx.listener(move |this, _: &gpui::ClickEvent, window, cx| {
+                this.dispatch(Command::Run(id), window, cx)
+            })
+        }
+        let open = run(CommandId::Open, cx);
+        let read = run(CommandId::OpenKeyboard, cx);
+        div()
+            .flex_1()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap_4()
+            .child(
+                div()
+                    .text_2xl()
+                    .text_color(c.text)
+                    .child("Edit your keyboard visually."),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .child(
+                        Button::new(
+                            "empty-open",
+                            format!(
+                                "Open a Vial layout {}",
+                                format_shortcut(CommandId::Open, PLATFORM)
+                            ),
+                        )
+                        .on_click(move |e, w, cx| open(e, w, cx)),
+                    )
+                    .child(
+                        Button::new(
+                            "empty-read",
+                            format!(
+                                "Read a keyboard {}",
+                                format_shortcut(CommandId::OpenKeyboard, PLATFORM)
+                            ),
+                        )
+                        .on_click(move |e, w, cx| read(e, w, cx)),
+                    ),
+            )
+    }
+}
+
+impl Render for Shell {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.rendered {
+            self.rendered = true;
+            trace("first_render");
+            let smoke = self.smoke;
+            window.on_next_frame(move |_, cx| {
+                trace("next_frame");
+                if smoke {
+                    cx.quit();
+                }
+            });
+        }
+        let c = cx.theme().colors.clone();
+        let state = self.state.clone();
+        let (has_board, canvas_panel) = {
+            let model = &state.read(cx).model;
+            (
+                model.view().is_some_and(|v| v.board.is_some()),
+                model.ui.canvas_panel,
+            )
+        };
+        let toolbar = div()
+            .track_focus(&self.toolbar_focus)
+            .child(toolbar::render(&state, cx));
+        let main = if !has_board {
+            self.empty_state(cx).into_any_element()
+        } else {
+            let tabs = div()
+                .id("workspaces")
+                .role(Role::TabList)
+                .aria_label("Workspace panels")
+                .flex()
+                .px_3()
+                .pt_2()
+                .child(
+                    // Only Keymap: tabs for unported workspaces stay hidden until P5.
+                    div()
+                        .id("workspace-keymap")
+                        .role(Role::Tab)
+                        .px_3()
+                        .py_1()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .when(!canvas_panel, |d| d.bg(c.control))
+                        .child("Keymap")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.dispatch(Command::Run(CommandId::PanelKeymap), window, cx)
+                        })),
+                );
+            let area = if canvas_panel {
+                // Feature workspaces (⌘2–⌘6) are P5: nothing renders for them yet.
+                div().id("feature-workspace").flex_1().into_any_element()
+            } else {
+                div()
+                    .id("board-area")
+                    .flex_1()
+                    .p_4()
+                    .overflow_scroll()
+                    .child(board::render(&state, &self.board_focus.clone(), cx))
+                    .into_any_element()
+            };
+            div()
+                .flex_1()
+                .flex()
+                .flex_col()
+                .child(tabs)
+                .child(
+                    div()
+                        .flex_1()
+                        .flex()
+                        .flex_row()
+                        .child(area)
+                        // WP3.4: the floating inspector card mounts here.
+                        .child(div().id("inspector-slot"))
+                        // WP3.5: the picker bar and popup mount here.
+                        .child(div().id("picker-slot")),
+                )
+                .into_any_element()
+        };
+        let toast = self.toast(cx);
+        let notice = cx.try_global::<Notice>().and_then(|n| n.0.clone());
+        let this = cx.entity();
+        div()
+            .id("root")
+            // A menu click or shortcut must not change the document behind a sheet.
+            .modal_guard::<menus::RunCommand>(
+                move |cx| this.read(cx).modal_open(cx),
+                menus::modal_allows,
+            )
+            .on_action(cx.listener(Self::run_command))
+            .on_action(cx.listener(|this, _: &WriteToKeyboard, window, cx| {
+                this.open_apply_sheet(window, cx)
+            }))
+            .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
+                if e.keystroke.key != "escape" || !this.overlays.is_empty() || this.sheet.is_some()
+                {
+                    return;
+                }
+                if let Some(key) = board::key_like(e) {
+                    this.dispatch(
+                        Command::Key {
+                            key,
+                            target: KeyTarget::Control,
+                        },
+                        window,
+                        cx,
+                    );
+                }
+            }))
+            .size_full()
+            .relative()
+            .flex()
+            .flex_col()
+            .bg(c.background)
+            .text_color(c.text)
+            .text_sm()
+            .child(toolbar)
+            .child(main)
+            .when_some(notice, |d, n: SharedString| {
+                d.child(div().px_4().text_color(c.danger).child(n))
+            })
+            .when_some(toast, |d, t| {
+                d.child(
+                    div()
+                        .absolute()
+                        .bottom(px(16.))
+                        .left_0()
+                        .right_0()
+                        .flex()
+                        .justify_center()
+                        .child(t),
+                )
+            })
+            .when_some(self.sheet.as_ref().map(|(s, _)| s.clone()), |d, sheet| {
+                d.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .bg(c.scrim)
+                        .flex()
+                        .justify_center()
+                        .items_start()
+                        .pt(px(60.))
+                        .child(sheet),
+                )
+            })
+            .child(self.overlays.render(window, cx))
+    }
+}

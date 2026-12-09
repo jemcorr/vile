@@ -10,9 +10,18 @@ license.workspace = true
 [lints.rust]
 unsafe_code = "forbid"
 
+[lib]
+name = "vile_desktop"
+path = "src/lib.rs"
+
 [[bin]]
 name = "vile-app"
 path = "src/main.rs"
+
+[features]
+# `--screenshots <dir>` renders the shell offscreen. It needs GPUI's test support, which stays out
+# of normal builds. `tests/visual.rs` runs the binary with this feature.
+screenshots = ["gpui/test-support", "gpui_platform/test-support"]
 
 [dependencies]
 anyhow = "=1.0.104"

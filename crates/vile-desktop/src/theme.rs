@@ -7,9 +7,6 @@
 //! `scrim` = the literal `#00000066` of `.overlay` (`canvas.css` line 799, written `#0006`).
 //! Keycap kinds without a CSS rule (`basic`, `user`, `other`) use `--key-bg`, the `.key rect` default.
 
-// wired in WP2.2
-#![allow(dead_code)]
-
 use gpui::{Hsla, Rgba as GpuiRgba};
 use vile_app_core::style::{self, KeycapKind, Rgba, ThemeKind};
 use vile_ui::theme::{Appearance, Metrics, SYSTEM_UI_FONT, Theme, ThemeColors};

@@ -1,0 +1,12 @@
+//! Views. [`Shell`] is the window's root; the other modules render parts of it.
+//!
+//! The model lives in an [`AppState`] entity, not in the shell itself, so views that are
+//! their own entities (the palette today; inspector, picker and sheets later) can read it while
+//! the shell is being updated, and can observe it.
+
+pub mod board;
+pub mod palette;
+pub mod shell;
+pub mod toolbar;
+
+pub use shell::{AppState, Shell};
