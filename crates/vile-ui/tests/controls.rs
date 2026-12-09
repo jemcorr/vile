@@ -1,13 +1,16 @@
 //! Buttons, icons, assets and tooltips.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gpui::{
-    AppContext, AssetSource, Context, FocusHandle, Focusable, IntoElement, Modifiers,
-    ParentElement, Render, Styled, TestAppContext, Window, div, point, px,
+    AnyElement, AppContext, AssetSource, Context, FocusHandle, Focusable, IntoElement, Modifiers,
+    ParentElement, Render, SharedString, Styled, TestAppContext, Window, div, point, px,
 };
-use vile_ui::controls::{Assets, Button, ButtonVariant, Icon};
+use vile_ui::controls::{
+    Assets, Axis, Button, ButtonVariant, Disclosure, Icon, ResizeHandle, ResizeLimit, Segmented,
+    Switch,
+};
 use vile_ui::theme::{
     Appearance, Metrics, SYSTEM_UI_FONT, Theme, ThemeColors, ThemeMode, init as init_theme,
 };
@@ -183,7 +186,7 @@ fn tooltip_builder_returns_view_with_text(cx: &mut TestAppContext) {
     });
 }
 
-/// vitest: components/tooltips.test.ts "uses the detailed field tooltip while preserving the compact visible description"
+/// vitest: components/tooltips.test.ts "shared behavior hovers > uses the detailed field tooltip while preserving the compact visible description"
 #[gpui::test]
 fn detailed_tooltip_text_is_kept_whole(cx: &mut TestAppContext) {
     // The hover text is the caller's detail plus the wire name on a second line; the visible
@@ -195,5 +198,202 @@ fn detailed_tooltip_text_is_kept_whole(cx: &mut TestAppContext) {
     cx.read_entity(&tip, |t, _| assert_eq!(t.text_str(), detail));
 }
 
-// vitest-skip: components/tooltips.test.ts "marks a keycap changed from the comparison point and shows the earlier value on hover" needs keycap and baseline view-model fields (a vile concept) and the DOM change mark; vile-ui owns neither
-// vitest-skip: components/tooltips.test.ts "keeps the inspector heading compact and explains both the heading and base on hover" Svelte Inspector component and DOM headings; no counterpart in vile-ui
+// ===== Switch, segmented, chip, disclosure, resize tests =====
+
+/// Renders whatever `build` returns, with one focus handle the builder can track.
+struct Probe {
+    focus: FocusHandle,
+    build: Box<dyn Fn(&FocusHandle) -> AnyElement>,
+}
+
+impl Focusable for Probe {
+    fn focus_handle(&self, _: &gpui::App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Render for Probe {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().child((self.build)(&self.focus))
+    }
+}
+
+fn mount(
+    cx: &mut TestAppContext,
+    build: impl Fn(&FocusHandle) -> AnyElement + 'static,
+) -> &mut gpui::VisualTestContext {
+    cx.update(|cx| {
+        init_theme(
+            cx,
+            theme(Appearance::Light),
+            theme(Appearance::Dark),
+            ThemeMode::Light,
+        )
+    });
+    let (probe, cx) = cx.add_window_view(move |_, cx| Probe {
+        focus: cx.focus_handle().tab_stop(true),
+        build: Box::new(build),
+    });
+    probe.update_in(cx, |p, window, cx| window.focus(&p.focus, cx));
+    cx.run_until_parked();
+    cx
+}
+
+fn options(labels: &[&'static str]) -> Vec<(SharedString, SharedString)> {
+    labels
+        .iter()
+        .map(|l| (SharedString::from(*l), SharedString::from(*l)))
+        .collect()
+}
+
+#[gpui::test]
+fn switch_toggles_once_per_click(cx: &mut TestAppContext) {
+    let toggles = Rc::new(RefCell::new(Vec::new()));
+    let t = toggles.clone();
+    let cx = mount(cx, move |_| {
+        let t = t.clone();
+        Switch::new("s", "Haptics", false)
+            .on_toggle(move |next, _, _| t.borrow_mut().push(next))
+            .into_any_element()
+    });
+    cx.simulate_click(point(px(5.), px(5.)), Modifiers::none());
+    assert_eq!(*toggles.borrow(), vec![true]);
+}
+
+#[gpui::test]
+fn switch_disabled_does_not_toggle(cx: &mut TestAppContext) {
+    let toggles = Rc::new(RefCell::new(Vec::new()));
+    let t = toggles.clone();
+    let cx = mount(cx, move |_| {
+        let t = t.clone();
+        Switch::new("s", "Haptics", false)
+            .disabled("Locked by firmware")
+            .on_toggle(move |next, _, _| t.borrow_mut().push(next))
+            .into_any_element()
+    });
+    cx.simulate_click(point(px(5.), px(5.)), Modifiers::none());
+    press(cx, "space");
+    assert!(toggles.borrow().is_empty());
+}
+
+#[gpui::test]
+fn segmented_right_moves_selection(cx: &mut TestAppContext) {
+    let picks = Rc::new(RefCell::new(Vec::new()));
+    let p = picks.clone();
+    let cx = mount(cx, move |focus| {
+        let p = p.clone();
+        Segmented::new("seg", options(&["a", "b", "c"]), 0)
+            .track_focus(focus)
+            .on_select(move |i, _, _| p.borrow_mut().push(i))
+            .into_any_element()
+    });
+    press(cx, "right");
+    assert_eq!(*picks.borrow(), vec![1]);
+}
+
+#[gpui::test]
+fn segmented_right_wraps_to_first(cx: &mut TestAppContext) {
+    let picks = Rc::new(RefCell::new(Vec::new()));
+    let p = picks.clone();
+    let cx = mount(cx, move |focus| {
+        let p = p.clone();
+        Segmented::new("seg", options(&["a", "b", "c"]), 2)
+            .track_focus(focus)
+            .on_select(move |i, _, _| p.borrow_mut().push(i))
+            .into_any_element()
+    });
+    press(cx, "right");
+    assert_eq!(*picks.borrow(), vec![0]);
+}
+
+#[gpui::test]
+fn segmented_left_wraps_to_last(cx: &mut TestAppContext) {
+    let picks = Rc::new(RefCell::new(Vec::new()));
+    let p = picks.clone();
+    let cx = mount(cx, move |focus| {
+        let p = p.clone();
+        Segmented::new("seg", options(&["a", "b", "c"]), 0)
+            .track_focus(focus)
+            .on_select(move |i, _, _| p.borrow_mut().push(i))
+            .into_any_element()
+    });
+    press(cx, "left");
+    assert_eq!(*picks.borrow(), vec![2]);
+}
+
+#[gpui::test]
+fn disclosure_click_reports_next_state(cx: &mut TestAppContext) {
+    let toggles = Rc::new(RefCell::new(Vec::new()));
+    let t = toggles.clone();
+    let cx = mount(cx, move |_| {
+        let t = t.clone();
+        Disclosure::new("d", "Advanced", false)
+            .on_toggle(move |next, _, _| t.borrow_mut().push(next))
+            .into_any_element()
+    });
+    cx.simulate_click(point(px(5.), px(5.)), Modifiers::none());
+    assert_eq!(*toggles.borrow(), vec![true]);
+}
+
+#[gpui::test]
+fn disclosure_open_click_closes(cx: &mut TestAppContext) {
+    let toggles = Rc::new(RefCell::new(Vec::new()));
+    let t = toggles.clone();
+    let cx = mount(cx, move |_| {
+        let t = t.clone();
+        Disclosure::new("d", "Advanced", true)
+            .on_toggle(move |next, _, _| t.borrow_mut().push(next))
+            .into_any_element()
+    });
+    cx.simulate_click(point(px(5.), px(5.)), Modifiers::none());
+    assert_eq!(*toggles.borrow(), vec![false]);
+}
+
+#[gpui::test]
+fn resize_keys_emit_signed_steps(cx: &mut TestAppContext) {
+    let deltas = Rc::new(RefCell::new(Vec::new()));
+    let d = deltas.clone();
+    let cx = mount(cx, move |focus| {
+        let d = d.clone();
+        ResizeHandle::new("r", Axis::Vertical, "Sidebar width")
+            .track_focus(focus)
+            .on_drag(move |delta, _, _| d.borrow_mut().push(delta))
+            .into_any_element()
+    });
+    press(cx, "left");
+    press(cx, "right");
+    press(cx, "shift-left");
+    assert_eq!(*deltas.borrow(), vec![10., -10., 40.]);
+}
+
+#[gpui::test]
+fn resize_horizontal_uses_up_and_down(cx: &mut TestAppContext) {
+    let deltas = Rc::new(RefCell::new(Vec::new()));
+    let d = deltas.clone();
+    let cx = mount(cx, move |focus| {
+        let d = d.clone();
+        ResizeHandle::new("r", Axis::Horizontal, "Panel height")
+            .track_focus(focus)
+            .on_drag(move |delta, _, _| d.borrow_mut().push(delta))
+            .into_any_element()
+    });
+    press(cx, "up");
+    press(cx, "down");
+    assert_eq!(*deltas.borrow(), vec![10., -10.]);
+}
+
+#[gpui::test]
+fn resize_home_and_end_ask_for_the_limits(cx: &mut TestAppContext) {
+    let limits = Rc::new(RefCell::new(Vec::new()));
+    let l = limits.clone();
+    let cx = mount(cx, move |focus| {
+        let l = l.clone();
+        ResizeHandle::new("r", Axis::Vertical, "Sidebar width")
+            .track_focus(focus)
+            .on_limit(move |limit, _, _| l.borrow_mut().push(limit))
+            .into_any_element()
+    });
+    press(cx, "home");
+    press(cx, "end");
+    assert_eq!(*limits.borrow(), vec![ResizeLimit::Min, ResizeLimit::Max]);
+}
