@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 use futures::StreamExt;
 use futures::channel::mpsc;
 use gpui::{App, Context, EventEmitter, FocusHandle, Focusable, Global, SharedString, Window};
+use vile_app_core::apply_view::{self, Run};
 use vile_app_core::guards::{WRITE_RUNNING_TEXT, WriteGuard};
 use vile_apply::{
     ApplyError, ErrorKind, Progress, Request, Review, Section, SectionChanges, Target, UnlockKey,
@@ -81,63 +82,6 @@ pub fn wait_for_writes(guard: &WriteGuard, limit: Duration) -> bool {
 /// Journals go to a throwaway folder, never the real app's data dir.
 fn journal_root() -> PathBuf {
     std::env::temp_dir().join("vile-gpui-spike-journals")
-}
-
-/// What the sheet shows while an approved write runs, folded from
-/// `Progress` events (the same fold as `apply.ts`).
-#[derive(Default)]
-pub struct Run {
-    pub journal: Option<PathBuf>,
-    /// Keys to hold, the instruction text, and the timeout.
-    pub hold: Option<(Vec<UnlockKey>, String, u64)>,
-    /// When the Hold event arrived, for the "gives up in N s" countdown.
-    pub hold_started: Option<Instant>,
-    /// Latest unlock poll: (counter, max).
-    pub poll: Option<(u8, u8)>,
-    /// The keys were released before the unlock finished (poll counter back at max).
-    pub released: bool,
-    pub unlocked: bool,
-    /// Steps written and read back: (index, total, field).
-    pub verified: Vec<(usize, usize, String)>,
-    /// The lock command after the writes, with its error.
-    pub locked: Option<Option<String>>,
-    pub reading: bool,
-    /// Planned steps, from the review; Verified events refine it.
-    pub planned: usize,
-}
-
-impl Run {
-    fn fold(&mut self, event: Progress) {
-        match event {
-            Progress::Scope { .. } => {}
-            Progress::Journal { dir } => self.journal = Some(dir),
-            Progress::Hold {
-                keys,
-                text,
-                timeout_s,
-            } => {
-                self.hold = Some((keys, text, timeout_s));
-                self.hold_started = Some(Instant::now());
-            }
-            Progress::Poll { counter, max } => {
-                if self.poll.is_some_and(|(c, _)| c < max) && counter == max {
-                    self.released = true;
-                }
-                self.poll = Some((counter, max));
-            }
-            Progress::Unlocked => {
-                self.unlocked = true;
-                self.released = false;
-            }
-            Progress::Verified {
-                index,
-                total,
-                field,
-            } => self.verified.push((index, total, field)),
-            Progress::Locked { error } => self.locked = Some(error),
-            Progress::Reading => self.reading = true,
-        }
-    }
 }
 
 pub enum Phase {
@@ -292,11 +236,7 @@ impl ApplySheet {
                 .map(|d| d.as_millis())
                 .unwrap_or(0)
         ));
-        let planned = review.changes.len();
-        self.phase = Phase::Applying(Run {
-            planned,
-            ..Run::default()
-        });
+        self.phase = Phase::Applying(Run::new(review.changes.len()));
         cx.notify();
         let (tx, mut rx) = mpsc::unbounded::<Progress>();
         // Held until the worker returns, success or failure: quit, close and
@@ -436,7 +376,7 @@ use gpui::prelude::*;
 use gpui::{
     AnyElement, ClickEvent, Div, FontWeight, Role, Stateful, Toggled, div, px, relative, rgb,
 };
-use vile_apply::{Change, Counts};
+use vile_apply::Change;
 
 const LIMIT: usize = 40;
 const PANEL: u32 = 0x181825;
@@ -449,154 +389,14 @@ const ACCENT: u32 = 0x89b4fa;
 const BUTTON: u32 = 0x313244;
 const ON_PRIMARY: u32 = 0x1e1e2e;
 
-fn section_name(section: Section) -> &'static str {
-    match section {
-        Section::Keymap => "Keymap",
-        Section::Combos => "Combos",
-        Section::TapDance => "Tap dance",
-        Section::KeyOverrides => "Key overrides",
-        Section::AltRepeatKeys => "Alt repeat keys",
-        Section::Settings => "QMK settings",
-        Section::Encoders => "Encoders",
-        Section::LayoutOptions => "Layout options",
-        Section::Macros => "Macros",
-    }
-}
-
-fn refusal_title(kind: ErrorKind) -> &'static str {
-    match kind {
-        ErrorKind::ExclusiveAccess => "Another program holds the keyboard",
-        ErrorKind::Unlocked => "The keyboard is unlocked",
-        ErrorKind::OtherKeyboard => "This layout is for another keyboard",
-        ErrorKind::Incompatible => "This layout does not fit the keyboard",
-        ErrorKind::Device => "The keyboard is not available",
-        ErrorKind::Read => "Reading the keyboard failed",
-        ErrorKind::Refused => "vile cannot write this plan",
-        ErrorKind::Changed => "The keyboard or the layout changed since the review",
-        ErrorKind::Noop => "Nothing to write",
-        ErrorKind::UnlockTimedOut => "The unlock timed out",
-        ErrorKind::UnlockFailed => "The unlock did not complete",
-        ErrorKind::Journal => "The recovery journal could not be written",
-        ErrorKind::LockFailed => "The keyboard did not lock again",
-        ErrorKind::NotSynchronized => "The keyboard does not hold the plan",
-    }
-}
-
-fn recovery_step(kind: ErrorKind) -> &'static str {
-    match kind {
-        ErrorKind::ExclusiveAccess => "Quit Vial and any other keyboard tool, then review again.",
-        ErrorKind::Unlocked => {
-            "Vial leaves the keyboard unlocked after it writes a firmware key. Unplug it, plug it back in, then review again."
-        }
-        ErrorKind::OtherKeyboard => "Choose the keyboard this layout was read from.",
-        ErrorKind::Changed => "Review again: vile plans against what the keyboard holds now.",
-        ErrorKind::UnlockTimedOut => {
-            "Unplug the keyboard and plug it back in before anything else: until then it skips every write and configuration read. Then review again."
-        }
-        ErrorKind::UnlockFailed => "Unplug the keyboard and plug it back in, then review again.",
-        ErrorKind::LockFailed => {
-            "Unplug the keyboard and plug it back in before anything else. Keep the journal."
-        }
-        ErrorKind::NotSynchronized => {
-            "Do not retry. Compare with the keyboard to see what it holds; the journal keeps the backup it held before."
-        }
-        ErrorKind::Incompatible
-        | ErrorKind::Device
-        | ErrorKind::Read
-        | ErrorKind::Refused
-        | ErrorKind::Noop
-        | ErrorKind::Journal => "",
-    }
-}
-
-/// True when reviewing again is the way forward.
-fn can_review_again(kind: ErrorKind) -> bool {
-    matches!(
-        kind,
-        ErrorKind::ExclusiveAccess
-            | ErrorKind::Unlocked
-            | ErrorKind::Changed
-            | ErrorKind::Device
-            | ErrorKind::Read
-            | ErrorKind::UnlockTimedOut
-            | ErrorKind::UnlockFailed
-    )
-}
-
-fn counts_text(c: Counts) -> String {
-    let unlocks = if c.unlocks > 0 {
-        format!(", {} unlock commands", c.unlocks)
-    } else {
-        String::new()
-    };
-    format!("{} reads, {} writes{}", c.reads, c.writes, unlocks)
-}
-
-/// The Done phase's outcome, built as `apply.ts` / the Svelte `outcome` derived does.
-fn verdict_outcome(v: &Verdict) -> Option<ApplyError> {
-    let journal = v.journal.display();
-    if let Some(lock) = &v.lock_error {
-        return Some(ApplyError {
-            kind: ErrorKind::LockFailed,
-            message: format!(
-                "the keyboard did not lock again ({lock}); replug it before anything else. Keep {journal}: it holds what the keyboard held before this write"
-            ),
-            counts: Some(v.counts),
-            journal: Some(v.journal.clone()),
-        });
-    }
-    if !v.synchronized {
-        return Some(ApplyError {
-            kind: ErrorKind::NotSynchronized,
-            message: format!(
-                "not synchronized; do not retry. Keep {journal}: it holds what the keyboard held before this write"
-            ),
-            counts: Some(v.counts),
-            journal: Some(v.journal.clone()),
-        });
-    }
-    None
-}
-
-/// The step total: the last verified entry's total, 0 before any.
-fn run_total(run: &Run) -> usize {
-    run.verified
-        .last()
-        .map_or(run.planned, |(_, total, _)| *total)
-}
-
-fn unlock_fraction(run: &Run) -> f32 {
-    if run.unlocked {
-        return 1.0;
-    }
-    let (counter, max) = run.poll.unwrap_or((0, 0));
-    if max == 0 {
-        0.0
-    } else {
-        max.saturating_sub(counter) as f32 / max as f32
-    }
-}
-
 fn seconds_left(run: &Run) -> u64 {
     match (&run.hold, run.hold_started) {
-        (Some((_, _, timeout_s)), Some(started)) if !run.unlocked => {
-            let left = *timeout_s as f64 - started.elapsed().as_secs_f64();
+        (Some(hold), Some(started)) if !run.unlocked => {
+            let left = hold.timeout_s as f64 - started.elapsed().as_secs_f64();
             left.ceil().max(0.0) as u64
         }
         _ => 0,
     }
-}
-
-/// Changes grouped by section, in the order the review lists them.
-fn group_changes(changes: &[Change]) -> Vec<(Option<Section>, Vec<&Change>)> {
-    let mut groups: Vec<(Option<Section>, Vec<&Change>)> = Vec::new();
-    for c in changes {
-        match groups.iter().position(|(s, _)| *s == c.section) {
-            Some(i) => groups[i].1.push(c),
-            None => groups.push((c.section, vec![c])),
-        }
-    }
-    groups
 }
 
 /// A click handler that runs only when `enabled`.
@@ -672,10 +472,10 @@ fn failure_box(kind: ErrorKind, message: String, with_step: bool) -> Stateful<Di
         .child(
             div()
                 .font_weight(FontWeight::BOLD)
-                .child(refusal_title(kind)),
+                .child(apply_view::refusal_title(kind)),
         )
         .child(div().font_family("Menlo").text_xs().child(message));
-    let step = recovery_step(kind);
+    let step = apply_view::recovery_step(kind);
     if with_step && !step.is_empty() {
         block = block.child(step);
     }
@@ -737,7 +537,7 @@ fn hold_block(run: &Run, keys: &[UnlockKey], text: &str) -> AnyElement {
         .map(|k| format!("r{}c{}", k.row, k.col))
         .collect::<Vec<_>>()
         .join(" + ");
-    let (counter, max) = run.poll.unwrap_or((0, 0));
+    let (counter, max) = (run.counter, run.max);
     let polls = if max > 0 {
         format!("{counter} of {max} polls left")
     } else {
@@ -769,7 +569,7 @@ fn hold_block(run: &Run, keys: &[UnlockKey], text: &str) -> AnyElement {
         .child(progress(
             "unlock-progress",
             "Unlock progress",
-            unlock_fraction(run),
+            apply_view::unlock_fraction(run) as f32,
         ))
         .child(
             div()
@@ -790,7 +590,7 @@ fn reviewing_view() -> AnyElement {
 }
 
 fn applying_view(run: &Run) -> AnyElement {
-    let total = run_total(run);
+    let total = run.total;
     let verified = run.verified.len();
     let mut steps = div().flex().flex_col().gap_2().pl_4();
     let journal_text = match &run.journal {
@@ -798,11 +598,15 @@ fn applying_view(run: &Run) -> AnyElement {
         None => "Saving the journal…".to_string(),
     };
     steps = steps.child(step_row(run.journal.is_some(), false, journal_text));
-    if let Some((keys, text, _)) = &run.hold {
+    if let Some(hold) = &run.hold {
         if run.unlocked {
             steps = steps.child(step_row(true, false, "Unlocked. You can release the keys."));
         } else {
-            steps = steps.child(step_row(false, false, hold_block(run, keys, text)));
+            steps = steps.child(step_row(
+                false,
+                false,
+                hold_block(run, &hold.keys, &hold.text),
+            ));
         }
     }
     if run.hold.is_none() || run.unlocked {
@@ -850,7 +654,7 @@ fn applying_view(run: &Run) -> AnyElement {
 }
 
 fn done_view(v: &Verdict, cx: &mut Context<ApplySheet>) -> AnyElement {
-    let outcome = verdict_outcome(v);
+    let outcome = apply_view::verdict_outcome(v);
     let mut col = div().flex().flex_col().gap_3();
     col = match &outcome {
         Some(o) => col.child(failure_box(o.kind, o.message.clone(), true)),
@@ -895,7 +699,7 @@ fn done_view(v: &Verdict, cx: &mut Context<ApplySheet>) -> AnyElement {
     }
     col = col.child(div().text_xs().text_color(rgb(MUTED)).child(format!(
         "{} · Journal: {}",
-        counts_text(v.counts),
+        apply_view::counts_text(v.counts),
         v.journal.display()
     )));
     let label = if outcome.is_some() {
@@ -924,7 +728,7 @@ impl ApplySheet {
                 div()
                     .id(("section", i))
                     .role(Role::CheckBox)
-                    .aria_label(section_name(section))
+                    .aria_label(apply_view::section_name(section))
                     .aria_toggled(if checked {
                         Toggled::True
                     } else {
@@ -934,7 +738,7 @@ impl ApplySheet {
                     .gap_1()
                     .cursor_pointer()
                     .child(if checked { "[x]" } else { "[ ]" })
-                    .child(section_name(section))
+                    .child(apply_view::section_name(section))
                     .child(
                         div()
                             .text_color(rgb(MUTED))
@@ -968,14 +772,14 @@ impl ApplySheet {
             .flex_col()
             .gap_2();
         let mut index = 0usize;
-        for (section, changes) in group_changes(&r.changes) {
-            let total = changes.len();
+        for group in apply_view::changes_by_section(&r.changes) {
+            let total = group.changes.len();
             list = list.child(
                 div()
                     .flex()
                     .gap_2()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(section.map_or("Other", section_name))
+                    .child(group.section.map_or("Other", apply_view::section_name))
                     .child(div().text_color(rgb(MUTED)).child(format!("· {total}"))),
             );
             let base = index;
@@ -986,7 +790,7 @@ impl ApplySheet {
                 .gap_0p5()
                 .font_family("Menlo")
                 .text_xs();
-            for (j, c) in changes.into_iter().take(shown).enumerate() {
+            for (j, c) in group.changes.into_iter().take(shown).enumerate() {
                 rows = rows.child(change_row(base + j, c));
             }
             list = list.child(rows);
@@ -1102,7 +906,7 @@ impl ApplySheet {
                 div()
                     .text_xs()
                     .text_color(rgb(MUTED))
-                    .child(format!("Sent before this: {}.", counts_text(c))),
+                    .child(format!("Sent before this: {}.", apply_view::counts_text(c))),
             );
         }
         if let Some(j) = &e.journal {
@@ -1126,7 +930,7 @@ impl ApplySheet {
                 cx,
                 |this, cx| this.close(cx),
             ));
-        } else if can_review_again(e.kind) {
+        } else if apply_view::can_review_again(e.kind) {
             actions = actions.child(on_press(
                 button("review-again", "Review again", true, true),
                 true,
