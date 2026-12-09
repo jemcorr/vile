@@ -35,7 +35,6 @@ use super::{AppState, Shell};
 
 pub use super::picker_tiles::TileDrag;
 
-#[path = "picker_builder.rs"]
 mod builder;
 
 /// Popup width and height caps (`.floating-popup`, the settled 480×520).
