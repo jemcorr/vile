@@ -11,7 +11,7 @@ license.workspace = true
 unsafe_code = "forbid"
 
 [dependencies]
-serde = { version = "=1.0.229", features = ["derive"] }
+serde = { version = "=1.0.230", features = ["derive"] }
 vile-core = { path = "../vile-core" }
 vile-device = { path = "../vile-device" }
 vile-plan = { path = "../vile-plan" }

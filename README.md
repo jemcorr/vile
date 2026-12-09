@@ -31,7 +31,7 @@ updates once by hand. Later versions update automatically.
 
 ## Run from source
 
-Install Node.js 26.12.1 and Rust 1.90 or newer. Tauri also needs system build
+Install Node.js 26.12.1 and the Rust version in `rust-toolchain.toml` (rustup installs it). Tauri also needs system build
 dependencies for your operating system. See the [Tauri v2 prerequisites](https://v2.tauri.app/start/prerequisites/).
 
 From the repository root, install the app dependencies and start the desktop app:
