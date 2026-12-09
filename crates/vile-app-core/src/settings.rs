@@ -1,7 +1,7 @@
 //! Persisted viewer settings, and the pure theme logic from `app/src/lib/theme.ts`.
 
 use std::fs;
-use std::io::{self, Write};
+use std::io;
 use std::path::Path;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -180,30 +180,5 @@ pub fn load(path: &Path) -> Settings {
 /// The parent directory must exist. On error the temp file is removed.
 pub fn save(path: &Path, s: &Settings) -> io::Result<()> {
     let text = serde_json::to_string_pretty(s).map_err(io::Error::other)?;
-    let file_name = path.file_name().ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "settings path has no file name",
-        )
-    })?;
-    let dir = match path.parent() {
-        Some(parent) if !parent.as_os_str().is_empty() => parent,
-        _ => Path::new("."),
-    };
-    let mut temp_name = file_name.to_os_string();
-    temp_name.push(format!(".{}.tmp", std::process::id()));
-    let temp = dir.join(temp_name);
-    let result = write_then_rename(&temp, path, text.as_bytes());
-    if result.is_err() {
-        let _ = fs::remove_file(&temp);
-    }
-    result
-}
-
-fn write_then_rename(temp: &Path, path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let mut file = fs::File::create(temp)?;
-    file.write_all(bytes)?;
-    file.sync_all()?;
-    drop(file);
-    fs::rename(temp, path)
+    vile_core::io::write_atomic(path, text.as_bytes())
 }
