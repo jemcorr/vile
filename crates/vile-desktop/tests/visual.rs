@@ -31,7 +31,12 @@ fn render_shell_screenshots() {
         .status()
         .expect("start vile-app");
     assert!(status.success(), "vile-app --screenshots failed: {status}");
-    for name in ["shell-light.png", "shell-dark.png"] {
+    for name in [
+        "shell-light.png",
+        "shell-dark.png",
+        "board-rotated.png",
+        "board-selected.png",
+    ] {
         let path = dir.join(name);
         let len = std::fs::metadata(&path)
             .unwrap_or_else(|e| panic!("{}: {e}", path.display()))

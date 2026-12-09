@@ -1,5 +1,7 @@
 //! `vile-app --screenshots <dir>`: renders the shell offscreen with `tests/fixtures/corne.vil`
-//! open, in light and dark at 1100×760, and writes `shell-<theme>.png`. Review aid, not a
+//! open, in light and dark at 1100×760, and writes `shell-<theme>.png`; then the most rotated
+//! simulator profile (`board-rotated.png`) and corne with three keys selected
+//! (`board-selected.png`), both dark. Review aid, not a
 //! pixel test. Must run on the process main thread (macOS platform), hence a binary flag.
 
 use std::path::{Path, PathBuf};
@@ -39,6 +41,63 @@ fn model() -> AppModel {
     AppModel::with_session(session, PLATFORM, Settings::default())
 }
 
+/// A model over a device read of the simulator profile `name` (blank keymap).
+fn profile_model(name: &str) -> AppModel {
+    let mut backend = vile_apply::backend::sim(name).expect("simulator");
+    let path = backend.list().expect("list")[0].path.clone();
+    let read = vile_device::worker::read_selected(backend.as_mut(), &path, Default::default())
+        .expect("read");
+    let mut session = Session::new();
+    session.open_device_read(read).expect("open read");
+    AppModel::with_session(session, PLATFORM, Settings::default())
+}
+
+/// The profile with the largest key rotation.
+fn most_rotated() -> &'static str {
+    [
+        "corne-owner",
+        "crkbd-vial",
+        "bdn9-rev2",
+        "southpaw-fullsize",
+        "elora",
+        "bigbae",
+        "winry315",
+    ]
+    .into_iter()
+    .max_by(|a, b| {
+        let r = |n: &str| {
+            profile_model(n)
+                .view()
+                .and_then(|v| v.board.as_ref())
+                .map_or(0.0, |b| {
+                    b.keys.iter().map(|k| k.r.abs()).fold(0.0, f64::max)
+                })
+        };
+        r(a).total_cmp(&r(b))
+    })
+    .unwrap_or("corne-owner")
+}
+
+fn shoot(cx: &mut VisualTestAppContext, model: AppModel, path: &Path) {
+    let window = cx
+        .open_offscreen_window(size(px(1100.), px(760.)), |window, cx| {
+            cx.new(|cx| Shell::new(model, window, cx))
+        })
+        .expect("open window");
+    let any: AnyWindowHandle = window.into();
+    cx.run_until_parked();
+    cx.capture_screenshot(any).expect("layout capture");
+    cx.run_until_parked();
+    cx.capture_screenshot(any)
+        .expect("capture")
+        .save(path)
+        .expect("write png");
+    println!("wrote {}", path.display());
+    cx.update_window(any, |_, window, _| window.remove_window())
+        .expect("close window");
+    cx.run_until_parked();
+}
+
 /// Writes the screenshots into `dir`.
 pub fn write(dir: &Path) {
     std::fs::create_dir_all(dir).expect("create output dir");
@@ -55,23 +114,26 @@ pub fn write(dir: &Path) {
         (vile_ui::theme::ThemeMode::Dark, "dark"),
     ] {
         cx.update(|cx| vile_ui::theme::set_mode(cx, mode));
-        let model = model();
-        let window = cx
-            .open_offscreen_window(size(px(1100.), px(760.)), |window, cx| {
-                cx.new(|cx| Shell::new(model, window, cx))
-            })
-            .expect("open window");
-        let any: AnyWindowHandle = window.into();
-        cx.run_until_parked();
-        cx.capture_screenshot(any).expect("layout capture");
-        let path = dir.join(format!("shell-{name}.png"));
-        cx.capture_screenshot(any)
-            .expect("capture")
-            .save(&path)
-            .expect("write png");
-        println!("wrote {}", path.display());
-        cx.update_window(any, |_, window, _| window.remove_window())
-            .expect("close window");
-        cx.run_until_parked();
+        shoot(&mut cx, model(), &dir.join(format!("shell-{name}.png")));
     }
+    let name = most_rotated();
+    println!("most rotated profile: {name}");
+    shoot(&mut cx, profile_model(name), &dir.join("board-rotated.png"));
+    let mut selected = model();
+    let ids: Vec<String> = selected
+        .view()
+        .and_then(|v| v.board.as_ref())
+        .map(|b| {
+            b.keys
+                .iter()
+                .skip(7)
+                .take(3)
+                .map(|k| k.id.clone())
+                .collect()
+        })
+        .unwrap_or_default();
+    for id in ids {
+        selected.dispatch(vile_app_core::app::Command::ClickKey { id, toggle: true });
+    }
+    shoot(&mut cx, selected, &dir.join("board-selected.png"));
 }

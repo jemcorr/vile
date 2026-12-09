@@ -45,6 +45,8 @@ pub struct Shell {
     pub regions: RegionHost<RegionId>,
     /// The board's focus handle (the `Board` region).
     pub board_focus: FocusHandle,
+    /// The board view.
+    pub board: Entity<board::BoardView>,
     toolbar_focus: FocusHandle,
     window: AnyWindowHandle,
     pub(crate) timers: Vec<(Timer, Task<()>)>,
@@ -71,7 +73,13 @@ impl Shell {
         regions.register(RegionId::Toolbar, &toolbar_focus, window, cx);
         window.focus(&board_focus, cx);
         crate::startup::guard_window(window, cx);
+        let board = {
+            let (state, shell, focus) =
+                (state.clone(), cx.entity().downgrade(), board_focus.clone());
+            cx.new(|cx| board::BoardView::new(state, shell, focus, cx))
+        };
         let mut shell = Self {
+            board,
             state,
             overlays: OverlayStack::new(),
             regions,
@@ -374,8 +382,9 @@ impl Render for Shell {
                     .id("board-area")
                     .flex_1()
                     .p_4()
-                    .overflow_scroll()
-                    .child(board::render(&state, &self.board_focus.clone(), cx))
+                    .flex()
+                    .flex_col()
+                    .child(self.board.clone())
                     .into_any_element()
             };
             div()

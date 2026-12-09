@@ -1,0 +1,390 @@
+//! Board painting: one `canvas` pass draws every keycap (fill, outline, labels, caption, change
+//! mark) and the marquee, from data computed once per render (`Keyboard.svelte`, `canvas.css`).
+//! Rotated keys are rotated outlines with upright labels at the rotated centre (PD10).
+
+use gpui::{
+    App, BorderStyle, Bounds, Corners, Edges, Hsla, PathBuilder, Pixels, Rgba, SharedString,
+    TextAlign, TextRun, Window, point, px, quad, size,
+};
+use vile_app_core::app::AppModel;
+use vile_app_core::geometry::{self, Box as VBox, FitCap, Point, Size, fit_scale};
+use vile_app_core::settings::BoardView;
+use vile_session::dto::BoardKeyDto;
+use vile_ui::theme::ThemeColors;
+
+use super::hit::{GAP, RADIUS, U};
+
+/// The CSS caps of the fitted board (`fit` in `App.svelte`, `.keyboard` in `canvas.css`).
+pub const FIT_CAP: FitCap = FitCap {
+    max_width: 1040.0,
+    max_height: 455.0,
+};
+
+/// Maps SVG units to px inside the board area. WP3.2b replaces the fit with zoom and pan
+/// (`view_box_for`, `zoom_at`, `clamp_center`); everything else reads only this.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ViewTransform {
+    /// px per SVG unit.
+    pub scale: f64,
+    /// Where SVG (0, 0) sits, in px from the area's top-left.
+    pub offset: Point,
+}
+
+impl ViewTransform {
+    /// The fit of `content` (SVG units) centred in an area of `area` px.
+    pub fn fit(content: VBox, area: Size) -> Self {
+        let mut scale = fit_scale(content, area, FIT_CAP);
+        if scale <= 0.0 {
+            scale = 0.9;
+        }
+        Self {
+            scale,
+            offset: Point {
+                x: (area.w - content.w * scale) / 2.0 - content.x * scale,
+                y: (area.h - content.h * scale) / 2.0 - content.y * scale,
+            },
+        }
+    }
+
+    /// Key units to area px.
+    pub fn to_px(&self, p: Point) -> Point {
+        Point {
+            x: self.offset.x + p.x * U * self.scale,
+            y: self.offset.y + p.y * U * self.scale,
+        }
+    }
+
+    /// Area px to key units.
+    pub fn to_units(&self, p: Point) -> Point {
+        Point {
+            x: (p.x - self.offset.x) / self.scale / U,
+            y: (p.y - self.offset.y) / self.scale / U,
+        }
+    }
+}
+
+/// The board content box in SVG units (`content` in `Keyboard.svelte`).
+pub fn content(keys: &[BoardKeyDto]) -> VBox {
+    let b = geometry::bounds(keys);
+    VBox {
+        x: b.x * U,
+        y: b.y * U,
+        w: b.w * U + GAP,
+        h: b.h * U + GAP,
+    }
+}
+
+/// The keys the board shows: the definition's, or the matrix grid in matrix view.
+pub fn board_keys(model: &AppModel) -> Vec<BoardKeyDto> {
+    let keys = model
+        .view()
+        .and_then(|v| v.board.as_ref())
+        .map(|b| b.keys.clone())
+        .unwrap_or_default();
+    if model.settings.board_view == BoardView::Matrix {
+        geometry::matrix_geometry(&keys)
+    } else {
+        keys
+    }
+}
+
+/// One key, ready to paint.
+#[derive(Debug, Clone, PartialEq)]
+pub struct KeyPaint {
+    /// The key's geometry.
+    pub key: BoardKeyDto,
+    /// Legend lines, in drawing order (hold line first for mod-tap and layer-tap).
+    pub lines: Vec<String>,
+    /// The first line is the small muted hold line.
+    pub hold: bool,
+    /// The macro or tap dance caption.
+    pub caption: Option<String>,
+    /// The keycap kind id (`KeyCellDto::kind`).
+    pub kind: String,
+    /// Changed against the comparison point.
+    pub changed: bool,
+    /// In the selection.
+    pub selected: bool,
+    /// The cursor key.
+    pub cursor: bool,
+}
+
+/// Every key of the current layer.
+pub fn keys(model: &AppModel, keys: &[BoardKeyDto]) -> Vec<KeyPaint> {
+    let cells = model.view().and_then(|v| v.layers.get(model.ui.layer));
+    keys.iter()
+        .map(|key| {
+            let cell = cells.and_then(|c| c.iter().find(|c| c.id == key.id));
+            let kind = cell.map_or("no", |c| c.kind.as_str()).to_string();
+            let hold = kind == "modTap" || kind == "layerTap";
+            let mut lines: Vec<String> = cell
+                .map(|c| c.label.split('\n').map(str::to_string).collect())
+                .unwrap_or_default();
+            if hold {
+                lines.reverse();
+            }
+            KeyPaint {
+                key: key.clone(),
+                lines,
+                hold,
+                caption: model.key_caption(&key.id),
+                kind,
+                changed: cell.is_some_and(|c| c.changed),
+                selected: model.ui.selection.contains(&key.id),
+                cursor: model.ui.cursor == key.id,
+            }
+        })
+        .collect()
+}
+
+/// The keycap fill for a kind id (`.kind-*` rules).
+pub fn kind_fill(c: &ThemeColors, kind: &str) -> Hsla {
+    match kind {
+        "trns" => c.key_trns,
+        "no" => c.key_no,
+        "layer" => c.key_layer,
+        "layerTap" => c.key_layer_tap,
+        "layerMod" => c.key_layer_mod,
+        "modifier" => c.key_modifier,
+        "modTap" => c.key_mod_tap,
+        "mods" => c.key_mods,
+        "oneShotMod" => c.key_one_shot_mod,
+        "macro" => c.key_macro,
+        "tapDance" => c.key_tap_dance,
+        "media" => c.key_media,
+        "mouse" => c.key_mouse,
+        "user" => c.key_user,
+        "basic" => c.key_basic,
+        _ => c.key_other,
+    }
+}
+
+/// `color-mix(in srgb, a, b t)`.
+pub fn mix(a: Hsla, b: Hsla, t: f32) -> Hsla {
+    let (a, b) = (Rgba::from(a), Rgba::from(b));
+    Hsla::from(Rgba {
+        r: a.r + (b.r - a.r) * t,
+        g: a.g + (b.g - a.g) * t,
+        b: a.b + (b.b - a.b) * t,
+        a: a.a + (b.a - a.a) * t,
+    })
+}
+
+/// Everything one paint pass needs.
+pub struct Scene {
+    /// The keys.
+    pub keys: Vec<KeyPaint>,
+    /// SVG units to area px.
+    pub view: ViewTransform,
+    /// The theme colours.
+    pub colors: ThemeColors,
+    /// The board has focus: the cursor key gets the focus stroke (`:focus-visible`).
+    pub focused: bool,
+    /// The drop target of a key drag.
+    pub drop: Option<String>,
+    /// The marquee corners in key units.
+    pub marquee: Option<(Point, Point)>,
+}
+
+fn rot(key: &BoardKeyDto, p: Point) -> Point {
+    geometry::rotate(key, p)
+}
+
+/// A rounded rect in the key's unrotated frame (SVG units), as a polygon in key units.
+fn rounded(x: f64, y: f64, w: f64, h: f64) -> Vec<Point> {
+    let r = RADIUS.min(w / 2.0).min(h / 2.0);
+    let corners = [
+        (x + w - r, y + r, -90.0),
+        (x + w - r, y + h - r, 0.0),
+        (x + r, y + h - r, 90.0),
+        (x + r, y + r, 180.0),
+    ];
+    let mut pts = Vec::with_capacity(28);
+    for (cx, cy, start) in corners {
+        for i in 0..=6 {
+            let a = (start + f64::from(i) * 15.0f64).to_radians();
+            pts.push(Point {
+                x: (cx + r * a.cos()) / U,
+                y: (cy + r * a.sin()) / U,
+            });
+        }
+    }
+    pts
+}
+
+impl Scene {
+    fn gp(&self, origin: gpui::Point<Pixels>, p: Point) -> gpui::Point<Pixels> {
+        let q = self.view.to_px(p);
+        origin + point(px(q.x as f32), px(q.y as f32))
+    }
+
+    /// Paints the board into `bounds` (the board area).
+    pub fn paint(self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+        let s = self.view.scale as f32;
+        let c = &self.colors;
+        let o = bounds.origin;
+        let font = window.text_style().font();
+        for k in &self.keys {
+            let key = &k.key;
+            let base = kind_fill(c, &k.kind);
+            let drop = self.drop.as_deref() == Some(key.id.as_str());
+            let fill = if k.selected || drop {
+                mix(base, c.accent, 0.3)
+            } else {
+                base
+            };
+            let (stroke, width) = if drop {
+                (c.accent, 4.0)
+            } else if k.selected {
+                (c.accent, 2.5)
+            } else if k.cursor && self.focused {
+                (c.accent, 2.0)
+            } else {
+                (c.key_border, 0.9)
+            };
+            let mut rects = vec![(key.x, key.y, key.w, key.h)];
+            if let Some(sec) = &key.secondary {
+                rects.push((key.x + sec.x, key.y + sec.y, sec.w, sec.h));
+            }
+            for (x, y, w, h) in rects {
+                let (x, y, w, h) = (x * U + GAP, y * U + GAP, w * U - GAP, h * U - GAP);
+                if key.r == 0.0 {
+                    let a = self.gp(o, Point { x: x / U, y: y / U });
+                    window.paint_quad(quad(
+                        Bounds::new(a, size(px(w as f32 * s), px(h as f32 * s))),
+                        Corners::all(px(RADIUS as f32 * s)),
+                        fill,
+                        Edges::all(px(width * s)),
+                        stroke,
+                        BorderStyle::Solid,
+                    ));
+                } else {
+                    let pts: Vec<_> = rounded(x, y, w, h)
+                        .into_iter()
+                        .map(|p| self.gp(o, rot(key, p)))
+                        .collect();
+                    let mut f = PathBuilder::fill();
+                    f.add_polygon(&pts, true);
+                    if let Ok(path) = f.build() {
+                        window.paint_path(path, fill);
+                    }
+                    let mut st = PathBuilder::stroke(px(width * s));
+                    st.add_polygon(&pts, true);
+                    if let Ok(path) = st.build() {
+                        window.paint_path(path, stroke);
+                    }
+                }
+            }
+            // Labels stay upright at the rotated centre (PD10).
+            let centre = rot(
+                key,
+                Point {
+                    x: key.x + key.w / 2.0,
+                    y: key.y + key.h / 2.0,
+                },
+            );
+            let cpx = self.gp(o, centre);
+            let half = GAP / 2.0 * self.view.scale;
+            let (cx_px, cy_px) = (cpx.x + px(half as f32), cpx.y + px(half as f32));
+            let wide = px(((key.w * U - GAP) * self.view.scale) as f32);
+            let n = k.lines.len() as f64;
+            let lift = if k.caption.is_some() { 4.0 } else { 0.0 };
+            let text_line = |text: &str,
+                             size_svg: f64,
+                             color: Hsla,
+                             baseline: Pixels,
+                             window: &mut Window,
+                             cx: &mut App| {
+                if text.is_empty() {
+                    return;
+                }
+                let fs = px((size_svg * self.view.scale) as f32);
+                let run = TextRun {
+                    len: text.len(),
+                    font: font.clone(),
+                    color,
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                };
+                let line = window.text_system().shape_line(
+                    SharedString::from(text.to_string()),
+                    fs,
+                    &[run],
+                    None,
+                );
+                let lh = fs * 1.25;
+                let top = baseline - fs * 0.85;
+                let _ = line.paint(
+                    point(cx_px - wide / 2.0, top),
+                    lh,
+                    TextAlign::Center,
+                    Some(wide),
+                    window,
+                    cx,
+                );
+            };
+            let fg = if k.selected { c.text } else { c.key_text };
+            for (li, line) in k.lines.iter().enumerate() {
+                let small = k.hold && li == 0;
+                let dy = (li as f64 - (n - 1.0) / 2.0) * 17.0 + 5.0 - lift;
+                let baseline = cy_px + px((dy * self.view.scale) as f32);
+                let (size_svg, color) = if small {
+                    (10.0, if k.selected { c.text } else { c.text_muted })
+                } else {
+                    (15.0, fg)
+                };
+                text_line(line, size_svg, color, baseline, window, cx);
+            }
+            if let Some(caption) = &k.caption {
+                let bottom = self.gp(
+                    o,
+                    rot(
+                        key,
+                        Point {
+                            x: key.x + key.w / 2.0,
+                            y: key.y + key.h - 6.0 / U,
+                        },
+                    ),
+                );
+                text_line(caption, 9.0, c.text_muted, bottom.y, window, cx);
+            }
+            if k.changed {
+                let m = self.gp(
+                    o,
+                    rot(
+                        key,
+                        Point {
+                            x: key.x + key.w - 7.0 / U,
+                            y: key.y + 10.0 / U,
+                        },
+                    ),
+                );
+                let r = px(3.0 * s);
+                window.paint_quad(quad(
+                    Bounds::new(m - point(r, r), size(r * 2.0, r * 2.0)),
+                    Corners::all(r),
+                    c.changed_marker,
+                    Edges::all(px(0.)),
+                    c.changed_marker,
+                    BorderStyle::Solid,
+                ));
+            }
+        }
+        if let Some((a, b)) = self.marquee {
+            let (p, q) = (self.gp(o, a), self.gp(o, b));
+            let tl = point(p.x.min(q.x), p.y.min(q.y));
+            let br = point(p.x.max(q.x), p.y.max(q.y));
+            let mut fill = c.selection;
+            fill.a *= 0.25;
+            window.paint_quad(quad(
+                Bounds::from_corners(tl, br),
+                Corners::all(px(0.)),
+                fill,
+                Edges::all(px(1.)),
+                c.accent,
+                BorderStyle::Solid,
+            ));
+        }
+    }
+}
