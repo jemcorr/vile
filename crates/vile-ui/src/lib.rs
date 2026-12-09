@@ -14,4 +14,3 @@ pub mod theme;
 pub mod toast;
 pub mod tooltip;
 
-use futures as _;
