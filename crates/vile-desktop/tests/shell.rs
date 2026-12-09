@@ -63,6 +63,13 @@ fn first_key(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> String {
     })
 }
 
+/// The palette shortcut as GPUI names it on this platform.
+const PALETTE_KEY: &str = if cfg!(target_os = "macos") {
+    "cmd-k"
+} else {
+    "ctrl-k"
+};
+
 #[gpui::test]
 fn toolbar_tracks_the_model(cx: &mut TestAppContext) {
     let (shell, cx) = mount(cx, "toolbar");
@@ -87,7 +94,7 @@ fn toolbar_tracks_the_model(cx: &mut TestAppContext) {
 fn palette_opens_on_its_shortcut_and_closes_on_escape(cx: &mut TestAppContext) {
     let (shell, cx) = mount(cx, "palette");
     shell.update_in(cx, |s, window, cx| window.focus(&s.board_focus.clone(), cx));
-    cx.simulate_keystrokes("cmd-k");
+    cx.simulate_keystrokes(PALETTE_KEY);
     cx.run_until_parked();
     shell.read_with(cx, |s, cx| {
         assert!(s.palette_open());
@@ -136,7 +143,7 @@ fn palette_runs_a_command(cx: &mut TestAppContext) {
     dispatch(&shell, cx, Command::Run(CommandId::ClearKeys));
     assert_eq!(bar(&shell, cx).count_text, "1 change");
     shell.update_in(cx, |s, window, cx| window.focus(&s.board_focus.clone(), cx));
-    cx.simulate_keystrokes("cmd-k");
+    cx.simulate_keystrokes(PALETTE_KEY);
     cx.simulate_input("Undo");
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
