@@ -1,0 +1,38 @@
+[package]
+name = "vile-desktop"
+description = "The vile desktop app, built on GPUI"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[[bin]]
+name = "vile-app"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "=1.0.104"
+env_logger = "=0.11.13"
+futures = "=0.3.34"
+gpui = { workspace = true }
+gpui_platform = { workspace = true }
+log = "=0.4.35"
+unicode-segmentation = "=1.14.0"
+vile-app-core = { path = "../vile-app-core" }
+# `sim` is required for P0: the app only talks to simulated keyboards so far.
+vile-apply = { path = "../vile-apply", features = ["sim"] }
+vile-core = { path = "../vile-core" }
+vile-device = { path = "../vile-device" }
+vile-session = { path = "../vile-session" }
+vile-ui = { path = "../vile-ui" }
+
+[package.metadata.packager]
+product-name = "vile-dev"
+identifier = "com.eduardocorrea.vile.dev"
+formats = ["app"]
+out-dir = "../../target/packager"
+binaries = [{ path = "vile-app", main = true }]

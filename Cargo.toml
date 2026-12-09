@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/vile-core", "crates/vile-cli", "crates/vile-session", "crates/vile-device", "crates/vile-sim", "crates/vile-fw", "crates/vile-plan", "crates/vile-apply", "app/src-tauri"]
+members = ["crates/vile-core", "crates/vile-cli", "crates/vile-session", "crates/vile-device", "crates/vile-sim", "crates/vile-fw", "crates/vile-plan", "crates/vile-apply", "crates/vile-app-core", "crates/vile-ui", "crates/vile-export", "crates/vile-desktop", "app/src-tauri"]
 
 [workspace.package]
 version = "0.8.0"
@@ -8,3 +8,10 @@ edition = "2024"
 rust-version = "1.100"
 publish = false
 license = "GPL-3.0-or-later"
+
+[workspace.dependencies]
+# GPUI tracks upstream's default branch on purpose; Cargo.lock records the commit.
+gpui = { git = "https://github.com/zed-industries/gpui" }
+# font-kit: without it no text renders on macOS. runtime_shaders: compile Metal
+# shaders at runtime, so building does not need Xcode.
+gpui_platform = { git = "https://github.com/zed-industries/gpui", features = ["font-kit", "runtime_shaders"] }
