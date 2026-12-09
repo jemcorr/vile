@@ -9,6 +9,7 @@
 
 mod commands;
 mod escape;
+mod fields;
 mod jobs;
 mod keys;
 pub mod pending;
@@ -16,7 +17,8 @@ pub mod pending;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use vile_session::{DeviceDto, KeyRefDto, OpDto, Session, ViewModel};
+use vile_core::KeyPartsPatch;
+use vile_session::{DeviceDto, KeyRefDto, KeycodeView, OpDto, Session, ViewModel};
 
 use crate::changes::{change_count, change_groups};
 use crate::focus::{RegionId, Regions};
@@ -26,6 +28,7 @@ use crate::registry::{CommandId, KeyLike, ReasonBoard, ReasonView, command_reaso
 use crate::settings::{BoardView, Settings};
 
 pub use escape::EscapeStep;
+pub use fields::{encoder_label, projected_macro_total, visible_encoder_paths};
 pub use pending::{PENDING_DELAY_MS, PendingEvent, PendingTracker};
 
 /// Where a key event happened, as far as the key rules care (the DOM `target` in the TS).
@@ -353,6 +356,29 @@ pub enum Command {
     LayerMenu(usize),
     /// A completed click on a blank application area.
     BlankClick,
+    /// The picker chose a keycode.
+    Assign(KeycodeView),
+    /// An inspector edit of the key parts.
+    Patch(KeyPartsPatch),
+    /// Enter on an active feature field.
+    EditField(String),
+    /// Delete on an active feature field.
+    ClearField(String),
+    /// A click on a feature field: it becomes the inspector's target.
+    SelectField(String),
+    /// The inspector's base slot: choose the base keycode from the picker.
+    ToggleBaseTarget,
+    /// The combo editor's "Choose triggers on board" or "Finish" button for this combo.
+    ToggleTriggers(usize),
+    /// A marquee selection on the board.
+    Marquee {
+        /// The keys inside the rectangle.
+        ids: Vec<String>,
+        /// Add to the selection instead of replacing it.
+        additive: bool,
+        /// The key the marquee ended nearest.
+        end: Option<String>,
+    },
     /// Close the context menu (an outside click).
     CloseMenu,
     /// Open or close the canvas board popover.
@@ -823,6 +849,33 @@ impl AppModel {
             Command::BlankClick => {
                 self.dismiss_interaction(true, out);
             }
+            Command::Assign(key) => self.assign(&key, out),
+            Command::Patch(patch) => self.patch(patch, out),
+            Command::EditField(path) => self.edit_field(&path, out),
+            Command::ClearField(path) => self.clear_field(&path, out),
+            Command::SelectField(path) => {
+                self.ui.inspector_paths = vec![path];
+                self.ui.base_target = false;
+            }
+            Command::ToggleBaseTarget => {
+                self.ui.base_target = !self.ui.base_target;
+                if self.ui.base_target {
+                    out.push(Effect::FindKeycode);
+                }
+            }
+            Command::ToggleTriggers(index) => {
+                if self.ui.combo_editing == Some(index) {
+                    self.ui.combo_editing = None;
+                } else {
+                    self.ui.combo_editing = Some(index);
+                    self.set_canvas(false);
+                    self.ui.side_visible = true;
+                    if !self.ui.cursor.is_empty() {
+                        out.push(Effect::Focus(FocusTarget::Key(self.ui.cursor.clone())));
+                    }
+                }
+            }
+            Command::Marquee { ids, additive, end } => self.marquee(ids, additive, end),
             Command::CloseMenu => self.sheets.menu = None,
             Command::BoardMenu(open) => self.sheets.board_menu = open,
             Command::KeycodePicker(open) => self.sheets.keycode_picker_open = open,

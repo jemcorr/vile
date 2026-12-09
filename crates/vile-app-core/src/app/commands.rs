@@ -455,15 +455,13 @@ impl AppModel {
         else {
             return;
         };
-        if let Some(index) = self.ui.combo_editing {
-            let Some(combo) = self
+        if let Some(index) = self.ui.combo_editing
+            && let Some(combo) = self
                 .view
                 .as_ref()
                 .and_then(|v| v.combos.iter().find(|c| c.index == index))
                 .cloned()
-            else {
-                return;
-            };
+        {
             if self.draft_blocks(super::DRAFT_ASSIGN, out) {
                 return;
             }
