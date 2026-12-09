@@ -12,3 +12,11 @@ unsafe_code = "forbid"
 
 [dependencies]
 vile-app-core = { path = "../vile-app-core" }
+resvg = { version = "=0.51.0", default-features = false, features = ["text"] }
+usvg = { version = "=0.51.0", default-features = false, features = ["text", "memmap-fonts"] }
+tiny-skia = "=0.12.0"
+svg2pdf = { version = "=0.13.0", default-features = false, features = ["text"] }
+ttf-parser = "=0.25.1"
+
+[dev-dependencies]
+vile-session = { path = "../vile-session" }
