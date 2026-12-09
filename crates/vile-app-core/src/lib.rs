@@ -14,6 +14,7 @@ pub mod picker;
 pub mod registry;
 pub mod selection;
 pub mod settings;
+pub mod slot_menu;
 pub mod slots;
 pub mod style;
 pub mod toasts;
