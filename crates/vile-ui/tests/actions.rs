@@ -56,8 +56,8 @@ fn setup(cx: &mut TestAppContext) -> (gpui::Entity<Root>, &mut VisualTestContext
         cx.set_global(Modal(false));
         cx.set_global(GlobalFired::default());
         cx.bind_keys([
-            KeyBinding::new("cmd-j", Fire, None),
-            KeyBinding::new("cmd-shift-j", Fire, Some("Root")),
+            KeyBinding::new("ctrl-j", Fire, None),
+            KeyBinding::new("ctrl-shift-j", Fire, Some("Root")),
             KeyBinding::new("escape", Close, None),
         ]);
     });
@@ -81,7 +81,7 @@ fn set_modal(cx: &mut VisualTestContext, open: bool) {
 fn a_global_action_fires_without_a_modal(cx: &mut TestAppContext) {
     let (root, cx) = setup(cx);
     cx.dispatch_action(Fire);
-    cx.simulate_keystrokes("cmd-j");
+    cx.simulate_keystrokes("ctrl-j");
     assert_eq!(root.read_with(cx, |r, _| r.fired), 2);
 }
 
@@ -91,7 +91,7 @@ fn an_open_modal_swallows_menu_and_key_actions(cx: &mut TestAppContext) {
     set_modal(cx, true);
     // A native menu click is `App::dispatch_action`; a shortcut is a key binding. Both are blocked.
     cx.dispatch_action(Fire);
-    cx.simulate_keystrokes("cmd-j");
+    cx.simulate_keystrokes("ctrl-j");
     assert_eq!(root.read_with(cx, |r, _| r.fired), 0);
     set_modal(cx, false);
     cx.dispatch_action(Fire);
@@ -138,15 +138,15 @@ fn an_unguarded_action_fires_in_a_modal(cx: &mut TestAppContext) {
 fn binding_lookup_finds_keystrokes(cx: &mut TestAppContext) {
     let (_root, cx) = setup(cx);
     let all = cx.update(|window, _| all_binding_keystrokes(window, &Fire));
-    assert_eq!(all, vec![vec!["cmd-j"], vec!["cmd-shift-j"]]);
+    assert_eq!(all, vec![vec!["ctrl-j"], vec!["ctrl-shift-j"]]);
     let top = cx.update(|window, _| binding_keystrokes(window, &Fire));
-    assert_eq!(top, Some(vec!["cmd-shift-j".to_string()]));
+    assert_eq!(top, Some(vec!["ctrl-shift-j".to_string()]));
     let none = cx.update(|window, _| binding_keystrokes(window, &Run(3)));
     assert_eq!(none, None);
     let in_ctx = cx.update(|window, _| all_binding_keystrokes_in_context(window, &Fire, "Root"));
     assert_eq!(in_ctx.len(), 2);
     let other = cx.update(|window, _| all_binding_keystrokes_in_context(window, &Fire, "Other"));
-    assert_eq!(other, vec![vec!["cmd-j"]]);
+    assert_eq!(other, vec![vec!["ctrl-j"]]);
 }
 
 #[test]
