@@ -127,7 +127,7 @@ pub fn install_guards(cx: &mut App) {
     cx.set_global(Writes::default());
     cx.set_global(Notice::default());
     cx.on_action(|_: &Quit, cx| {
-        if quit_or_restart_allowed(cx) {
+        if quit_or_restart_allowed(cx) && !crate::views::shell::request_close_active(true, cx) {
             cx.quit();
         }
     });

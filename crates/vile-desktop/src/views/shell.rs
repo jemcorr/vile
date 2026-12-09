@@ -17,7 +17,6 @@ use vile_app_core::app::{AppModel, Command, Effect, KeyTarget, Timer};
 use vile_app_core::focus::RegionId;
 use vile_app_core::modes::Mode;
 use vile_app_core::registry::{CommandId, format_shortcut};
-use vile_ui::actions::ModalGuardExt;
 use vile_ui::controls::Button;
 use vile_ui::focus::RegionHost;
 use vile_ui::overlay::{OverlayId, OverlayStack};
@@ -25,7 +24,9 @@ use vile_ui::palette::open_palette;
 use vile_ui::theme::ActiveTheme;
 use vile_ui::toast::{Toast, ToastData};
 
-use super::{board, inspector, key_menu, keycode_dialog, layer_bar, palette, picker, toolbar};
+use super::{
+    board, changes_sheet, inspector, key_menu, keycode_dialog, layer_bar, palette, picker, toolbar,
+};
 use crate::apply::{ApplySheet, Closed, Notice};
 use crate::menus;
 use crate::startup::{PLATFORM, WriteToKeyboard, trace};
@@ -93,6 +94,10 @@ pub struct Shell {
     pub key_menu: key_menu::KeyMenu,
     /// The type-a-keycode dialog overlay.
     pub keycode_overlay: keycode_dialog::KeycodeOverlay,
+    /// The changes sheet and unsaved dialog overlays.
+    pub changes: changes_sheet::ChangesOverlay,
+    /// Quit (not just close) when the model's close completes.
+    pub quitting: bool,
     /// Bounds shared by the layer bar, inspector and board.
     pub chrome: Rc<layer_bar::Chrome>,
     /// The keycode picker (bar and popup).
@@ -124,7 +129,18 @@ impl Shell {
         let inspector_focus = cx.focus_handle();
         regions.register(RegionId::Inspector, &inspector_focus, window, cx);
         window.focus(&board_focus, cx);
-        crate::startup::guard_window(window, cx);
+        {
+            // The close button asks the model first (unsaved guard); `Effect::CloseWindow` closes.
+            let this = cx.entity().downgrade();
+            window.on_window_should_close(cx, move |window, cx| {
+                if !crate::apply::quit_or_restart_allowed(cx) {
+                    return false;
+                }
+                this.update(cx, |s, cx| s.request_close(false, window, cx))
+                    .ok();
+                false
+            });
+        }
         let chrome = Rc::new(layer_bar::Chrome::default());
         let ribbon_focus = cx.focus_handle();
         regions.register(RegionId::Ribbon, &ribbon_focus, window, cx);
@@ -169,6 +185,8 @@ impl Shell {
             layer_overlays: layer_bar::LayerOverlays::default(),
             key_menu: key_menu::KeyMenu::default(),
             keycode_overlay: keycode_dialog::KeycodeOverlay::default(),
+            changes: changes_sheet::ChangesOverlay::default(),
+            quitting: false,
             chrome,
             board,
             inspector,
@@ -285,6 +303,12 @@ impl Shell {
             .sync(&self.overlays, &self.state, &self.board_focus, window, cx);
         self.keycode_overlay
             .sync(&self.overlays, &self.state, &self.board_focus, window, cx);
+        self.changes
+            .sync(&self.overlays, &self.state, &self.board_focus, window, cx);
+        let m = self.model(cx);
+        if m.sheets.unsaved.is_none() && m.sheets.after_save.is_none() {
+            self.quitting = false;
+        }
         if applying && self.sheet.is_none() {
             self.open_apply_sheet(window, cx);
         }
@@ -325,12 +349,22 @@ impl Shell {
         cx.notify();
     }
 
+    /// Close Window or Quit (`quit`) through the model's unsaved guard (`requestClose`).
+    pub fn request_close(&mut self, quit: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.quitting = quit;
+        self.dispatch(Command::RequestClose, window, cx);
+    }
+
     /// A modal sheet, dialog or mode is open: the model's, an overlay, or the apply sheet.
     pub fn modal_open(&self, cx: &gpui::App) -> bool {
         self.model(cx).modal_open() || self.overlays.modal_open() || self.sheet.is_some()
     }
 
     fn run_command(&mut self, a: &menus::RunCommand, window: &mut Window, cx: &mut Context<Self>) {
+        if a.id == CommandId::Save && self.model(cx).sheets.review.is_some() {
+            self.dispatch(Command::ConfirmSave, window, cx);
+            return;
+        }
         self.dispatch(Command::Menu(a.id), window, cx);
     }
 
@@ -442,6 +476,38 @@ pub fn run_global(a: &menus::RunCommand, cx: &mut gpui::App) {
         .ok();
 }
 
+/// Sends Close Window (or Quit) to the active shell window, else the first one, through the
+/// unsaved guard. False when no shell window exists.
+pub fn request_close_active(quit: bool, cx: &mut gpui::App) -> bool {
+    let shells: Vec<_> = cx
+        .windows()
+        .into_iter()
+        .filter_map(|w| w.downcast::<Shell>())
+        .collect();
+    let active = cx.active_window();
+    let Some(handle) = shells
+        .iter()
+        .find(|h| Some(h.window_id()) == active.map(|a| a.window_id()))
+        .or(shells.first())
+        .copied()
+    else {
+        return false;
+    };
+    handle
+        .update(cx, |shell, window, cx| {
+            if quit
+                && !shell.model(cx).view().is_some_and(|v| v.dirty)
+                && !shell.model(cx).has_drafts()
+            {
+                // Clean: quit outright (also covers a busy model, which ignores the close).
+                cx.quit();
+                return;
+            }
+            shell.request_close(quit, window, cx);
+        })
+        .is_ok()
+}
+
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !self.rendered {
@@ -533,10 +599,15 @@ impl Render for Shell {
         div()
             .id("root")
             // A menu click or shortcut must not change the document behind a sheet.
-            .modal_guard::<menus::RunCommand>(
-                move |cx| this.read(cx).modal_open(cx),
-                menus::modal_allows,
-            )
+            // ⌘S inside the changes sheet confirms the save (`keys.rs`), so it passes the guard.
+            .capture_action(move |a: &menus::RunCommand, _, cx| {
+                let shell = this.read(cx);
+                let save_in_review =
+                    a.id == CommandId::Save && shell.model(cx).sheets.review.is_some();
+                if shell.modal_open(cx) && !menus::modal_allows(a) && !save_in_review {
+                    cx.stop_propagation();
+                }
+            })
             .on_action(cx.listener(Self::run_command))
             .on_action(cx.listener(|this, _: &WriteToKeyboard, window, cx| {
                 this.open_apply_sheet(window, cx)

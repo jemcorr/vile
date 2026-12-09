@@ -3,7 +3,7 @@
 //! synchronous answers and `Shell::later` for async ones.
 //!
 //! Not wired yet, each a no-op until its WP: updates (`RestartToUpdate`, `RequestRestart`,
-//! `CheckForUpdates`, `SetAutoUpdates`: no updater in the GPUI app yet, P6), focus on feature slots (P5) and on the changes sheet's save button (WP3.7). `ExportLayers` answers "canceled" because the PNG
+//! `CheckForUpdates`, `SetAutoUpdates`: no updater in the GPUI app yet, P6), focus on feature slots (P5). `ExportLayers` answers "canceled" because the PNG
 //! export pipeline is not ported to the desktop yet.
 
 use std::time::Duration;
@@ -149,7 +149,11 @@ impl Shell {
             }
             Effect::CloseWindow => {
                 if quit_or_restart_allowed(cx) {
-                    window.remove_window();
+                    if std::mem::take(&mut self.quitting) {
+                        cx.quit();
+                    } else {
+                        window.remove_window();
+                    }
                 }
             }
             Effect::RestartToUpdate { .. }
@@ -190,7 +194,15 @@ impl Shell {
                 FocusTarget::Key(_) => {
                     self.regions.focus_region(RegionId::Board, None, window, cx);
                 }
-                FocusTarget::Slot { .. } | FocusTarget::ReviewPrimary => {}
+                FocusTarget::ReviewPrimary => {
+                    // The sheet opens in `sync_overlays`, after the effects: focus then.
+                    let this = cx.entity().downgrade();
+                    window.defer(cx, move |window, cx| {
+                        this.update(cx, |s, cx| s.changes.focus_save(window, cx))
+                            .ok();
+                    });
+                }
+                FocusTarget::Slot { .. } => {}
             },
             Effect::SaveSettings => {
                 let settings = self.model(cx).settings.clone();

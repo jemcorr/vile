@@ -317,6 +317,9 @@ pub fn install_handlers(cx: &mut App) {
     // validation report every `RunCommand` item enabled; disabled items use `DisabledCommand`.
     cx.on_action(|a: &RunCommand, cx| crate::views::shell::run_global(a, cx));
     cx.on_action(|_: &CloseWindow, cx| {
+        if crate::views::shell::request_close_active(false, cx) {
+            return;
+        }
         if crate::apply::quit_or_restart_allowed(cx) {
             with_active_window(cx, |w| w.remove_window());
         }

@@ -42,6 +42,7 @@ fn render_shell_screenshots() {
         "picker-category.png",
         "picker-search.png",
         "keycode-dialog.png",
+        "changes-sheet.png",
         "picker-builder-layers.png",
         "picker-builder-modifiers.png",
     ] {
