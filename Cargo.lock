@@ -8442,6 +8442,7 @@ dependencies = [
 name = "vile-ui"
 version = "0.8.0"
 dependencies = [
+ "futures",
  "gpui",
  "unicode-segmentation",
 ]
