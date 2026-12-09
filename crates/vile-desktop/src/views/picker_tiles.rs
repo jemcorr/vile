@@ -243,7 +243,7 @@ fn tile_element(cell: &Cell, highlighted: bool, pick: &Pick, cx: &App) -> AnyEle
 
 /// The ghost as a component, so it can read the theme when it renders.
 #[derive(IntoElement)]
-struct GhostChip(TileDrag);
+pub struct GhostChip(pub TileDrag);
 
 impl RenderOnce for GhostChip {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {

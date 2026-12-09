@@ -169,7 +169,146 @@ fn click_assigns_and_tooltips_keep_names(cx: &mut TestAppContext) {
     );
 }
 
-// vitest-skip: components/Picker.test.ts "picker presentation > uses full behavior for builder previews while keeping their captions short" builders are WP3.5b
+/// Clicks the element with debug selector `sel`.
+fn click(cx: &mut VisualTestContext, sel: &'static str) {
+    let at = cx
+        .debug_bounds(sel)
+        .unwrap_or_else(|| panic!("{sel} is drawn"))
+        .center();
+    cx.simulate_click(at, Modifiers::default());
+    cx.run_until_parked();
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+}
+
+fn pick_kind(cx: &mut VisualTestContext, kind: &'static str) {
+    click(cx, "builder-kind");
+    click(cx, kind);
+}
+
+fn preview(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> vile_session::dto::KeycodeView {
+    shell.read_with(cx, |s, cx| {
+        s.picker
+            .read(cx)
+            .builder_preview()
+            .cloned()
+            .expect("a preview")
+    })
+}
+
+/// vitest: components/Picker.test.ts "picker presentation > uses full behavior for builder previews while keeping their captions short"
+#[gpui::test]
+fn builder_preview_keeps_full_title_and_short_caption(cx: &mut TestAppContext) {
+    let (shell, cx) = mount(cx, "preview");
+    show(&shell, cx, "Layers");
+    assert!(cx.debug_bounds("builder-preview").is_some());
+    let p = preview(&shell, cx);
+    assert_eq!(
+        vile_app_core::picker::preview_title(&p),
+        format!("{}\n{}", p.tooltip, p.wire)
+    );
+    let text = vile_app_core::picker::preview_text(&p);
+    assert!(!text.contains(&p.tooltip) && !text.contains(&p.description));
+    assert!(!text.contains('\n'));
+    let expected = shell.read_with(cx, |s, cx| {
+        let ps = s.picker.read(cx).picker_state();
+        let parts = vile_app_core::picker::build_parts(ps.build_kind, ps.layer, ps.mods, ps.tap);
+        s.model(cx).session().compose_keycode(parts).unwrap()
+    });
+    assert_eq!(p.wire, expected.wire);
+    assert_eq!(p.label, expected.label);
+}
+
+/// Builds `kind`, clicks the preview and returns the wire of the selected key.
+fn assigned(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> (String, String) {
+    let id = select_key(shell, cx);
+    click(cx, "builder-preview");
+    (wire(shell, cx, &id), preview(shell, cx).wire)
+}
+
+/// Not in vitest: the Layers builder composes LT(2, KC_A) and the preview assigns it.
+#[gpui::test]
+fn layer_tap_builder_assigns(cx: &mut TestAppContext) {
+    let (shell, cx) = mount(cx, "lt");
+    show(&shell, cx, "Layers");
+    pick_kind(cx, "builder-kind-LT");
+    click(cx, "builder-layer-2");
+    let p = preview(&shell, cx);
+    assert_eq!(p.wire, "LT2(KC_A)");
+    let (got, want) = assigned(&shell, cx);
+    assert_eq!(got, "LT2(KC_A)");
+    assert_eq!(got, want);
+}
+
+/// Not in vitest: the Layers builder composes MO(1) and TG(3) from the layer buttons.
+#[gpui::test]
+fn layer_builder_kinds(cx: &mut TestAppContext) {
+    let (shell, cx) = mount(cx, "mo");
+    show(&shell, cx, "Layers");
+    click(cx, "builder-layer-1");
+    assert_eq!(preview(&shell, cx).wire, "MO(1)");
+    pick_kind(cx, "builder-kind-TG");
+    click(cx, "builder-layer-3");
+    assert_eq!(preview(&shell, cx).wire, "TG(3)");
+    let (got, _) = assigned(&shell, cx);
+    assert_eq!(got, "TG(3)");
+}
+
+/// Not in vitest: the Modifiers builder composes a mod-tap with Gui and Shift on KC_A.
+#[gpui::test]
+fn mod_tap_builder_assigns(cx: &mut TestAppContext) {
+    use vile_core::{HoldBehavior, KeyParts};
+    let (shell, cx) = mount(cx, "mt");
+    show(&shell, cx, "Modifiers");
+    click(cx, "builder-mod-Shift");
+    let p = preview(&shell, cx);
+    assert_eq!(
+        p.parts,
+        KeyParts::Tap {
+            base: 4,
+            wrap_mods: 0,
+            hold: HoldBehavior::Mod { mods: 10 }
+        }
+    );
+    let (got, want) = assigned(&shell, cx);
+    assert_eq!(got, want);
+}
+
+/// Not in vitest: one-shot modifiers with two modifiers, and the side radio.
+#[gpui::test]
+fn one_shot_builder_with_two_mods(cx: &mut TestAppContext) {
+    use vile_core::KeyParts;
+    let (shell, cx) = mount(cx, "osm");
+    show(&shell, cx, "Modifiers");
+    pick_kind(cx, "builder-kind-OSM");
+    click(cx, "builder-mod-Ctrl");
+    assert_eq!(preview(&shell, cx).parts, KeyParts::OneShot { mods: 9 });
+    click(cx, "builder-side-right");
+    assert_eq!(preview(&shell, cx).parts, KeyParts::OneShot { mods: 25 });
+    click(cx, "builder-side-left");
+    let (got, want) = assigned(&shell, cx);
+    assert_eq!(got, want);
+    assert_eq!(preview(&shell, cx).parts, KeyParts::OneShot { mods: 9 });
+}
+
+/// Not in vitest: "Choose tap key" makes the next tile the builder's tap key.
+#[gpui::test]
+fn builder_tap_key_comes_from_a_tile(cx: &mut TestAppContext) {
+    let (shell, cx) = mount(cx, "tap");
+    show(&shell, cx, "Layers");
+    pick_kind(cx, "builder-kind-LT");
+    click(cx, "builder-tap");
+    assert!(shell.read_with(cx, |s, cx| s.picker.read(cx).picker_state().builder_base));
+    let first = names(&shell, cx)[1].clone();
+    let sel: &'static str = Box::leak(format!("tile-{first}").into_boxed_str());
+    click(cx, sel);
+    let (code, building) = shell.read_with(cx, |s, cx| {
+        let ps = s.picker.read(cx).picker_state();
+        (ps.tap, ps.building())
+    });
+    assert!(building);
+    assert_ne!(code, 4);
+}
 
 /// vitest: components/Picker.test.ts "picker presentation > keeps ranked search results in order without category group headings"
 #[gpui::test]

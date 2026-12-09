@@ -35,6 +35,9 @@ use super::{AppState, Shell};
 
 pub use super::picker_tiles::TileDrag;
 
+#[path = "picker_builder.rs"]
+mod builder;
+
 /// Popup width and height caps (`.floating-popup`, the settled 480×520).
 const POPUP_W: f32 = 480.;
 const POPUP_H: f32 = 520.;
@@ -80,6 +83,8 @@ pub struct PickerView {
     popup_bounds: Rc<Cell<Bounds<Pixels>>>,
     triggers: Rc<RefCell<HashMap<String, Bounds<Pixels>>>>,
     synced_open: bool,
+    preview: Result<vile_session::dto::KeycodeView, String>,
+    kind_menu: bool,
 }
 
 impl PickerView {
@@ -142,6 +147,8 @@ impl PickerView {
             popup_bounds: Rc::default(),
             triggers: Rc::default(),
             synced_open: false,
+            preview: Err(String::new()),
+            kind_menu: false,
         }
     }
 
@@ -363,6 +370,9 @@ impl PickerView {
         }
         if !self.ps.open {
             return;
+        }
+        if self.ps.building() {
+            self.compose_preview(cx);
         }
         let key = (self.ps.query.clone(), rev);
         if self.hits_key.as_ref() != Some(&key) {
@@ -752,6 +762,9 @@ impl PickerView {
                     .text_color(c.text_muted)
                     .child(hint),
             );
+        if self.ps.building() {
+            col = col.child(self.builder(cx));
+        }
         if !self.error.is_empty() {
             col = col.child(
                 div()
