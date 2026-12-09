@@ -6,7 +6,10 @@
 
 pub mod board;
 pub mod inspector;
+pub mod layer_bar;
 pub mod palette;
+pub mod picker;
+pub mod picker_tiles;
 pub mod shell;
 pub mod toolbar;
 

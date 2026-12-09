@@ -37,9 +37,11 @@ use vile_app_core::geometry::{
 use vile_app_core::registry::KeyLike;
 use vile_app_core::settings::BoardZoom;
 use vile_session::dto::BoardKeyDto;
+use vile_ui::dnd::DropTargetExt;
 use vile_ui::theme::ActiveTheme;
 use vile_ui::tooltip::Tooltip;
 
+use super::layer_bar::{Chrome, LayerBar};
 use super::{AppState, Shell};
 use hit::{Gesture, U, painted_key};
 use paint::{Scene, ViewTransform};
@@ -49,6 +51,8 @@ pub struct BoardView {
     state: Entity<AppState>,
     shell: WeakEntity<Shell>,
     focus: FocusHandle,
+    layer_bar: Entity<LayerBar>,
+    chrome: Rc<Chrome>,
     /// The board area as last laid out (window coordinates).
     area: Rc<Cell<Bounds<Pixels>>>,
     gesture: Option<Gesture>,
@@ -74,6 +78,8 @@ impl BoardView {
         state: Entity<AppState>,
         shell: WeakEntity<Shell>,
         focus: FocusHandle,
+        layer_bar: Entity<LayerBar>,
+        chrome: Rc<Chrome>,
         cx: &mut Context<Self>,
     ) -> Self {
         let _observe = cx.observe(&state, |_, _, cx| cx.notify());
@@ -81,6 +87,8 @@ impl BoardView {
             state,
             shell,
             focus,
+            layer_bar,
+            chrome,
             area: Rc::new(Cell::new(Bounds::default())),
             gesture: None,
             drop: None,
@@ -159,6 +167,18 @@ impl BoardView {
         let b = key_box(key);
         let to_x = |x: f64| f.size.w / 2.0 + (x - f.c.x) * f.s;
         let to_y = |y: f64| f.size.h / 2.0 + (y - f.c.y) * f.s;
+        // The inspector card floats over the board (`boardOccluders`): area-local rectangles.
+        let o = self.area.get().origin;
+        let card = self.chrome.card.get();
+        let occluders: Vec<RevealRect> = (card.size.width > px(0.) && card.size.height > px(0.))
+            .then(|| RevealRect {
+                l: f64::from(f32::from(card.left() - o.x)),
+                t: f64::from(f32::from(card.top() - o.y)),
+                r: f64::from(f32::from(card.right() - o.x)),
+                b: f64::from(f32::from(card.bottom() - o.y)),
+            })
+            .into_iter()
+            .collect();
         let shift = reveal_shift(
             RevealRect {
                 l: to_x(b.l),
@@ -172,7 +192,7 @@ impl BoardView {
                 r: f.size.w,
                 b: f.size.h,
             },
-            &[],
+            &occluders,
             REVEAL_MARGIN,
         );
         if shift.dx == 0.0 && shift.dy == 0.0 {
@@ -439,40 +459,6 @@ fn key_tooltip(text: SharedString) -> impl Fn(&mut Window, &mut gpui::App) -> An
     }
 }
 
-/// The temporary layer switcher; WP3.3 replaces it with the layer bar.
-fn layer_tabs(
-    app: &Entity<AppState>,
-    shell: &WeakEntity<Shell>,
-    cx: &mut Context<BoardView>,
-) -> impl IntoElement + use<> {
-    let model = &app.read(cx).model;
-    let (layer_count, current) = (model.view().map_or(0, |v| v.layer_count), model.ui.layer);
-    let c = cx.theme().colors.clone();
-    let tabs: Vec<_> = (0..layer_count)
-        .map(|i| {
-            let active = i == current;
-            let shell = shell.clone();
-            div()
-                .id(("layer", i))
-                .role(Role::Tab)
-                .aria_label(SharedString::from(format!("Layer {i}")))
-                .px_3()
-                .py_1()
-                .rounded_md()
-                .cursor_pointer()
-                .bg(if active { c.accent } else { c.control })
-                .text_color(if active { c.accent_text } else { c.text })
-                .child(format!("{i}"))
-                .on_click(move |_, window, cx| {
-                    shell
-                        .update(cx, |s, cx| s.dispatch(Command::SelectLayer(i), window, cx))
-                        .ok();
-                })
-        })
-        .collect();
-    div().flex().gap_2().children(tabs)
-}
-
 impl Render for BoardView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let board_keys = self.keys(cx);
@@ -527,6 +513,7 @@ impl Render for BoardView {
                 );
                 let id = key.id.clone();
                 let half = 2.0 * view.scale;
+                let drop_shell = shell.clone();
                 let (shell, click_id) = (shell.clone(), key.id.clone());
                 div()
                     .id(("key", i))
@@ -542,6 +529,25 @@ impl Render for BoardView {
                         };
                         shell.update(cx, |s, cx| s.dispatch(cmd, window, cx)).ok();
                     })
+                    // WP3.5a: a picker tile dropped on the key assigns its keycode.
+                    .drop_target::<crate::views::picker::TileDrag>(
+                        |_| true,
+                        {
+                            let (shell, id) = (drop_shell, key.id.clone());
+                            move |tile, _, window, cx| {
+                                let cmd = Command::DropKeycode {
+                                    id: id.clone(),
+                                    wire: tile.wire.clone(),
+                                };
+                                shell.update(cx, |s, cx| s.dispatch(cmd, window, cx)).ok();
+                            }
+                        },
+                        gpui::StyleRefinement::default()
+                            .border_2()
+                            .border_color(cx.theme().colors.accent)
+                            .rounded(px(6.)),
+                    )
+                    // WP3.5a end.
                     .absolute()
                     .left(px((c.x + half - w / 2.0) as f32))
                     .top(px((c.y + half - h / 2.0) as f32))
@@ -623,7 +629,7 @@ impl Render for BoardView {
             .flex()
             .flex_col()
             .gap_3()
-            .child(layer_tabs(&self.state, &self.shell, cx))
+            .child(self.layer_bar.clone())
             .child(
                 div()
                     .id("board-canvas")

@@ -3,8 +3,7 @@
 //! synchronous answers and `Shell::later` for async ones.
 //!
 //! Not wired yet, each a no-op until its WP: updates (`RestartToUpdate`, `RequestRestart`,
-//! `CheckForUpdates`, `SetAutoUpdates`: no updater in the GPUI app yet, P6), `FindKeycode`
-//! (picker, WP3.5), focus on feature slots (P5) and on the changes sheet's save button (WP3.7). `ExportLayers` answers "canceled" because the PNG
+//! `CheckForUpdates`, `SetAutoUpdates`: no updater in the GPUI app yet, P6), focus on feature slots (P5) and on the changes sheet's save button (WP3.7). `ExportLayers` answers "canceled" because the PNG
 //! export pipeline is not ported to the desktop yet.
 
 use std::time::Duration;
@@ -156,8 +155,11 @@ impl Shell {
             Effect::RestartToUpdate { .. }
             | Effect::RequestRestart
             | Effect::CheckForUpdates { .. }
-            | Effect::SetAutoUpdates(_)
-            | Effect::FindKeycode => {}
+            | Effect::SetAutoUpdates(_) => {}
+            Effect::FindKeycode => {
+                let picker = self.picker.clone();
+                picker.update(cx, |p, cx| p.find_keycode(window, cx));
+            }
             Effect::RevealKey(id) => {
                 // The board may be the one dispatching (arrows): reveal after it returns.
                 let board = self.board.downgrade();
@@ -182,7 +184,8 @@ impl Shell {
             Effect::CancelTimer(timer) => self.timers.retain(|(t, _)| *t != timer),
             Effect::Focus(target) => match target {
                 FocusTarget::Region(r) => {
-                    self.regions.focus_region(r, None, window, cx);
+                    let entry = (r == RegionId::Picker).then(|| self.picker.read(cx).entry_focus());
+                    self.regions.focus_region(r, entry.as_ref(), window, cx);
                 }
                 FocusTarget::Key(_) => {
                     self.regions.focus_region(RegionId::Board, None, window, cx);

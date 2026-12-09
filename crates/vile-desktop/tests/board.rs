@@ -498,8 +498,72 @@ fn marks_selected_and_cursor(cx: &mut TestAppContext) {
     assert_eq!(painted(&shell, vcx), (false, true));
 }
 
-// vitest-skip: components/interactions.test.ts "picker pointer dragging > assigns only the key under the drop and suppresses the source click" WP3.5 (picker)
-// vitest-skip: components/interactions.test.ts "picker pointer dragging > cancels picker dragging on Escape without assignment" WP3.5 (picker)
+/// The wire of key `id` on the shown layer.
+fn wire_of(shell: &Entity<Shell>, cx: &mut VisualTestContext, id: &str) -> String {
+    shell.read_with(cx, |s, cx| {
+        let m = s.model(cx);
+        m.view().unwrap().layers[m.ui.layer]
+            .iter()
+            .find(|c| c.id == id)
+            .map(|c| c.wire.clone())
+            .unwrap()
+    })
+}
+
+/// Opens the picker on Basic and presses the KC_B tile; returns a target key and its old wire.
+fn press_tile(
+    shell: &Entity<Shell>,
+    cx: &mut VisualTestContext,
+) -> (String, String, gpui::Point<Pixels>) {
+    shell.update_in(cx, |s, window, cx| {
+        s.picker.update(cx, |p, cx| p.show("Basic", window, cx))
+    });
+    cx.run_until_parked();
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let id = keys(shell, cx)[5].id.clone();
+    let before = wire_of(shell, cx, &id);
+    assert_ne!(before, "KC_B");
+    let from = cx.debug_bounds("tile-KC_B").expect("KC_B tile").center();
+    cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(
+        point(from.x + px(8.), from.y),
+        MouseButton::Left,
+        Modifiers::default(),
+    );
+    (id, before, from)
+}
+
+/// vitest: components/interactions.test.ts "picker pointer dragging > assigns only the key under the drop and suppresses the source click"
+#[gpui::test]
+fn picker_tile_drop_assigns_only_the_key_under_it(cx: &mut TestAppContext) {
+    let (shell, vcx) = mount(cx, corne_model("tiledrop"));
+    let (id, _, _) = press_tile(&shell, vcx);
+    let other = keys(&shell, vcx)[6].id.clone();
+    let other_before = wire_of(&shell, vcx, &other);
+    let to = centre(vcx, &id);
+    vcx.simulate_mouse_move(to, MouseButton::Left, Modifiers::default());
+    vcx.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+    vcx.run_until_parked();
+    assert_eq!(wire_of(&shell, vcx, &id), "KC_B");
+    assert_eq!(wire_of(&shell, vcx, &other), other_before);
+    // The source click is suppressed: dropping did not also assign to a selection.
+    assert!(selection(&shell, vcx).is_empty());
+}
+
+/// vitest: components/interactions.test.ts "picker pointer dragging > cancels picker dragging on Escape without assignment"
+#[gpui::test]
+fn picker_tile_drag_cancels_on_escape(cx: &mut TestAppContext) {
+    let (shell, vcx) = mount(cx, corne_model("tileesc"));
+    let (id, before, _) = press_tile(&shell, vcx);
+    let to = centre(vcx, &id);
+    vcx.simulate_mouse_move(to, MouseButton::Left, Modifiers::default());
+    vcx.simulate_keystrokes("escape");
+    vcx.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+    vcx.run_until_parked();
+    assert_eq!(wire_of(&shell, vcx, &id), before);
+}
+
 // vitest-skip: components/interactions.test.ts "macro and tap dance keys on the board > captions a key with the macro name or a cut summary, under the unchanged label" covered by AppModel::key_caption tests in vile-app-core; painted here
 // vitest-skip: components/interactions.test.ts "macro and tap dance keys on the board > draws no caption without slot details" mini boards are P5
 // vitest-skip: components/interactions.test.ts "explicit keycode completion > *" WP3.5 (keycode input, not the board)

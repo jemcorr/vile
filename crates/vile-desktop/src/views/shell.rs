@@ -6,6 +6,7 @@
 //! model call on the main thread.
 
 use std::path::PathBuf;
+use std::rc::Rc;
 
 use gpui::{
     AnyWindowHandle, Context, Entity, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent,
@@ -24,7 +25,7 @@ use vile_ui::palette::open_palette;
 use vile_ui::theme::ActiveTheme;
 use vile_ui::toast::{Toast, ToastData};
 
-use super::{board, inspector, palette, toolbar};
+use super::{board, inspector, layer_bar, palette, picker, toolbar};
 use crate::apply::{ApplySheet, Closed, Notice};
 use crate::menus;
 use crate::startup::{PLATFORM, WriteToKeyboard, trace};
@@ -51,6 +52,14 @@ pub struct Shell {
     pub inspector_focus: FocusHandle,
     /// The inspector card.
     pub inspector: Entity<inspector::InspectorView>,
+    /// The layer bar (heading and ribbon).
+    pub layer_bar: Entity<layer_bar::LayerBar>,
+    /// The layer menu and rename dialog overlays.
+    pub layer_overlays: layer_bar::LayerOverlays,
+    /// Bounds shared by the layer bar, inspector and board.
+    pub chrome: Rc<layer_bar::Chrome>,
+    /// The keycode picker (bar and popup).
+    pub picker: Entity<picker::PickerView>,
     toolbar_focus: FocusHandle,
     window: AnyWindowHandle,
     pub(crate) timers: Vec<(Timer, Task<()>)>,
@@ -79,10 +88,23 @@ impl Shell {
         regions.register(RegionId::Inspector, &inspector_focus, window, cx);
         window.focus(&board_focus, cx);
         crate::startup::guard_window(window, cx);
+        let chrome = Rc::new(layer_bar::Chrome::default());
+        let ribbon_focus = cx.focus_handle();
+        regions.register(RegionId::Ribbon, &ribbon_focus, window, cx);
+        let layer_bar = {
+            let (state, shell, regions, chrome) = (
+                state.clone(),
+                cx.entity().downgrade(),
+                regions.clone(),
+                chrome.clone(),
+            );
+            cx.new(|cx| layer_bar::LayerBar::new(state, shell, regions, ribbon_focus, chrome, cx))
+        };
         let board = {
             let (state, shell, focus) =
                 (state.clone(), cx.entity().downgrade(), board_focus.clone());
-            cx.new(|cx| board::BoardView::new(state, shell, focus, cx))
+            let (bar, chrome) = (layer_bar.clone(), chrome.clone());
+            cx.new(|cx| board::BoardView::new(state, shell, focus, bar, chrome, cx))
         };
         let inspector = {
             let (state, shell, focus) = (
@@ -90,9 +112,25 @@ impl Shell {
                 cx.entity().downgrade(),
                 inspector_focus.clone(),
             );
-            cx.new(|cx| inspector::InspectorView::new(state, shell, focus, cx))
+            let chrome = chrome.clone();
+            cx.new(|cx| inspector::InspectorView::new(state, shell, focus, chrome, cx))
         };
+        let picker = {
+            let (state, shell, focus) =
+                (state.clone(), cx.entity().downgrade(), board_focus.clone());
+            cx.new(|cx| picker::PickerView::new(state, shell, focus, window, cx))
+        };
+        regions.register(
+            RegionId::Picker,
+            &picker.read(cx).region_focus(),
+            window,
+            cx,
+        );
         let mut shell = Self {
+            picker,
+            layer_bar,
+            layer_overlays: layer_bar::LayerOverlays::default(),
+            chrome,
             board,
             inspector,
             inspector_focus,
@@ -115,8 +153,10 @@ impl Shell {
             Command::RegionsVisible(vec![
                 RegionId::Toolbar,
                 RegionId::Workspaces,
+                RegionId::Ribbon,
                 RegionId::Board,
                 RegionId::Inspector,
+                RegionId::Picker,
             ]),
             window,
             cx,
@@ -200,6 +240,8 @@ impl Shell {
             self.overlays.close(id, window, cx);
             self._palette_sub = None;
         }
+        self.layer_overlays
+            .sync(&self.overlays, &self.state, &self.board_focus, window, cx);
         if applying && self.sheet.is_none() {
             self.open_apply_sheet(window, cx);
         }
@@ -435,8 +477,7 @@ impl Render for Shell {
                         .relative()
                         .child(area)
                         .child(self.inspector.clone())
-                        // WP3.5: the picker bar and popup mount here.
-                        .child(div().id("picker-slot")),
+                        .child(self.picker.clone()),
                 )
                 .into_any_element()
         };

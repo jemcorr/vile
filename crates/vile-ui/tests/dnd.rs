@@ -206,3 +206,32 @@ fn next_frame(cx: &mut VisualTestContext) {
     cx.update(|window, _| window.refresh());
     cx.run_until_parked();
 }
+
+struct Bare(Rc<RefCell<Log>>);
+
+impl Render for Bare {
+    fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+        let log = self.0.clone();
+        div()
+            .size_full()
+            .child(div().id("source").w(px(100.)).h(px(40.)).draggable_with(
+                Item(1),
+                |_| div().child("ghost").into_any_element(),
+                |_| "".into(),
+                move |ghost, _| log.borrow_mut().ghost = Some(ghost.clone()),
+            ))
+    }
+}
+
+#[gpui::test]
+fn empty_chip_label_is_allowed(cx: &mut TestAppContext) {
+    let log = Rc::new(RefCell::new(Log::default()));
+    let (_, cx) = cx.add_window_view({
+        let log = log.clone();
+        move |_, _| Bare(log)
+    });
+    start_drag(cx);
+    let ghost = log.borrow().ghost.clone().expect("ghost created");
+    assert!(ghost.read_with(cx, |g, _| g.chip_label().is_empty()));
+    next_frame(cx);
+}

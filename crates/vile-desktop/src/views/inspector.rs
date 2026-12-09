@@ -5,13 +5,14 @@
 //! [`Command`]s through the shell. The card width and the collapsed flag live in the model's
 //! settings (`panel_side`, `inspector_collapsed`).
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, Context, ElementId, Entity, FocusHandle, InteractiveElement, IntoElement,
-    ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled, Subscription,
-    Toggled, WeakEntity, Window, div, prelude::*, px,
+    AnyElement, App, Bounds, Context, ElementId, Entity, FocusHandle, InteractiveElement,
+    IntoElement, ParentElement, Pixels, Render, Role, SharedString, StatefulInteractiveElement,
+    Styled, Subscription, Toggled, WeakEntity, Window, canvas, div, prelude::*, px,
 };
 use vile_app_core::app::{Command, Effect};
 use vile_app_core::inspector::{
@@ -24,10 +25,12 @@ use vile_app_core::picker::{
 };
 use vile_session::dto::KeycodeView;
 use vile_ui::controls::{Axis, Button, ButtonVariant, Disclosure, Icon, ResizeHandle, ResizeLimit};
+use vile_ui::dnd::DropTargetExt;
 use vile_ui::focus::{Roving, RovingKey, roving_keys};
 use vile_ui::theme::{ActiveTheme, Theme};
 use vile_ui::tooltip::Tooltip;
 
+use super::layer_bar::{Chrome, measure, pill_top};
 use super::{AppState, Shell};
 
 /// Smallest card width (`min` of the resize handle in `App.svelte`).
@@ -66,6 +69,11 @@ pub struct InspectorView {
     state: Entity<AppState>,
     shell: WeakEntity<Shell>,
     focus: FocusHandle,
+    chrome: Rc<Chrome>,
+    /// The workspace box (the inspector's absolute root), measured while painting.
+    workspace: Rc<Cell<Bounds<Pixels>>>,
+    /// The ribbon bounds the last render used for the pill's place.
+    seen_ribbon: Rc<Cell<Bounds<Pixels>>>,
     groups: HashMap<String, Group>,
     open: HashMap<&'static str, bool>,
     _observe: Subscription,
@@ -220,6 +228,7 @@ impl InspectorView {
         state: Entity<AppState>,
         shell: WeakEntity<Shell>,
         focus: FocusHandle,
+        chrome: Rc<Chrome>,
         cx: &mut Context<Self>,
     ) -> Self {
         let _observe = cx.observe(&state, |_, _, cx| cx.notify());
@@ -227,6 +236,9 @@ impl InspectorView {
             state,
             shell,
             focus,
+            chrome,
+            workspace: Rc::default(),
+            seen_ribbon: Rc::default(),
             groups: HashMap::new(),
             open: HashMap::new(),
             _observe,
@@ -542,13 +554,31 @@ impl InspectorView {
 
         let base_text = core::base_button_text(base_view, t.base);
         let tap_button = {
+            let drop_run = run.clone();
             let run = run.clone();
             let mut ch = Choice::new("tap-action", base_text);
             ch.on = Some(t.choosing);
             ch.big = true;
             ch.title = Some(core::base_button_title(base_view).into());
             ch.click = Some(Rc::new(move |w, cx| run(Command::ToggleBaseTarget, w, cx)));
-            div().flex().child(choice(ch, theme))
+            // WP3.5a: a picker tile dropped here sets the base (`drop_patch`).
+            div()
+                .id("tap-drop")
+                .debug_selector(|| "tap-drop".into())
+                .flex()
+                .child(choice(ch, theme))
+                .drop_target::<super::picker::TileDrag>(
+                    |t| t.code.is_some(),
+                    move |t, _, window, cx| {
+                        if let Some(patch) = core::drop_patch(t.code) {
+                            drop_run(Command::Patch(patch), window, cx);
+                        }
+                    },
+                    gpui::StyleRefinement::default()
+                        .border_2()
+                        .border_color(c.accent)
+                        .rounded(px(7.)),
+                )
         };
         out.push(
             div()
@@ -720,6 +750,7 @@ impl Render for InspectorView {
             )
         };
         if hidden {
+            self.chrome.card.set(Bounds::default());
             return div().into_any_element();
         }
         let run = self.run();
@@ -784,10 +815,12 @@ impl Render for InspectorView {
             .role(Role::Group)
             .aria_label(core::INSPECTOR_LABEL)
             .occlude()
+            .relative()
             .flex()
             .flex_col()
             .flex_none()
             .max_h_full()
+            .child(measure(self.chrome.card.clone()))
             .bg(c.surface)
             .border_1()
             .border_color(c.border_strong)
@@ -892,13 +925,42 @@ impl Render for InspectorView {
                 )
         });
 
+        let ribbon = self.chrome.ribbon.get();
+        self.seen_ribbon.set(ribbon);
+        let pill = (collapsed)
+            .then(|| pill_top(self.workspace.get(), ribbon, self.chrome.card.get().size))
+            .flatten();
+        let (ws, seen, chrome, this) = (
+            self.workspace.clone(),
+            self.seen_ribbon.clone(),
+            self.chrome.clone(),
+            cx.entity().downgrade(),
+        );
+        // The ribbon and the workspace are measured while painting: lay out again when they moved.
+        let watch = canvas(
+            move |bounds, _, cx| {
+                let moved = ws.replace(bounds) != bounds || seen.get() != chrome.ribbon.get();
+                if moved {
+                    let this = this.clone();
+                    cx.defer(move |cx| {
+                        this.update(cx, |_, cx| cx.notify()).ok();
+                    });
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full();
         div()
             .absolute()
             .top_0()
             .left_0()
             .right_0()
             .bottom_0()
-            .pt(px(INSET))
+            .child(watch)
+            .pt(px(pill.unwrap_or(INSET)))
             .pr(px(INSET))
             .pb(px(BOTTOM_CLEAR))
             .flex()

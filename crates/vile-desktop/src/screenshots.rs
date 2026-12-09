@@ -141,11 +141,18 @@ pub fn write(dir: &Path) {
         inspector_model(),
         &dir.join("inspector-selected.png"),
     );
+    cx.update(|cx| vile_ui::theme::set_mode(cx, vile_ui::theme::ThemeMode::Dark));
+    picker_shots(&mut cx, dir);
     let mut zoomed = model();
     zoomed.dispatch(vile_app_core::app::Command::SetBoardZoom(
         vile_app_core::settings::BoardZoom::Scale(2.5),
     ));
     shoot(&mut cx, zoomed, &dir.join("board-zoomed.png"));
+    shoot(
+        &mut cx,
+        layer_bar_model(),
+        &dir.join("layer-bar-rename.png"),
+    );
 }
 
 /// A model with one mod-tap key selected (`MT(MOD_LSFT, KC_A)`), for the inspector card.
@@ -160,5 +167,61 @@ fn inspector_model() -> AppModel {
         .expect("a board key");
     m.dispatch(Command::ClickKey { id, toggle: false });
     m.dispatch(Command::SubmitKeycode("LSFT_T(KC_A)".into()));
+    m
+}
+
+/// Writes `picker-category.png` (the Mods popup open) and `picker-search.png` (a search with
+/// results), both dark, with the screenshot mode's already-installed theme.
+fn picker_shots(cx: &mut VisualTestAppContext, dir: &Path) {
+    for (name, search) in [("picker-category.png", false), ("picker-search.png", true)] {
+        let window = cx
+            .open_offscreen_window(size(px(1100.), px(760.)), |window, cx| {
+                cx.new(|cx| Shell::new(model(), window, cx))
+            })
+            .expect("open window");
+        let any: AnyWindowHandle = window.into();
+        cx.run_until_parked();
+        let shell = window.root(cx).expect("shell");
+        cx.update_window(any, |_, window, cx| {
+            shell.update(cx, |s, cx| {
+                s.picker.update(cx, |p, cx| {
+                    if search {
+                        p.show("Search", window, cx);
+                        p.type_query("ctrl", window, cx);
+                    } else {
+                        p.show("Modifiers", window, cx);
+                    }
+                })
+            })
+        })
+        .expect("open picker");
+        cx.run_until_parked();
+        cx.capture_screenshot(any).expect("layout capture");
+        cx.run_until_parked();
+        cx.capture_screenshot(any)
+            .expect("capture")
+            .save(dir.join(name))
+            .expect("write png");
+        println!("wrote {}", dir.join(name).display());
+        cx.update_window(any, |_, window, _| window.remove_window())
+            .expect("close window");
+        cx.run_until_parked();
+    }
+}
+
+/// A model with layer 1 named and selected, and its rename dialog open (the layer bar).
+fn layer_bar_model() -> AppModel {
+    use vile_app_core::app::Command;
+    let mut m = model();
+    m.dispatch(Command::SelectLayer(1));
+    m.dispatch(Command::OpenRename {
+        kind: "layer",
+        index: 1,
+    });
+    m.dispatch(Command::RenameSubmit("Navigation".into()));
+    m.dispatch(Command::OpenRename {
+        kind: "layer",
+        index: 1,
+    });
     m
 }

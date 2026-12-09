@@ -64,7 +64,7 @@ impl DragGhost {
         self.mode.get()
     }
 
-    /// The chip text for the current mode.
+    /// The chip text for the current mode. Empty means no chip is drawn.
     pub fn chip_label(&self) -> SharedString {
         (self.label)(self.mode.get())
     }
@@ -84,21 +84,25 @@ impl Render for DragGhost {
         // key dispatch path, so redraw every frame while the drag lives to
         // pick up Alt changes. The loop ends when the ghost is dropped.
         window.request_animation_frame();
+        let chip = self.chip_label();
         div()
             .flex()
             .flex_row()
             .items_center()
             .gap_1()
             .child((self.content)())
-            .child(
-                div()
-                    .px_1()
-                    .rounded_sm()
-                    .text_xs()
-                    .bg(gpui::black().opacity(0.75))
-                    .text_color(gpui::white())
-                    .child(self.chip_label()),
-            )
+            // An empty chip text draws no chip.
+            .when(!chip.is_empty(), |d| {
+                d.child(
+                    div()
+                        .px_1()
+                        .rounded_sm()
+                        .text_xs()
+                        .bg(gpui::black().opacity(0.75))
+                        .text_color(gpui::white())
+                        .child(chip),
+                )
+            })
     }
 }
 

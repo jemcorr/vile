@@ -38,6 +38,9 @@ fn render_shell_screenshots() {
         "board-selected.png",
         "inspector-selected.png",
         "board-zoomed.png",
+        "layer-bar-rename.png",
+        "picker-category.png",
+        "picker-search.png",
     ] {
         let path = dir.join(name);
         let len = std::fs::metadata(&path)
