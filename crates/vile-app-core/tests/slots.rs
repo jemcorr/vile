@@ -669,3 +669,22 @@ fn combo_overlays_handles_three_key_combos() {
     assert_eq!(out[0].key_ids, vec!["c", "a", "b"]);
     assert!((out[0].cx - 1.5).abs() < 1e-9);
 }
+
+/// vitest: lib/interactions.test.ts "macro action reorder > preserves action contents and rejects invalid moves"
+#[test]
+fn move_action_preserves_contents_and_rejects_invalid_moves() {
+    let action = |kind: &str, text: &str, keys: &[&str]| vile_session::dto::MacroActionDto {
+        kind: kind.to_string(),
+        text: text.to_string(),
+        keys: keys.iter().map(|k| k.to_string()).collect(),
+        delay: 0,
+    };
+    let actions = vec![
+        action("text", "hello", &[]),
+        action("tap", "", &["LGUI_T(KC_S)"]),
+    ];
+    let moved = vile_app_core::slots::move_action(&actions, 0, 1);
+    assert_eq!(moved, vec![actions[1].clone(), actions[0].clone()]);
+    assert_eq!(actions[0].text, "hello");
+    assert_eq!(vile_app_core::slots::move_action(&actions, -1, 0), actions);
+}

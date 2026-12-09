@@ -393,3 +393,11 @@ fn pop_runs_fallback_once_when_previous_is_gone() {
     assert_eq!(s.pop(inner, false), Restore::Nothing);
     assert_eq!(s.pop(outer, false), Restore::Fallback);
 }
+
+// DOM-only cases with no meaning for plain focus state. The view layer decides region
+// visibility, nesting and entry points; GPUI view tests cover them in P3:
+// vitest-skip: lib/regions.test.ts "regionElements > lists a toast only when it is shown and has a button" DOM query
+// vitest-skip: lib/regions.test.ts "regionOf > picks the ribbon over the board for a ribbon button" DOM nesting
+// vitest-skip: lib/regions.test.ts "regionOf > returns the board for a board key and null outside every region" DOM nesting
+// vitest-skip: lib/regions.test.ts "isVisible and mainRegion > treats hidden, hidden-attribute and inert ancestors as not visible" DOM attributes
+// vitest-skip: lib/roving.test.ts "roving tab stop > ignores keys that come from an input inside the group" DOM event target

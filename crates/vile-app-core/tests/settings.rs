@@ -229,3 +229,10 @@ fn save_into_missing_directory_is_an_error() {
     assert!(save(&path, &Settings::default()).is_err());
     let _ = fs::remove_dir_all(&dir);
 }
+
+// The board-view and zoom preferences live in the settings file, so these localStorage
+// cases are covered by the load and save tests above:
+// vitest-skip: lib/matrix.test.ts "board view preference > defaults to the physical keyboard, including when storage is missing or throws" storage moved to the settings file
+// vitest-skip: lib/matrix.test.ts "board view preference > round-trips the stored view under its own key" storage moved to the settings file
+// vitest-skip: lib/zoom.test.ts "readZoom and writeZoom > falls back to fit for missing or invalid values" storage moved to the settings file
+// vitest-skip: lib/zoom.test.ts "readZoom and writeZoom > reads a stored scale and writes the setting back" storage moved to the settings file
