@@ -14,12 +14,13 @@ use std::time::Instant;
 
 use apply::{ApplySheet, Closed, Notice, Writes, quit_or_restart_allowed};
 use gpui::{
-    App, Bounds, Context, Entity, FocusHandle, Focusable, Hsla, KeyBinding, Menu, MenuItem, Role,
-    SharedString, Subscription, Window, WindowBounds, WindowOptions, actions, div, prelude::*, px,
-    rgb, size,
+    App, Bounds, Context, Entity, FocusHandle, Focusable, Hsla, KeyBinding, Role, SharedString,
+    Subscription, Window, WindowBounds, WindowOptions, actions, div, prelude::*, px, rgb, size,
 };
 use gpui_platform::application;
+use vile_app_core::registry::CommandId;
 use vile_session::{OpDto, SearchHitDto, Session, ViewModel};
+use vile_ui::actions::ModalGuardExt;
 use vile_ui::text_input::{self, TextInput};
 
 actions!(
@@ -233,6 +234,20 @@ impl Spike {
         self.search.update(cx, |input, cx| input.reset(window, cx));
         window.focus(&self.board_focus, cx);
         cx.notify();
+    }
+
+    /// The one handler of registry commands from shortcuts and menu items. The spike runs only
+    /// the commands in `spike_supports`; the others are ignored.
+    fn run_command(&mut self, a: &menus::RunCommand, window: &mut Window, cx: &mut Context<Self>) {
+        match a.id {
+            CommandId::Undo => self.undo(&Undo, window, cx),
+            CommandId::Redo => self.redo(&Redo, window, cx),
+            CommandId::FindKeycode => self.find_keycode(&FindKeycode, window, cx),
+            CommandId::ClearKeys => self.clear_keys(&ClearKeys, window, cx),
+            CommandId::EditKey => self.edit_key(&EditKey, window, cx),
+            CommandId::WriteKeyboard => self.write_to_keyboard(&WriteToKeyboard, window, cx),
+            _ => {}
+        }
     }
 
     fn close(&mut self, _: &Close, window: &mut Window, cx: &mut Context<Self>) {
@@ -501,11 +516,15 @@ impl Render for Spike {
             .on_action(cx.listener(|this, _: &NextLayer, _, cx| this.set_layer(this.layer + 1, cx)))
             .on_action(cx.listener(|this, a: &SelectLayer, _, cx| this.set_layer(a.0, cx)))
             .child(self.board(cx));
+        let this = cx.entity();
         div()
             .id("root")
-            .on_action(cx.listener(Self::undo))
-            .on_action(cx.listener(Self::redo))
-            .on_action(cx.listener(Self::find_keycode))
+            // A menu click or shortcut must not change the document behind the apply sheet.
+            .modal_guard::<menus::RunCommand>(
+                move |cx| this.read(cx).sheet.is_some(),
+                menus::modal_allows,
+            )
+            .on_action(cx.listener(Self::run_command))
             .on_action(cx.listener(Self::close))
             .on_action(cx.listener(Self::write_to_keyboard))
             .size_full()
@@ -567,18 +586,25 @@ fn trace(label: &str) {
     }
 }
 
+/// The registry commands the spike handles in `Spike::run_command`.
+fn spike_supports(id: CommandId) -> bool {
+    matches!(
+        id,
+        CommandId::Undo
+            | CommandId::Redo
+            | CommandId::FindKeycode
+            | CommandId::ClearKeys
+            | CommandId::EditKey
+            | CommandId::WriteKeyboard
+    )
+}
+
+/// Spike-only bindings. Undo, redo, find, clear and edit keys, and quit come from `menus`.
 fn keymap() -> Vec<KeyBinding> {
     let board = Some("Board");
     let search = Some("Search");
     let mut b = vec![
-        KeyBinding::new("cmd-z", Undo, None),
-        KeyBinding::new("cmd-shift-z", Redo, None),
-        KeyBinding::new("cmd-f", FindKeycode, None),
-        KeyBinding::new("cmd-q", Quit, None),
         KeyBinding::new("escape", Close, None),
-        KeyBinding::new("backspace", ClearKeys, board),
-        KeyBinding::new("delete", ClearKeys, board),
-        KeyBinding::new("enter", EditKey, board),
         KeyBinding::new("left", PrevLayer, board),
         KeyBinding::new("right", NextLayer, board),
         KeyBinding::new("enter", Confirm, search),
@@ -664,16 +690,15 @@ fn main() {
         trace("launched");
         cx.bind_keys(keymap());
         install_guards(cx);
-        cx.set_menus([
-            Menu::new("vile").items([MenuItem::action("Quit vile", Quit)]),
-            Menu::new("Edit").items([
-                MenuItem::action("Undo", Undo),
-                MenuItem::action("Redo", Redo),
-                MenuItem::separator(),
-                MenuItem::action("Find a keycode", FindKeycode),
-            ]),
-            Menu::new("Keyboard").items([MenuItem::action("Write to keyboard…", WriteToKeyboard)]),
-        ]);
+        let platform = menus::current_platform();
+        cx.bind_keys(menus::bindings(platform, spike_supports, cx));
+        menus::install_handlers(cx);
+        cx.set_menus(menus::build_menus(
+            platform,
+            spike_supports,
+            |_| false,
+            false,
+        ));
         let bounds = Bounds::centered(None, size(px(1100.), px(760.)), cx);
         cx.open_window(
             WindowOptions {
