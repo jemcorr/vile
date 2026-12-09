@@ -25,10 +25,43 @@ use vile_ui::palette::open_palette;
 use vile_ui::theme::ActiveTheme;
 use vile_ui::toast::{Toast, ToastData};
 
-use super::{board, inspector, layer_bar, palette, picker, toolbar};
+use super::{board, inspector, key_menu, keycode_dialog, layer_bar, palette, picker, toolbar};
 use crate::apply::{ApplySheet, Closed, Notice};
 use crate::menus;
 use crate::startup::{PLATFORM, WriteToKeyboard, trace};
+
+/// The regions that report focus to the model.
+const FOCUS_REGIONS: [RegionId; 5] = [
+    RegionId::Board,
+    RegionId::Toolbar,
+    RegionId::Ribbon,
+    RegionId::Inspector,
+    RegionId::Picker,
+];
+
+/// Tells the model which region holds focus, when it differs from what the model has: the innermost one (a region whose handle contains
+/// no other focused region's handle).
+fn report_focus(
+    regions: &RegionHost<RegionId>,
+    state: &Entity<AppState>,
+    window: &mut Window,
+    cx: &mut gpui::App,
+) {
+    let held: Vec<(RegionId, FocusHandle)> = FOCUS_REGIONS
+        .into_iter()
+        .filter(|r| regions.contains_focused(*r, window, cx))
+        .filter_map(|r| regions.handle(r).map(|h| (r, h)))
+        .collect();
+    let inner = held
+        .iter()
+        .find(|(_, h)| !held.iter().any(|(_, o)| o != h && h.contains(o, window)))
+        .map(|(r, _)| *r);
+    if let Some(region) = inner
+        && state.read(cx).model.regions.current() != Some(region)
+    {
+        state.update(cx, |s, _| s.model.dispatch(Command::FocusIn(Some(region))));
+    }
+}
 
 /// The model, as an entity other views can read and observe.
 pub struct AppState {
@@ -56,6 +89,10 @@ pub struct Shell {
     pub layer_bar: Entity<layer_bar::LayerBar>,
     /// The layer menu and rename dialog overlays.
     pub layer_overlays: layer_bar::LayerOverlays,
+    /// The key context menu overlay.
+    pub key_menu: key_menu::KeyMenu,
+    /// The type-a-keycode dialog overlay.
+    pub keycode_overlay: keycode_dialog::KeycodeOverlay,
     /// Bounds shared by the layer bar, inspector and board.
     pub chrome: Rc<layer_bar::Chrome>,
     /// The keycode picker (bar and popup).
@@ -130,6 +167,8 @@ impl Shell {
             picker,
             layer_bar,
             layer_overlays: layer_bar::LayerOverlays::default(),
+            key_menu: key_menu::KeyMenu::default(),
+            keycode_overlay: keycode_dialog::KeycodeOverlay::default(),
             chrome,
             board,
             inspector,
@@ -241,6 +280,10 @@ impl Shell {
             self._palette_sub = None;
         }
         self.layer_overlays
+            .sync(&self.overlays, &self.state, &self.board_focus, window, cx);
+        self.key_menu
+            .sync(&self.overlays, &self.state, &self.board_focus, window, cx);
+        self.keycode_overlay
             .sync(&self.overlays, &self.state, &self.board_focus, window, cx);
         if applying && self.sheet.is_none() {
             self.open_apply_sheet(window, cx);
@@ -412,6 +455,9 @@ impl Render for Shell {
                 }
             });
         }
+        // Svelte's `focusin` handler: the model follows where focus is. GPUI's focus-in
+        // listeners need an active window, so the shell reads the focus on every frame.
+        report_focus(&self.regions, &self.state, window, cx);
         let c = cx.theme().colors.clone();
         let state = self.state.clone();
         let (has_board, canvas_panel) = {

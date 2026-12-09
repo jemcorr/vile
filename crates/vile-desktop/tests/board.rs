@@ -566,7 +566,6 @@ fn picker_tile_drag_cancels_on_escape(cx: &mut TestAppContext) {
 
 // vitest-skip: components/interactions.test.ts "macro and tap dance keys on the board > captions a key with the macro name or a cut summary, under the unchanged label" covered by AppModel::key_caption tests in vile-app-core; painted here
 // vitest-skip: components/interactions.test.ts "macro and tap dance keys on the board > draws no caption without slot details" mini boards are P5
-// vitest-skip: components/interactions.test.ts "explicit keycode completion > *" WP3.5 (keycode input, not the board)
 
 // ===== WP3.2c: key labels, hover tooltips and accessibility =====
 

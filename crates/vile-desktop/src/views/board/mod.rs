@@ -34,7 +34,7 @@ use vile_app_core::geometry::{
     Box as VBox, Point, REVEAL_MARGIN, RevealRect, Size, clamp_center, clamp_scale, fit_scale,
     reveal_shift, rotate, view_box_for, zoom_at,
 };
-use vile_app_core::registry::KeyLike;
+use vile_app_core::registry::{CommandId, KeyLike};
 use vile_app_core::settings::BoardZoom;
 use vile_session::dto::BoardKeyDto;
 use vile_ui::dnd::DropTargetExt;
@@ -43,6 +43,7 @@ use vile_ui::tooltip::Tooltip;
 
 use super::layer_bar::{Chrome, LayerBar};
 use super::{AppState, Shell};
+use crate::menus::RunCommand;
 use hit::{Gesture, U, painted_key};
 use paint::{Scene, ViewTransform};
 
@@ -289,6 +290,86 @@ impl BoardView {
         self.gesture = Some(Gesture::press(&self.keys(cx), p, m.shift || m.platform));
         cx.stop_propagation();
         cx.notify();
+    }
+
+    /// The board is locked for edits while a combo is being edited or an operation runs.
+    fn locked(&self, cx: &gpui::App) -> bool {
+        let m = &self.state.read(cx).model;
+        m.ui.combo_editing.is_some() || m.busy()
+    }
+
+    /// Opens the key menu for `id` with its top-left corner at `at` (window px).
+    fn open_menu(
+        &self,
+        id: String,
+        at: gpui::Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.shell
+            .update(cx, |s, cx| {
+                s.key_menu.at = Some(at);
+                s.dispatch(Command::MenuKey(id), window, cx);
+            })
+            .ok();
+    }
+
+    /// Right click on a key (`oncontextmenu`).
+    fn context_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+        cx.stop_propagation();
+        if self.locked(cx) {
+            return;
+        }
+        let p = self.units(e.position, cx);
+        if let Some(id) = painted_key(&self.keys(cx), p) {
+            self.open_menu(id, e.position, window, cx);
+        }
+    }
+
+    /// The window position of the bottom-left corner of key `id` (where the keyboard opens the
+    /// menu: `rect.left`, `rect.bottom`).
+    pub fn key_anchor(&self, id: &str, cx: &gpui::App) -> Option<gpui::Point<Pixels>> {
+        let keys = self.keys(cx);
+        let b = key_box(keys.iter().find(|k| k.id == id)?);
+        let v = self.view_transform(cx);
+        let o = self.area.get().origin;
+        Some(gpui::point(
+            o.x + px((v.offset.x + b.l * v.scale) as f32),
+            o.y + px((v.offset.y + b.b * v.scale) as f32),
+        ))
+    }
+
+    /// Enter edits the cursor key; Alt+Enter, Shift+F10 and the Menu key open its menu.
+    fn key_chords(
+        &mut self,
+        e: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let k = &e.keystroke;
+        let m = k.modifiers;
+        let cursor = self.state.read(cx).model.ui.cursor.clone();
+        if cursor.is_empty() {
+            return false;
+        }
+        let plain = !(m.control || m.platform || m.function);
+        if k.key == "enter" && plain && !m.alt && !m.shift {
+            self.dispatch(Command::EditKey(cursor), window, cx);
+            return true;
+        }
+        let menu = (k.key == "enter" && plain && m.alt)
+            || (k.key == "f10" && m.shift && !m.alt && !m.control && !m.platform)
+            || k.key == "menu";
+        if !menu {
+            return false;
+        }
+        if !self.locked(cx)
+            && let Some(at) = self.key_anchor(&cursor, cx)
+        {
+            self.open_menu(cursor, at, window, cx);
+        }
+        true
     }
 
     fn moved(&mut self, e: &MouseMoveEvent, cx: &mut Context<Self>) {
@@ -608,8 +689,30 @@ impl Render for BoardView {
             .id("board")
             .key_context("Board")
             .track_focus(&self.focus)
+            // Enter and Alt+Enter are registry shortcuts bound to `RunCommand` in the `Board`
+            // context; on a board key they edit it or open its menu.
+            .on_action(cx.listener(|this, a: &RunCommand, window, cx| {
+                let cursor = this.state.read(cx).model.ui.cursor.clone();
+                match a.id {
+                    CommandId::EditKey if !cursor.is_empty() => {
+                        this.dispatch(Command::EditKey(cursor), window, cx)
+                    }
+                    CommandId::ContextMenu if !cursor.is_empty() => {
+                        if !this.locked(cx)
+                            && let Some(at) = this.key_anchor(&cursor, cx)
+                        {
+                            this.open_menu(cursor, at, window, cx);
+                        }
+                    }
+                    _ => cx.propagate(),
+                }
+            }))
             .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
                 if e.keystroke.key == "escape" && this.cancel(cx) {
+                    cx.stop_propagation();
+                    return;
+                }
+                if this.key_chords(e, window, cx) {
                     cx.stop_propagation();
                     return;
                 }
@@ -639,6 +742,7 @@ impl Render for BoardView {
                     .min_h(px(120.))
                     .when(self.hover.is_some(), |d| d.cursor_pointer())
                     .on_mouse_down(MouseButton::Left, cx.listener(Self::down))
+                    .on_mouse_down(MouseButton::Right, cx.listener(Self::context_down))
                     .on_mouse_down(MouseButton::Middle, cx.listener(Self::pan_down))
                     .on_scroll(cx.listener(Self::wheel))
                     .on_pinch(cx.listener(Self::pinch))

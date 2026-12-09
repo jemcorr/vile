@@ -143,6 +143,8 @@ pub fn write(dir: &Path) {
     );
     cx.update(|cx| vile_ui::theme::set_mode(cx, vile_ui::theme::ThemeMode::Dark));
     picker_shots(&mut cx, dir);
+    builder_shots(&mut cx, dir);
+    keycode_shot(&mut cx, dir);
     let mut zoomed = model();
     zoomed.dispatch(vile_app_core::app::Command::SetBoardZoom(
         vile_app_core::settings::BoardZoom::Scale(2.5),
@@ -207,6 +209,92 @@ fn picker_shots(cx: &mut VisualTestAppContext, dir: &Path) {
             .expect("close window");
         cx.run_until_parked();
     }
+}
+
+/// Writes `picker-builder-layers.png` (LT on layer 2) and `picker-builder-modifiers.png` (OSM with
+/// Ctrl and Gui), both dark.
+fn builder_shots(cx: &mut VisualTestAppContext, dir: &Path) {
+    use vile_app_core::picker::BuildKind;
+    for (name, category, kind, layer, mods) in [
+        ("picker-builder-layers.png", "Layers", BuildKind::Lt, 2, 8),
+        (
+            "picker-builder-modifiers.png",
+            "Modifiers",
+            BuildKind::Osm,
+            0,
+            9,
+        ),
+    ] {
+        let window = cx
+            .open_offscreen_window(size(px(1100.), px(760.)), |window, cx| {
+                cx.new(|cx| Shell::new(model(), window, cx))
+            })
+            .expect("open window");
+        let any: AnyWindowHandle = window.into();
+        cx.run_until_parked();
+        let shell = window.root(cx).expect("shell");
+        cx.update_window(any, |_, window, cx| {
+            shell.update(cx, |s, cx| {
+                s.picker.update(cx, |p, cx| {
+                    p.show(category, window, cx);
+                    p.set_build_state(kind, layer, mods, cx);
+                })
+            })
+        })
+        .expect("open picker");
+        cx.run_until_parked();
+        cx.capture_screenshot(any).expect("layout capture");
+        cx.run_until_parked();
+        cx.capture_screenshot(any)
+            .expect("capture")
+            .save(dir.join(name))
+            .expect("write png");
+        println!("wrote {}", dir.join(name).display());
+        cx.update_window(any, |_, window, _| window.remove_window())
+            .expect("close window");
+        cx.run_until_parked();
+    }
+}
+
+/// Writes `keycode-dialog.png`: the type-a-keycode dialog with completions for `esc`, dark.
+fn keycode_shot(cx: &mut VisualTestAppContext, dir: &Path) {
+    use vile_app_core::app::Command;
+    let window = cx
+        .open_offscreen_window(size(px(1100.), px(760.)), |window, cx| {
+            cx.new(|cx| Shell::new(model(), window, cx))
+        })
+        .expect("open window");
+    let any: AnyWindowHandle = window.into();
+    cx.run_until_parked();
+    let shell = window.root(cx).expect("shell");
+    cx.update_window(any, |_, window, cx| {
+        shell.update(cx, |s, cx| {
+            let id = s
+                .model(cx)
+                .view()
+                .and_then(|v| v.board.as_ref())
+                .and_then(|b| b.keys.get(7))
+                .map(|k| k.id.clone())
+                .expect("a key");
+            s.dispatch(Command::EditKey(id), window, cx);
+            if let Some(d) = s.keycode_overlay.dialog().cloned() {
+                d.update(cx, |d, cx| d.set_text("esc", window, cx));
+            }
+        })
+    })
+    .expect("open dialog");
+    cx.run_until_parked();
+    cx.capture_screenshot(any).expect("layout capture");
+    cx.run_until_parked();
+    let name = "keycode-dialog.png";
+    cx.capture_screenshot(any)
+        .expect("capture")
+        .save(dir.join(name))
+        .expect("write png");
+    println!("wrote {}", dir.join(name).display());
+    cx.update_window(any, |_, window, _| window.remove_window())
+        .expect("close window");
+    cx.run_until_parked();
 }
 
 /// A model with layer 1 named and selected, and its rename dialog open (the layer bar).
