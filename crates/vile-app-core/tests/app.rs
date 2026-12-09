@@ -16,7 +16,8 @@ use vile_app_core::registry::CommandId;
 use vile_app_core::settings::{BoardView, BoardZoom, ThemeMode};
 use vile_core::KeyPartsPatch;
 use vile_session::{
-    DeviceDto, DiffLineDto, KeyRefDto, KeyboardDto, KeycodeView, Session, ViewModel,
+    DeviceDto, DiffLineDto, KeyRefDto, KeyboardDto, KeycodeView, MacroActionDto, MacroDto, Session,
+    ViewModel,
 };
 
 fn macro_draft(m: &mut vile_app_core::app::AppModel) {
@@ -165,12 +166,6 @@ fn ctrl_tab_cycles_regions() {
     };
     let fx = press(&mut m, tab);
     assert!(fx.contains(&Effect::Focus(FocusTarget::Region(RegionId::Inspector))));
-    // vitest: "regions > Escape on an inspector control focuses the board's tab stop"
-    let fx = m.dispatch(Command::Key {
-        key: key("Escape"),
-        target: KeyTarget::Control,
-    });
-    assert!(fx.contains(&Effect::Focus(FocusTarget::Region(RegionId::Board))));
 }
 
 /// vitest: App.test.ts "palette view, theme and layer commands > sets the dark theme from the palette and stores it"
@@ -1625,4 +1620,489 @@ fn board_keys_are_ignored_while_a_modal_sheet_is_open() {
     assert!(!m.view().unwrap().can_redo);
     assert_eq!(m.ui.layer, layer);
     assert_eq!(m.ui.selection, vec![first]);
+}
+
+// ----- regions, board and editor keys, palette, shortcuts sheet, macro keys (last batch) -----
+
+fn ctrl(name: &str) -> vile_app_core::registry::KeyLike {
+    vile_app_core::registry::KeyLike {
+        ctrl_key: true,
+        ..key(name)
+    }
+}
+
+fn ctrl_shift(name: &str) -> vile_app_core::registry::KeyLike {
+    vile_app_core::registry::KeyLike {
+        shift_key: true,
+        ..ctrl(name)
+    }
+}
+
+/// The keymap workspace with every region on screen and focus on the board.
+fn keymap_regions(m: &mut AppModel) {
+    m.dispatch(Command::RegionsVisible(vec![
+        RegionId::Toolbar,
+        RegionId::Workspaces,
+        RegionId::Ribbon,
+        RegionId::Board,
+        RegionId::Inspector,
+    ]));
+    m.dispatch(Command::FocusIn(Some(RegionId::Board)));
+}
+
+fn focus_region(id: RegionId) -> Effect {
+    Effect::Focus(FocusTarget::Region(id))
+}
+
+/// vitest: App.test.ts "regions > Ctrl+Shift+Tab moves from the board key to the layer ribbon"
+#[test]
+fn ctrl_shift_tab_moves_to_the_ribbon() {
+    let mut m = corne();
+    keymap_regions(&mut m);
+    let fx = press(&mut m, ctrl_shift("Tab"));
+    assert!(fx.contains(&focus_region(RegionId::Ribbon)));
+}
+
+/// vitest: App.test.ts "regions > returns to the element last focused in a region"
+///
+/// The model remembers the element; the view lands on it when it enters the region.
+#[test]
+fn a_region_remembers_the_element_last_focused_in_it() {
+    let mut m = corne();
+    keymap_regions(&mut m);
+    let (first, second) = two_keys(&m);
+    assert_eq!(
+        m.ui.cursor, first,
+        "the first key holds the roving tab stop"
+    );
+    m.dispatch(Command::FocusElement {
+        region: RegionId::Board,
+        element: second.clone(),
+    });
+    let fx = press(&mut m, ctrl("Tab"));
+    assert!(fx.contains(&focus_region(RegionId::Inspector)));
+    assert_eq!(m.regions.current(), Some(RegionId::Inspector));
+    let fx = press(&mut m, ctrl_shift("Tab"));
+    assert!(fx.contains(&focus_region(RegionId::Board)));
+    assert_eq!(
+        m.regions.entry_point(RegionId::Board, |_| true),
+        Some(second.as_str())
+    );
+}
+
+/// vitest: App.test.ts "regions > Escape on an inspector control focuses the board's tab stop"
+#[test]
+fn escape_on_an_inspector_control_focuses_the_board() {
+    let mut m = corne();
+    keymap_regions(&mut m);
+    m.dispatch(Command::FocusIn(Some(RegionId::Inspector)));
+    let fx = m.dispatch(Command::Key {
+        key: key("Escape"),
+        target: KeyTarget::Control,
+    });
+    assert!(fx.contains(&focus_region(RegionId::Board)));
+    assert_eq!(m.regions.current(), Some(RegionId::Board));
+}
+
+/// vitest: App.test.ts "regions > Ctrl+3 opens Macros and focuses a slot"
+#[test]
+fn workspace_shortcut_opens_macros_and_focuses_the_slots() {
+    let mut m = corne();
+    keymap_regions(&mut m);
+    let fx = press(&mut m, cmd("3"));
+    assert!(m.ui.canvas_panel);
+    assert_eq!(m.ui.panel, Panel::Macros);
+    assert!(fx.contains(&focus_region(RegionId::Slots)));
+    assert_eq!(m.regions.main(), RegionId::Slots);
+}
+
+/// vitest: App.test.ts "regions > Ctrl+Tab does not leave an open rename dialog"
+#[test]
+fn ctrl_tab_stays_inside_the_rename_dialog() {
+    let mut m = corne();
+    keymap_regions(&mut m);
+    m.dispatch(Command::Run(CommandId::RenameLayer));
+    assert!(m.sheets.rename.is_some());
+    let fx = press(&mut m, ctrl("Tab"));
+    assert!(!fx.iter().any(|e| matches!(e, Effect::Focus(_))));
+    assert!(m.sheets.rename.is_some());
+    assert_eq!(m.regions.current(), Some(RegionId::Board));
+}
+
+/// vitest: App.test.ts "regions > a digit does not change the layer in a feature workspace"
+#[test]
+fn a_digit_does_not_change_the_layer_in_a_feature_workspace() {
+    let mut m = corne();
+    assert!(m.view().unwrap().layer_count >= 3);
+    press(&mut m, key("1"));
+    assert_eq!(m.ui.layer, 1);
+    press(&mut m, key("0"));
+    press(&mut m, cmd("2"));
+    assert_eq!(m.ui.panel, Panel::Combos);
+    assert!(m.ui.canvas_panel);
+    press(&mut m, key("1"));
+    assert_eq!(m.ui.layer, 0);
+}
+
+/// vitest: App.test.ts "regions > ArrowLeft on a focused toolbar button does not move the board cursor"
+#[test]
+fn arrow_on_a_toolbar_button_does_not_move_the_cursor() {
+    let mut m = corne();
+    let (_, second) = two_keys(&m);
+    m.ui.cursor = second.clone();
+    m.dispatch(Command::Key {
+        key: key("ArrowLeft"),
+        target: KeyTarget::Roving,
+    });
+    assert_eq!(m.ui.cursor, second);
+}
+
+/// vitest: App.test.ts "regions > an arrow from inside the toolbar group never reaches the board"
+#[test]
+fn an_arrow_inside_the_toolbar_group_never_reaches_the_board() {
+    let mut m = corne();
+    let (first, _) = two_keys(&m);
+    m.ui.cursor = first.clone();
+    let fx = m.dispatch(Command::Key {
+        key: key("ArrowRight"),
+        target: KeyTarget::Roving,
+    });
+    assert_eq!(m.ui.cursor, first);
+    assert!(!fx.iter().any(|e| matches!(e, Effect::RevealKey(_))));
+}
+
+/// vitest: App.test.ts "regions > Ctrl+R with focus on the board opens the rename dialog"
+#[test]
+fn ctrl_r_on_the_board_opens_the_rename_dialog() {
+    let mut m = corne();
+    press(&mut m, cmd("r"));
+    let rename = m.sheets.rename.clone().unwrap();
+    assert_eq!((rename.kind, rename.index), ("layer", 0));
+}
+
+/// vitest: App.test.ts "regions > Ctrl+R again closes the rename dialog"
+#[test]
+fn ctrl_r_again_closes_the_rename_dialog() {
+    let mut m = corne();
+    press(&mut m, cmd("r"));
+    assert!(m.sheets.rename.is_some());
+    m.dispatch(Command::Key {
+        key: cmd("r"),
+        target: KeyTarget::Dialog,
+    });
+    assert!(m.sheets.rename.is_none());
+}
+
+/// vitest: App.test.ts "regions > ArrowRight on the Keymap tab opens Combos"
+///
+/// The model ignores the arrow on the roving tab group; the group's activation then runs the
+/// Combos workspace command.
+#[test]
+fn arrow_right_on_the_keymap_tab_opens_combos() {
+    let mut m = corne();
+    m.dispatch(Command::Key {
+        key: key("ArrowRight"),
+        target: KeyTarget::Roving,
+    });
+    assert!(!m.ui.canvas_panel);
+    m.dispatch(Command::Run(CommandId::PanelCombos));
+    assert_eq!(m.ui.panel, Panel::Combos);
+    assert!(m.ui.canvas_panel);
+}
+
+/// vitest: App.test.ts "board and editor keys > Ctrl+A on the board key selects every key on the layer"
+#[test]
+fn select_all_selects_every_key_on_the_layer() {
+    let mut m = corne();
+    press(&mut m, cmd("a"));
+    assert_eq!(
+        m.ui.selection.len(),
+        m.view().unwrap().board.as_ref().unwrap().keys.len()
+    );
+    assert_eq!(m.ui.selection, board_ids(&m));
+}
+
+/// vitest: App.test.ts "board and editor keys > Ctrl+A inside an input leaves the selection alone"
+#[test]
+fn select_all_in_a_text_field_leaves_the_selection() {
+    let mut m = corne();
+    let (_, second) = two_keys(&m);
+    m.ui.selection = vec![second.clone()];
+    m.dispatch(Command::Key {
+        key: cmd("a"),
+        target: KeyTarget::Text,
+    });
+    assert_eq!(m.ui.selection, vec![second]);
+}
+
+/// The path and wire of the first set trigger of combo 0.
+fn first_set_trigger(m: &AppModel) -> (String, String) {
+    let combo = &m.view().unwrap().combos[0];
+    let i = combo.keys.iter().position(|k| k != "KC_NO").unwrap();
+    (format!("combo[0][{i}]"), combo.keys[i].clone())
+}
+
+/// vitest: App.test.ts "board and editor keys > Enter on an active combo trigger field opens the keycode dialog and writes that field"
+#[test]
+fn enter_on_an_active_combo_field_opens_the_dialog_and_writes_that_field() {
+    let mut m = corne();
+    let (path, before) = first_set_trigger(&m);
+    let wire = if before == "KC_B" { "KC_C" } else { "KC_B" };
+    m.dispatch(Command::Run(CommandId::PanelCombos));
+    m.dispatch(Command::SelectField(path.clone()));
+    assert!(m.field_active(&path));
+    m.dispatch(Command::EditField(path.clone()));
+    assert_eq!(m.ui.mode, Mode::Insert);
+    assert_eq!(m.ui.inspector_paths, vec![path.clone()]);
+    m.dispatch(Command::SubmitKeycode(wire.into()));
+    assert_eq!(m.view().unwrap().keycodes[&path].wire, wire);
+    assert_eq!(m.ui.mode, Mode::Normal);
+}
+
+/// vitest: App.test.ts "board and editor keys > Enter on an inactive combo field does not open the keycode dialog"
+///
+/// The field only asks for the dialog once it is the inspector's single target (`field_active`).
+#[test]
+fn enter_on_an_inactive_combo_field_does_not_open_the_dialog() {
+    let mut m = corne();
+    m.dispatch(Command::Run(CommandId::PanelCombos));
+    assert!(!m.field_active("combo[0][1]"));
+    assert_eq!(m.ui.mode, Mode::Normal);
+    m.dispatch(Command::SelectField("combo[0][0]".into()));
+    assert!(!m.field_active("combo[0][1]"));
+    assert_eq!(m.ui.mode, Mode::Normal);
+}
+
+/// vitest: App.test.ts "board and editor keys > Delete on an active combo trigger field writes KC_NO to that path"
+#[test]
+fn delete_on_an_active_combo_field_writes_kc_no() {
+    let mut m = corne();
+    let (path, _) = first_set_trigger(&m);
+    m.dispatch(Command::Run(CommandId::PanelCombos));
+    m.dispatch(Command::SelectField(path.clone()));
+    assert!(m.field_active(&path));
+    m.dispatch(Command::ClearField(path.clone()));
+    assert_eq!(m.view().unwrap().keycodes[&path].wire, "KC_NO");
+}
+
+/// vitest: App.test.ts "board and editor keys > Choose triggers on board focuses a board key, and Done returns to the combo's slot"
+#[test]
+fn choose_triggers_focuses_a_board_key_and_done_returns_to_the_combo_slot() {
+    let mut m = corne();
+    m.dispatch(Command::Run(CommandId::PanelCombos));
+    let fx = m.dispatch(Command::ToggleTriggers(0));
+    assert_eq!(m.ui.combo_editing, Some(0));
+    assert!(!m.ui.canvas_panel);
+    assert!(fx.contains(&Effect::Focus(FocusTarget::Key(m.ui.cursor.clone()))));
+    let fx = m.dispatch(Command::FinishTriggers);
+    assert_eq!(m.ui.combo_editing, None);
+    assert!(m.ui.canvas_panel);
+    assert_eq!(m.ui.panel, Panel::Combos);
+    assert!(fx.contains(&Effect::Focus(FocusTarget::Slot {
+        panel: Panel::Combos,
+        index: 0
+    })));
+}
+
+/// vitest: App.test.ts "board and editor keys > Escape in trigger mode returns to the combo's slot the same way"
+#[test]
+fn escape_in_trigger_mode_returns_to_the_combo_slot() {
+    let mut m = corne();
+    m.dispatch(Command::Run(CommandId::PanelCombos));
+    m.dispatch(Command::ToggleTriggers(0));
+    let fx = press(&mut m, key("Escape"));
+    assert_eq!(m.ui.combo_editing, None);
+    assert!(m.ui.canvas_panel);
+    assert_eq!(m.ui.panel, Panel::Combos);
+    assert!(fx.contains(&Effect::Focus(FocusTarget::Slot {
+        panel: Panel::Combos,
+        index: 0
+    })));
+}
+
+/// vitest: App.test.ts "board and editor keys > Alt+Enter on a focused board key opens the key menu without starting an edit"
+///
+/// The key's own handler opens the menu (`Command::MenuKey`); the window rule must not start an edit.
+#[test]
+fn alt_enter_on_a_board_key_opens_the_key_menu_without_an_edit() {
+    let mut m = corne();
+    let (first, _) = two_keys(&m);
+    press(
+        &mut m,
+        vile_app_core::registry::KeyLike {
+            alt_key: true,
+            ..key("Enter")
+        },
+    );
+    assert_eq!(m.ui.mode, Mode::Normal);
+    m.dispatch(Command::MenuKey(first));
+    assert_eq!(m.sheets.menu, Some(vile_app_core::app::MenuKind::Keys));
+    assert_eq!(m.ui.mode, Mode::Normal);
+}
+
+/// vitest: App.test.ts "palette view, theme and layer commands > switches the board to the matrix from the palette"
+#[test]
+fn palette_switches_the_board_to_the_matrix() {
+    let mut m = corne();
+    assert_eq!(m.settings.board_view, BoardView::Keyboard);
+    assert!(!m.menu_checked(CommandId::ViewMatrix));
+    m.dispatch(Command::Run(CommandId::ViewMatrix));
+    assert_eq!(m.settings.board_view, BoardView::Matrix);
+    assert!(m.menu_checked(CommandId::ViewMatrix));
+}
+
+/// vitest: App.test.ts "palette view, theme and layer commands > goes to a layer from the palette with its number"
+///
+/// The palette's number prompt is view; the model gets the command with the number.
+#[test]
+fn palette_goes_to_a_layer_with_its_number() {
+    let mut m = corne();
+    m.dispatch(Command::Menu(CommandId::GoToLayer));
+    assert_eq!(m.ui.mode, Mode::Palette);
+    m.ui.mode = Mode::Normal;
+    m.dispatch(Command::RunArg(CommandId::GoToLayer, 2));
+    assert_eq!(m.ui.layer, 2);
+}
+
+/// vitest: App.test.ts "palette view, theme and layer commands > Ctrl+F on the board asks for the keycode finder and suppresses the default"
+///
+/// The finder request is the `FindKeycode` effect. Suppressing the WebView find bar is view.
+#[test]
+fn ctrl_f_on_the_board_asks_for_the_keycode_finder() {
+    let mut m = corne();
+    let fx = press(&mut m, cmd("f"));
+    assert!(fx.contains(&Effect::FindKeycode));
+}
+
+/// vitest: App.test.ts "keyboard shortcuts sheet > opens with Ctrl+/ on the board and closes with Escape, returning focus to the board key"
+///
+/// Returning focus to the opener is the view's focus scope.
+#[test]
+fn shortcuts_sheet_opens_with_the_shortcut_and_closes_with_escape() {
+    let mut m = corne();
+    press(&mut m, cmd("/"));
+    assert!(m.sheets.showing_shortcuts);
+    m.dispatch(Command::Key {
+        key: key("Escape"),
+        target: KeyTarget::Dialog,
+    });
+    assert!(!m.sheets.showing_shortcuts);
+}
+
+/// vitest: App.test.ts "keyboard shortcuts sheet > opens from the palette command Help: keyboard shortcuts"
+#[test]
+fn shortcuts_sheet_opens_from_the_palette() {
+    let mut m = corne();
+    m.dispatch(Command::Run(CommandId::Shortcuts));
+    assert!(m.sheets.showing_shortcuts);
+}
+
+// vitest-skip: App.test.ts "native menu > builds no menu outside Tauri, even on macOS" Tauri runtime check
+
+/// Makes the first bound key of layer 0 macro 0, named Wake, which taps A. Returns that key's id
+/// and the id of another key.
+fn macro_board(m: &mut AppModel) -> (String, String) {
+    let (i, id) = bound_key(m);
+    inject(m, |v| {
+        let path = v.layers[0][i].path.clone();
+        let mut macro_key = v.keycodes[&path].clone();
+        macro_key.code = 0x7700;
+        macro_key.wire = "M0".into();
+        macro_key.label = "M0".into();
+        macro_key.description = "Macro Wake".into();
+        macro_key.tooltip = "Play macro slot 0.".into();
+        macro_key.category = "Macros".into();
+        let mut tap_a = macro_key.clone();
+        tap_a.code = 4;
+        tap_a.wire = "KC_A".into();
+        tap_a.label = "A".into();
+        let cell = &mut v.layers[0][i];
+        cell.wire = "M0".into();
+        cell.label = "M0".into();
+        cell.kind = "macro".into();
+        cell.code = 0x7700;
+        cell.description = "Macro 0".into();
+        cell.tooltip = "Play macro slot 0.".into();
+        cell.previous = "M0".into();
+        cell.changed = false;
+        v.macros = vec![MacroDto {
+            index: 0,
+            actions: vec![MacroActionDto {
+                kind: "tap".into(),
+                keys: vec!["KC_A".into()],
+                text: String::new(),
+                delay: 0,
+            }],
+        }];
+        v.names.macros = [(0, "Wake".to_string())].into();
+        v.keycodes.insert(path, macro_key);
+        v.keycodes.insert("macro[0][0][1]".into(), tap_a);
+    });
+    let other = board_ids(m).into_iter().find(|k| *k != id).unwrap();
+    (id, other)
+}
+
+/// vitest: App.test.ts "macro key hover on the board > adds the macro's name and actions to the key hover"
+#[test]
+fn macro_key_hover_has_the_name_and_actions() {
+    let mut m = corne();
+    let (id, _) = macro_board(&mut m);
+    assert_eq!(m.key_hover(&id), "Play macro slot 0. · M0\nWake: A");
+}
+
+/// vitest: App.test.ts "macro key caption on the board > shows the macro name under the key label"
+#[test]
+fn macro_key_caption_is_the_macro_name() {
+    let mut m = corne();
+    let (id, other) = macro_board(&mut m);
+    assert_eq!(m.key_caption(&id), Some("Wake".to_string()));
+    assert_eq!(m.key_caption(&other), None);
+}
+
+/// vitest: App.test.ts "macro key in the inspector > shows the macro's actions and opens it in the Macros editor"
+#[test]
+fn macro_key_in_the_inspector_opens_the_macros_editor() {
+    let mut m = corne();
+    let (id, _) = macro_board(&mut m);
+    m.ui.selection = vec![id.clone()];
+    m.ui.cursor = id;
+    assert_eq!(m.inspected_slot().unwrap().full, "A");
+    m.dispatch(Command::OpenInspectedSlot);
+    assert_eq!(m.ui.panel, Panel::Macros);
+    assert!(m.ui.canvas_panel);
+    assert_eq!(m.ui.reveal_macro, Some(0));
+}
+
+/// vitest: App.test.ts "desktop editing workflow > marks a layer tab with the yellow dot when the layer has changes"
+#[test]
+fn a_layer_with_changes_is_marked() {
+    let mut m = corne();
+    let (_, second) = two_keys(&m);
+    inject(&mut m, |v| {
+        v.diff = vec![DiffLineDto {
+            section: "layout".into(),
+            line: format!("L0 {second}: KC_A -> KC_B"),
+            layer: Some(0),
+            key_id: Some(second.clone()),
+            index: None,
+            field: None,
+            old: "KC_A".into(),
+            new: "KC_B".into(),
+            old_description: "A".into(),
+            new_description: "B".into(),
+        }];
+    });
+    assert_eq!(m.changed_layers(), [0].into());
+    assert_eq!(m.layer_tab_title(0), "Layer 0 · 0 · changed");
+    assert_eq!(m.layer_tab_title(1), "Layer 1 · 1");
+}
+
+/// vitest: App.test.ts "desktop editing workflow > leaves layer tabs clean when nothing changed"
+#[test]
+fn layer_tabs_are_clean_when_nothing_changed() {
+    let m = corne();
+    assert!(m.changed_layers().is_empty());
+    for layer in 0..m.view().unwrap().layer_count {
+        assert!(!m.layer_tab_title(layer).contains("changed"));
+    }
 }

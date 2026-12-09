@@ -8,6 +8,7 @@
 //! [`Command`], echoing the effect's `request` id.
 
 mod commands;
+mod derived;
 mod escape;
 mod fields;
 mod jobs;
@@ -414,8 +415,19 @@ pub enum Command {
     },
     /// The view reports focus in a region (`None`: outside every region).
     FocusIn(Option<RegionId>),
+    /// The view reports focus on an element of a region; the region remembers it.
+    FocusElement {
+        /// The region.
+        region: RegionId,
+        /// The element's key (a board key id, say).
+        element: String,
+    },
     /// The view reports which regions are visible.
     RegionsVisible(Vec<RegionId>),
+    /// The combo editor's "Done" button: stop choosing triggers and return to the combo's slot.
+    FinishTriggers,
+    /// The inspector's "Edit" button for a macro or tap dance key.
+    OpenInspectedSlot,
     /// The view reports the board's fitted scale (for zoom steps).
     BoardScale(f64),
     /// Open the changes sheet from the count.
@@ -916,7 +928,10 @@ impl AppModel {
                 Some(r) => self.regions.focus(r),
                 None => self.regions.clear_current(),
             },
+            Command::FocusElement { region, element } => self.focus_element(region, element),
             Command::RegionsVisible(list) => self.regions.set_visible(&list),
+            Command::FinishTriggers => self.done_triggers(out),
+            Command::OpenInspectedSlot => self.open_inspected_slot(out),
             Command::BoardScale(scale) => self.ui.board_scale = scale,
             Command::OpenChanges => self.open_changes(),
             Command::ConfirmSave => self.confirm_save(out),

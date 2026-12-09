@@ -27,6 +27,22 @@ impl AppModel {
             return;
         }
         let p = platform_of(&self.platform);
+        // The shortcut that opened the shortcuts sheet or a layer rename closes it (the dialogs'
+        // own handlers run before the window's).
+        if self.sheets.showing_shortcuts && match_shortcut(e, &[Shortcuts], p).is_some() {
+            self.sheets.showing_shortcuts = false;
+            return;
+        }
+        if self
+            .sheets
+            .rename
+            .as_ref()
+            .is_some_and(|r| r.kind == "layer")
+            && match_shortcut(e, &[RenameLayer], p).is_some()
+        {
+            self.sheets.rename = None;
+            return;
+        }
         if self.sheets.review.is_some() && match_shortcut(e, &[Save], p) == Some(Save) {
             self.confirm_save(out);
             return;
@@ -188,7 +204,7 @@ impl AppModel {
     }
 
     /// The keys of the displayed board: the physical layout or the matrix.
-    fn board_keys(&self) -> Vec<vile_session::BoardKeyDto> {
+    pub(super) fn board_keys(&self) -> Vec<vile_session::BoardKeyDto> {
         let keys = self
             .view
             .as_ref()
