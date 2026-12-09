@@ -40,3 +40,14 @@ impl Panel {
         }
     }
 }
+
+/// Where a change row or a slot use leads when activated (`ChangeJump` in `changes.ts`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ChangeJump {
+    /// Select these keys on a layer.
+    Keys { layer: usize, key_ids: Vec<String> },
+    /// Show a layer.
+    Layer { layer: usize },
+    /// Open a feature slot.
+    Slot { panel: Panel, index: usize },
+}
