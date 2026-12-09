@@ -10,15 +10,13 @@ mod apply;
 use std::path::PathBuf;
 use std::time::Instant;
 
-use apply::{ApplySheet, Closed};
+use apply::{ApplySheet, Closed, Notice, Writes, quit_or_restart_allowed};
 use gpui::{
     App, Bounds, Context, Entity, FocusHandle, Focusable, Hsla, KeyBinding, Menu, MenuItem, Role,
     SharedString, Subscription, Window, WindowBounds, WindowOptions, actions, div, prelude::*, px,
     rgb, size,
 };
 use gpui_platform::application;
-// Wired in as the app model moves out of this binary.
-use vile_app_core as _;
 use vile_session::{OpDto, SearchHitDto, Session, ViewModel};
 use vile_ui::text_input::{self, TextInput};
 
@@ -37,6 +35,7 @@ actions!(
         HitNext,
         HitPrev,
         Quit,
+        Restart,
         WriteToKeyboard,
         Approve
     ]
@@ -114,6 +113,7 @@ impl Spike {
         });
         let board_focus = cx.focus_handle();
         window.focus(&board_focus, cx);
+        guard_window(window, cx);
         Self {
             session,
             view,
@@ -521,6 +521,10 @@ impl Render for Spike {
             .when(!self.status.is_empty(), |d| {
                 d.child(div().text_color(t.error).child(self.status.clone()))
             })
+            .when_some(
+                cx.try_global::<Notice>().and_then(|n| n.0.clone()),
+                |d, notice| d.child(div().text_color(t.error).child(notice)),
+            )
             .child(diff)
             .when_some(self.sheet.as_ref().map(|(s, _)| s.clone()), |d, sheet| {
                 d.child(
@@ -592,6 +596,42 @@ fn keymap() -> Vec<KeyBinding> {
     b
 }
 
+/// The window close button refuses while a keyboard write runs.
+fn guard_window(window: &mut Window, cx: &App) {
+    window.on_window_should_close(cx, |_, cx| quit_or_restart_allowed(cx));
+}
+
+/// Quit and Restart refuse while a keyboard write runs. Terminations GPUI
+/// cannot cancel (Dock Quit, logout) wait for the write instead.
+fn install_guards(cx: &mut App) {
+    cx.set_global(Writes::default());
+    cx.set_global(Notice::default());
+    cx.on_action(|_: &Quit, cx| {
+        if quit_or_restart_allowed(cx) {
+            cx.quit();
+        }
+    });
+    cx.on_action(|_: &Restart, cx| {
+        if quit_or_restart_allowed(cx) {
+            cx.restart();
+        }
+    });
+    let guard = cx.global::<Writes>().0.clone();
+    // GPUI awaits the returned future for only 200 ms, so the wait blocks
+    // here, before the future is built. The worker thread does not need the
+    // main thread, so the write finishes meanwhile.
+    cx.on_app_quit(move |_| {
+        if !apply::wait_for_writes(&guard, apply::TERMINATE_WAIT) {
+            log::error!(
+                "quit after {:?} with a keyboard write running",
+                apply::TERMINATE_WAIT
+            );
+        }
+        async {}
+    })
+    .detach();
+}
+
 fn main() {
     trace("main");
     env_logger::init();
@@ -621,7 +661,7 @@ fn main() {
     application().run(move |cx: &mut App| {
         trace("launched");
         cx.bind_keys(keymap());
-        cx.on_action(|_: &Quit, cx| cx.quit());
+        install_guards(cx);
         cx.set_menus([
             Menu::new("vile").items([MenuItem::action("Quit vile", Quit)]),
             Menu::new("Edit").items([
@@ -643,4 +683,85 @@ fn main() {
         .detach_and_log_err(cx);
         cx.activate(true);
     });
+}
+
+// In-crate tests: vile-desktop is a binary crate, so an integration test under
+// `tests/` could not reach `install_guards` without adding a lib target.
+#[cfg(test)]
+mod quit_guard_tests {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use gpui::{Empty, TestAppContext};
+    use vile_app_core::guards::WRITE_RUNNING_TEXT;
+
+    use super::*;
+
+    struct Blank;
+    impl Render for Blank {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            Empty
+        }
+    }
+
+    fn notice(cx: &TestAppContext) -> Option<SharedString> {
+        cx.read_global::<Notice, _>(|n, _| n.0.clone())
+    }
+
+    #[gpui::test]
+    fn write_holds_quit_close_and_restart(cx: &mut TestAppContext) {
+        cx.update(install_guards);
+        let restarts = Rc::new(Cell::new(0));
+        let counter = restarts.clone();
+        cx.update(|cx| {
+            cx.on_app_restart(move |_| counter.set(counter.get() + 1))
+                .detach()
+        });
+        let window = cx.add_window(|window, cx| {
+            guard_window(window, cx);
+            Blank
+        });
+        let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+
+        let token = vcx.read_global::<Writes, _>(|w, _| w.0.begin());
+        vcx.dispatch_action(Quit);
+        assert_eq!(
+            vcx.read_global::<Notice, _>(|n, _| n.0.clone()).as_deref(),
+            Some(WRITE_RUNNING_TEXT)
+        );
+        vcx.dispatch_action(Restart);
+        assert_eq!(restarts.get(), 0, "restart ran during a write");
+        assert!(!vcx.simulate_close(), "window closed during a write");
+        assert!(cx.windows().contains(&window.into()));
+
+        drop(token);
+        cx.update(|cx| cx.set_global(Notice::default()));
+        let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+        vcx.dispatch_action(Quit);
+        assert_eq!(notice(cx), None, "quit refused with no write running");
+        let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+        vcx.dispatch_action(Restart);
+        assert_eq!(restarts.get(), 1, "restart did not reach the platform");
+        let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+        assert!(vcx.simulate_close(), "window refused to close when idle");
+    }
+
+    #[test]
+    fn terminate_wait_returns_when_the_write_ends() {
+        let guard = vile_app_core::guards::WriteGuard::new();
+        let token = guard.begin();
+        assert!(!apply::wait_for_writes(
+            &guard,
+            std::time::Duration::from_millis(100)
+        ));
+        let t = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            drop(token);
+        });
+        assert!(apply::wait_for_writes(
+            &guard,
+            std::time::Duration::from_secs(5)
+        ));
+        t.join().unwrap();
+    }
 }

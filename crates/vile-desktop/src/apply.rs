@@ -14,7 +14,8 @@ use std::time::{Duration, Instant};
 
 use futures::StreamExt;
 use futures::channel::mpsc;
-use gpui::{Context, EventEmitter, FocusHandle, Focusable, Window};
+use gpui::{App, Context, EventEmitter, FocusHandle, Focusable, Global, SharedString, Window};
+use vile_app_core::guards::{WRITE_RUNNING_TEXT, WriteGuard};
 use vile_apply::{
     ApplyError, ErrorKind, Progress, Request, Review, Section, SectionChanges, Target, UnlockKey,
     UnlockMode, Verdict,
@@ -34,6 +35,47 @@ pub fn install_simulator() {
     let spec = format!("corne-owner={SIM_LAYOUT}");
     vile_device::worker::install(Box::new(move || vile_apply::backend::sim(&spec)))
         .expect("simulator installs before the device thread starts");
+}
+
+/// The app-wide count of keyboard writes in progress.
+#[derive(Clone, Default)]
+pub struct Writes(pub WriteGuard);
+
+impl Global for Writes {}
+
+/// The latest refusal to show in the board's status line.
+#[derive(Default)]
+pub struct Notice(pub Option<SharedString>);
+
+impl Global for Notice {}
+
+/// Longest the app waits for a write when macOS terminates it anyway (Dock
+/// Quit, logout). Covers the 30 s unlock hold (`vile_device::unlock::TIMEOUT`)
+/// plus the writes and read-back that follow it.
+pub const TERMINATE_WAIT: Duration = Duration::from_secs(90);
+
+/// False while a keyboard write runs; then it also posts the refusal text.
+pub fn quit_or_restart_allowed(cx: &mut App) -> bool {
+    if cx.default_global::<Writes>().0.busy() {
+        cx.set_global(Notice(Some(WRITE_RUNNING_TEXT.into())));
+        cx.refresh_windows();
+        false
+    } else {
+        true
+    }
+}
+
+/// Blocks the main thread until no write runs, at most `limit`. For the
+/// terminate path only, where GPUI cannot cancel. Returns true if idle.
+pub fn wait_for_writes(guard: &WriteGuard, limit: Duration) -> bool {
+    let start = Instant::now();
+    while guard.busy() {
+        if start.elapsed() >= limit {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    true
 }
 
 /// Journals go to a throwaway folder, never the real app's data dir.
@@ -257,7 +299,11 @@ impl ApplySheet {
         });
         cx.notify();
         let (tx, mut rx) = mpsc::unbounded::<Progress>();
+        // Held until the worker returns, success or failure: quit, close and
+        // restart refuse meanwhile.
+        let token = cx.default_global::<Writes>().0.begin();
         let job = cx.background_executor().spawn(async move {
+            let _token = token;
             let progress = Box::new(move |event: Progress| {
                 let _ = tx.unbounded_send(event);
             });
@@ -283,6 +329,7 @@ impl ApplySheet {
             }
             let verdict = job.await;
             this.update(cx, |this, cx| {
+                cx.set_global(Notice::default());
                 this.phase = match verdict {
                     Ok(v) => Phase::Done(Box::new(v)),
                     Err(e) => Phase::Failed(e),
