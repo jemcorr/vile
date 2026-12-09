@@ -30,6 +30,10 @@ vile-device = { path = "../vile-device" }
 vile-session = { path = "../vile-session" }
 vile-ui = { path = "../vile-ui" }
 
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
+serde_json = "=1.0.154"
+
 [package.metadata.packager]
 product-name = "vile-dev"
 identifier = "com.eduardocorrea.vile.dev"

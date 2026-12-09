@@ -20,4 +20,3 @@ pub mod toasts;
 use vile_apply as _;
 use vile_core as _;
 use vile_plan as _;
-use vile_session as _;
