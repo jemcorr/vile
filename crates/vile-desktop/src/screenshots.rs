@@ -136,4 +136,29 @@ pub fn write(dir: &Path) {
         selected.dispatch(vile_app_core::app::Command::ClickKey { id, toggle: true });
     }
     shoot(&mut cx, selected, &dir.join("board-selected.png"));
+    shoot(
+        &mut cx,
+        inspector_model(),
+        &dir.join("inspector-selected.png"),
+    );
+    let mut zoomed = model();
+    zoomed.dispatch(vile_app_core::app::Command::SetBoardZoom(
+        vile_app_core::settings::BoardZoom::Scale(2.5),
+    ));
+    shoot(&mut cx, zoomed, &dir.join("board-zoomed.png"));
+}
+
+/// A model with one mod-tap key selected (`MT(MOD_LSFT, KC_A)`), for the inspector card.
+fn inspector_model() -> AppModel {
+    use vile_app_core::app::Command;
+    let mut m = model();
+    let id = m
+        .view()
+        .and_then(|v| v.board.as_ref())
+        .and_then(|b| b.keys.get(8))
+        .map(|k| k.id.clone())
+        .expect("a board key");
+    m.dispatch(Command::ClickKey { id, toggle: false });
+    m.dispatch(Command::SubmitKeycode("LSFT_T(KC_A)".into()));
+    m
 }

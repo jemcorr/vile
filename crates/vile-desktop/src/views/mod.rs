@@ -5,6 +5,7 @@
 //! the shell is being updated, and can observe it.
 
 pub mod board;
+pub mod inspector;
 pub mod palette;
 pub mod shell;
 pub mod toolbar;

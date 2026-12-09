@@ -6,10 +6,10 @@ use std::borrow::Cow;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, AppContext, AssetSource, ClickEvent, ElementId, Empty, FocusHandle,
-    FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton, Orientation, ParentElement,
-    Pixels, RenderOnce, Result, Role, SharedString, StatefulInteractiveElement, Styled, Toggled,
-    Transformation, Window, div, px, radians, svg,
+    AnyElement, App, AppContext, AssetSource, ClickEvent, ElementId, Empty, Entity, FocusHandle,
+    FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton, MouseUpEvent, Orientation,
+    ParentElement, Pixels, RenderOnce, Result, Role, SharedString, StatefulInteractiveElement,
+    Styled, Toggled, Transformation, Window, div, px, radians, svg,
 };
 
 use crate::theme::ActiveTheme;
@@ -824,6 +824,7 @@ pub enum Axis {
 #[derive(Default)]
 struct ResizeDragState {
     last: Option<f32>,
+    moved: bool,
 }
 
 #[derive(Clone)]
@@ -860,6 +861,7 @@ pub struct ResizeHandle {
     on_drag: Option<DeltaHandler>,
     on_reset: Option<ActionHandler>,
     on_limit: Option<LimitHandler>,
+    on_commit: Option<ActionHandler>,
     focus_handle: Option<FocusHandle>,
 }
 
@@ -873,6 +875,7 @@ impl ResizeHandle {
             on_drag: None,
             on_reset: None,
             on_limit: None,
+            on_commit: None,
             focus_handle: None,
         }
     }
@@ -895,6 +898,14 @@ impl ResizeHandle {
     /// Sets the double-click handler (reset to the initial size).
     pub fn on_reset(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.on_reset = Some(Rc::new(handler));
+        self
+    }
+
+    /// Sets the end-of-change handler. It runs on mouse up after a drag that moved the handle,
+    /// and after each key step, Home, End and double-click reset (after `on_drag`, `on_limit`
+    /// or `on_reset`). Use it to persist the size.
+    pub fn on_commit(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_commit = Some(Rc::new(handler));
         self
     }
 
@@ -949,17 +960,25 @@ impl RenderOnce for ResizeHandle {
 
         let on_drag = self.on_drag.clone();
         let on_reset = self.on_reset.clone();
+        let on_commit = self.on_commit.clone();
         let drag_state = state.clone();
+        let commit_reset = on_commit.clone();
         el = el.on_mouse_down(MouseButton::Left, move |event, window, cx| {
             if event.click_count == 2 {
                 drag_state.update(cx, |s, _| s.last = None);
                 if let Some(reset) = &on_reset {
                     reset(window, cx);
                 }
+                if let Some(commit) = &commit_reset {
+                    commit(window, cx);
+                }
                 return;
             }
             let start = along(axis, event.position);
-            drag_state.update(cx, |s, _| s.last = Some(start));
+            drag_state.update(cx, |s, _| {
+                s.last = Some(start);
+                s.moved = false;
+            });
         });
         el = el.on_drag(ResizeDrag(id.clone()), |_, _, _, cx| cx.new(|_| Empty));
         let move_state = state.clone();
@@ -972,13 +991,26 @@ impl RenderOnce for ResizeHandle {
             let delta = move_state.update(cx, |s, _| {
                 let delta = s.last.map(|last| last - position).unwrap_or(0.);
                 s.last = Some(position);
+                s.moved |= delta != 0.;
                 delta
             });
             if let Some(handler) = move_handler.as_ref().filter(|_| delta != 0.) {
                 handler(delta, window, cx);
             }
         });
+        let up = |state: Entity<ResizeDragState>, commit: Option<ActionHandler>| {
+            move |_: &MouseUpEvent, window: &mut Window, cx: &mut App| {
+                let moved = state.update(cx, |s, _| std::mem::take(&mut s.moved));
+                if moved && let Some(commit) = &commit {
+                    commit(window, cx);
+                }
+            }
+        };
+        el = el
+            .on_mouse_up(MouseButton::Left, up(state.clone(), on_commit.clone()))
+            .on_mouse_up_out(MouseButton::Left, up(state.clone(), on_commit.clone()));
         let on_limit = self.on_limit.clone();
+        let commit_key = on_commit;
         el = el.on_key_down(move |event, window, cx| {
             let limit = match event.keystroke.key.as_str() {
                 "home" => Some(ResizeLimit::Min),
@@ -989,6 +1021,9 @@ impl RenderOnce for ResizeHandle {
                 cx.stop_propagation();
                 if let Some(handler) = &on_limit {
                     handler(limit, window, cx);
+                }
+                if let Some(commit) = &commit_key {
+                    commit(window, cx);
                 }
                 return;
             }
@@ -1005,6 +1040,9 @@ impl RenderOnce for ResizeHandle {
             cx.stop_propagation();
             if let Some(handler) = &on_drag {
                 handler(direction * step, window, cx);
+            }
+            if let Some(commit) = &commit_key {
+                commit(window, cx);
             }
         });
         el

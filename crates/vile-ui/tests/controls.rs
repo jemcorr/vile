@@ -397,3 +397,59 @@ fn resize_home_and_end_ask_for_the_limits(cx: &mut TestAppContext) {
     press(cx, "end");
     assert_eq!(*limits.borrow(), vec![ResizeLimit::Min, ResizeLimit::Max]);
 }
+
+#[gpui::test]
+fn resize_commit_runs_after_each_key_step_and_limit(cx: &mut TestAppContext) {
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let l = log.clone();
+    let cx = mount(cx, move |focus| {
+        let (a, b, c) = (l.clone(), l.clone(), l.clone());
+        ResizeHandle::new("r", Axis::Vertical, "Sidebar width")
+            .track_focus(focus)
+            .on_drag(move |_, _, _| a.borrow_mut().push("drag"))
+            .on_limit(move |_, _, _| b.borrow_mut().push("limit"))
+            .on_commit(move |_, _| c.borrow_mut().push("commit"))
+            .into_any_element()
+    });
+    press(cx, "left");
+    press(cx, "end");
+    assert_eq!(*log.borrow(), vec!["drag", "commit", "limit", "commit"]);
+}
+
+#[gpui::test]
+fn resize_commit_runs_once_after_a_mouse_drag(cx: &mut TestAppContext) {
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let l = log.clone();
+    let cx = mount(cx, move |focus| {
+        let (a, b, c) = (l.clone(), l.clone(), l.clone());
+        ResizeHandle::new("r", Axis::Vertical, "Sidebar width")
+            .track_focus(focus)
+            .on_drag(move |_, _, _| a.borrow_mut().push("drag"))
+            .on_reset(move |_, _| b.borrow_mut().push("reset"))
+            .on_commit(move |_, _| c.borrow_mut().push("commit"))
+            .into_any_element()
+    });
+    let from = point(px(4.), px(20.));
+    cx.simulate_mouse_down(from, gpui::MouseButton::Left, Modifiers::none());
+    for x in [14., 30.] {
+        cx.simulate_mouse_move(
+            point(px(x), px(20.)),
+            gpui::MouseButton::Left,
+            Modifiers::none(),
+        );
+    }
+    cx.simulate_mouse_up(
+        point(px(1.), px(20.)),
+        gpui::MouseButton::Left,
+        Modifiers::none(),
+    );
+    cx.run_until_parked();
+    let log_now = log.borrow().clone();
+    assert!(log_now.contains(&"drag"), "{log_now:?}");
+    assert_eq!(
+        log_now.iter().filter(|e| **e == "commit").count(),
+        1,
+        "{log_now:?}"
+    );
+    assert_eq!(log_now.last(), Some(&"commit"));
+}

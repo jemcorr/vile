@@ -24,7 +24,7 @@ use vile_ui::palette::open_palette;
 use vile_ui::theme::ActiveTheme;
 use vile_ui::toast::{Toast, ToastData};
 
-use super::{board, palette, toolbar};
+use super::{board, inspector, palette, toolbar};
 use crate::apply::{ApplySheet, Closed, Notice};
 use crate::menus;
 use crate::startup::{PLATFORM, WriteToKeyboard, trace};
@@ -47,6 +47,10 @@ pub struct Shell {
     pub board_focus: FocusHandle,
     /// The board view.
     pub board: Entity<board::BoardView>,
+    /// The inspector card's focus handle (the `Inspector` region).
+    pub inspector_focus: FocusHandle,
+    /// The inspector card.
+    pub inspector: Entity<inspector::InspectorView>,
     toolbar_focus: FocusHandle,
     window: AnyWindowHandle,
     pub(crate) timers: Vec<(Timer, Task<()>)>,
@@ -71,6 +75,8 @@ impl Shell {
         let regions = RegionHost::new();
         regions.register(RegionId::Board, &board_focus, window, cx);
         regions.register(RegionId::Toolbar, &toolbar_focus, window, cx);
+        let inspector_focus = cx.focus_handle();
+        regions.register(RegionId::Inspector, &inspector_focus, window, cx);
         window.focus(&board_focus, cx);
         crate::startup::guard_window(window, cx);
         let board = {
@@ -78,8 +84,18 @@ impl Shell {
                 (state.clone(), cx.entity().downgrade(), board_focus.clone());
             cx.new(|cx| board::BoardView::new(state, shell, focus, cx))
         };
+        let inspector = {
+            let (state, shell, focus) = (
+                state.clone(),
+                cx.entity().downgrade(),
+                inspector_focus.clone(),
+            );
+            cx.new(|cx| inspector::InspectorView::new(state, shell, focus, cx))
+        };
         let mut shell = Self {
             board,
+            inspector,
+            inspector_focus,
             state,
             overlays: OverlayStack::new(),
             regions,
@@ -100,6 +116,7 @@ impl Shell {
                 RegionId::Toolbar,
                 RegionId::Workspaces,
                 RegionId::Board,
+                RegionId::Inspector,
             ]),
             window,
             cx,
@@ -415,9 +432,9 @@ impl Render for Shell {
                         .flex_1()
                         .flex()
                         .flex_row()
+                        .relative()
                         .child(area)
-                        // WP3.4: the floating inspector card mounts here.
-                        .child(div().id("inspector-slot"))
+                        .child(self.inspector.clone())
                         // WP3.5: the picker bar and popup mount here.
                         .child(div().id("picker-slot")),
                 )
