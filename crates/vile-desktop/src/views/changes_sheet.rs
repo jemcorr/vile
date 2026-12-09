@@ -685,7 +685,7 @@ impl ChangesOverlay {
                 let sheet = sheet.clone();
                 move |_: &mut Window, _: &mut App| sheet.clone().into_any_element()
             };
-            let spec = OverlaySpec::sheet(content)
+            let spec = OverlaySpec::sheet_top_right(content)
                 .width(px(WIDTH))
                 .close_on_scrim(true)
                 .fallback_focus(fallback.clone())

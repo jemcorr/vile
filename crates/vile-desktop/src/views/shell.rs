@@ -25,7 +25,8 @@ use vile_ui::theme::ActiveTheme;
 use vile_ui::toast::{Toast, ToastData};
 
 use super::{
-    board, changes_sheet, inspector, key_menu, keycode_dialog, layer_bar, palette, picker, toolbar,
+    board, changes_sheet, inspector, key_menu, keycode_dialog, layer_bar, palette, picker,
+    shortcuts_sheet, toolbar,
 };
 use crate::apply::{ApplySheet, Closed, Notice};
 use crate::menus;
@@ -96,6 +97,8 @@ pub struct Shell {
     pub keycode_overlay: keycode_dialog::KeycodeOverlay,
     /// The changes sheet and unsaved dialog overlays.
     pub changes: changes_sheet::ChangesOverlay,
+    /// The keyboard shortcuts sheet overlay.
+    pub shortcuts: shortcuts_sheet::ShortcutsOverlay,
     /// Quit (not just close) when the model's close completes.
     pub quitting: bool,
     /// Bounds shared by the layer bar, inspector and board.
@@ -106,6 +109,7 @@ pub struct Shell {
     window: AnyWindowHandle,
     pub(crate) timers: Vec<(Timer, Task<()>)>,
     palette: Option<OverlayId>,
+    palette_view: Option<gpui::WeakEntity<vile_ui::palette::Palette>>,
     _palette_sub: Option<Subscription>,
     sheet: Option<(Entity<ApplySheet>, Subscription)>,
     /// Where `Effect::SaveSettings` writes; `None` skips saving (tests, screenshots).
@@ -113,6 +117,7 @@ pub struct Shell {
     /// Quit after the first frame (`--smoke`).
     pub smoke: bool,
     rendered: bool,
+    menu_blocked: bool,
     _observe: Subscription,
 }
 
@@ -186,6 +191,7 @@ impl Shell {
             key_menu: key_menu::KeyMenu::default(),
             keycode_overlay: keycode_dialog::KeycodeOverlay::default(),
             changes: changes_sheet::ChangesOverlay::default(),
+            shortcuts: shortcuts_sheet::ShortcutsOverlay::default(),
             quitting: false,
             chrome,
             board,
@@ -199,11 +205,13 @@ impl Shell {
             window: window.window_handle(),
             timers: Vec::new(),
             palette: None,
+            palette_view: None,
             _palette_sub: None,
             sheet: None,
             settings_path: None,
             smoke: false,
             rendered: false,
+            menu_blocked: false,
             _observe,
         };
         shell.dispatch(
@@ -237,6 +245,11 @@ impl Shell {
         self.palette.is_some_and(|id| self.overlays.contains(id))
     }
 
+    /// The open palette view, if any.
+    pub fn palette_view(&self) -> Option<Entity<vile_ui::palette::Palette>> {
+        self.palette_view.as_ref().and_then(|p| p.upgrade())
+    }
+
     /// Sends one command to the model and runs what it asks for.
     pub fn dispatch(&mut self, cmd: Command, window: &mut Window, cx: &mut Context<Self>) {
         let fx = self.state.update(cx, |s, _| s.model.dispatch(cmd));
@@ -246,6 +259,13 @@ impl Shell {
     fn after(&mut self, fx: Vec<Effect>, window: &mut Window, cx: &mut Context<Self>) {
         self.run_effects(fx, window, cx);
         self.sync_overlays(window, cx);
+        // The model's `RefreshMenu` does not cover the blocked state (a sheet or mode opening
+        // disables the menu items), so the shell rebuilds the bar when it flips.
+        let blocked = self.model(cx).menu_blocked();
+        if blocked != self.menu_blocked {
+            self.menu_blocked = blocked;
+            crate::effects::refresh_menus(self.model(cx), cx);
+        }
         cx.notify();
     }
 
@@ -292,6 +312,7 @@ impl Shell {
                 }
             });
             self.palette = Some(id);
+            self.palette_view = Some(view.downgrade());
             self._palette_sub = Some(sub);
         } else if !palette_mode && let Some(id) = self.palette.take() {
             self.overlays.close(id, window, cx);
@@ -304,6 +325,8 @@ impl Shell {
         self.keycode_overlay
             .sync(&self.overlays, &self.state, &self.board_focus, window, cx);
         self.changes
+            .sync(&self.overlays, &self.state, &self.board_focus, window, cx);
+        self.shortcuts
             .sync(&self.overlays, &self.state, &self.board_focus, window, cx);
         let m = self.model(cx);
         if m.sheets.unsaved.is_none() && m.sheets.after_save.is_none() {
@@ -365,7 +388,26 @@ impl Shell {
             self.dispatch(Command::ConfirmSave, window, cx);
             return;
         }
+        // The shortcut that opened the palette or the shortcuts sheet closes it again.
+        if self.repeats_open(a.id, cx) {
+            let close = match a.id {
+                CommandId::Palette => palette::escape(),
+                _ => Command::CloseShortcuts,
+            };
+            self.dispatch(close, window, cx);
+            return;
+        }
         self.dispatch(Command::Menu(a.id), window, cx);
+    }
+
+    /// `id` is the command that opened the palette or the shortcuts sheet, and that is open.
+    fn repeats_open(&self, id: CommandId, cx: &gpui::App) -> bool {
+        let m = self.model(cx);
+        match id {
+            CommandId::Palette => m.ui.mode == Mode::Palette,
+            CommandId::Shortcuts => m.sheets.showing_shortcuts,
+            _ => false,
+        }
     }
 
     fn toast(&self, cx: &mut Context<Self>) -> Option<Toast> {
@@ -419,8 +461,11 @@ impl Shell {
         }
         let open = run(CommandId::Open, cx);
         let read = run(CommandId::OpenKeyboard, cx);
+        // The board's focus handle sits here while there is no board, so the window has a focus
+        // path (and shortcuts reach the shell) with nothing open.
         div()
             .flex_1()
+            .track_focus(&self.board_focus)
             .flex()
             .flex_col()
             .items_center()
@@ -468,7 +513,7 @@ pub fn run_global(a: &menus::RunCommand, cx: &mut gpui::App) {
     };
     handle
         .update(cx, |shell, window, cx| {
-            if shell.modal_open(cx) && !menus::modal_allows(a) {
+            if shell.modal_open(cx) && !menus::modal_allows(a) && !shell.repeats_open(a.id, cx) {
                 return;
             }
             shell.run_command(a, window, cx);
@@ -604,7 +649,11 @@ impl Render for Shell {
                 let shell = this.read(cx);
                 let save_in_review =
                     a.id == CommandId::Save && shell.model(cx).sheets.review.is_some();
-                if shell.modal_open(cx) && !menus::modal_allows(a) && !save_in_review {
+                if shell.modal_open(cx)
+                    && !menus::modal_allows(a)
+                    && !save_in_review
+                    && !shell.repeats_open(a.id, cx)
+                {
                     cx.stop_propagation();
                 }
             })

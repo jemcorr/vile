@@ -233,7 +233,7 @@ pub fn ui_theme_mode(mode: vile_app_core::settings::ThemeMode) -> vile_ui::theme
 pub fn refresh_menus(model: &vile_app_core::app::AppModel, cx: &gpui::App) {
     cx.set_menus(menus::build_menus(
         menus::current_platform(),
-        |id| model.menu_enabled(id),
+        |id| model.menu_enabled(id) && crate::views::palette::update_reason(id).is_empty(),
         |id| model.menu_checked(id),
         model.menu_blocked(),
     ));

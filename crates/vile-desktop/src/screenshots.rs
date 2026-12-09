@@ -146,6 +146,7 @@ pub fn write(dir: &Path) {
     builder_shots(&mut cx, dir);
     keycode_shot(&mut cx, dir);
     changes_shot(&mut cx, dir);
+    shortcuts_shot(&mut cx, dir);
     let mut zoomed = model();
     zoomed.dispatch(vile_app_core::app::Command::SetBoardZoom(
         vile_app_core::settings::BoardZoom::Scale(2.5),
@@ -336,6 +337,41 @@ fn changes_shot(cx: &mut VisualTestAppContext, dir: &Path) {
     cx.capture_screenshot(any).expect("layout capture");
     cx.run_until_parked();
     let name = "changes-sheet.png";
+    cx.capture_screenshot(any)
+        .expect("capture")
+        .save(dir.join(name))
+        .expect("write png");
+    println!("wrote {}", dir.join(name).display());
+    cx.update_window(any, |_, window, _| window.remove_window())
+        .expect("close window");
+    cx.run_until_parked();
+}
+
+/// Writes `shortcuts-sheet.png`: the keyboard shortcuts sheet over the board, dark.
+fn shortcuts_shot(cx: &mut VisualTestAppContext, dir: &Path) {
+    use vile_app_core::app::Command;
+    let window = cx
+        .open_offscreen_window(size(px(1100.), px(760.)), |window, cx| {
+            cx.new(|cx| Shell::new(model(), window, cx))
+        })
+        .expect("open window");
+    let any: AnyWindowHandle = window.into();
+    cx.run_until_parked();
+    let shell = window.root(cx).expect("shell");
+    cx.update_window(any, |_, window, cx| {
+        shell.update(cx, |s, cx| {
+            s.dispatch(
+                Command::Menu(vile_app_core::registry::CommandId::Shortcuts),
+                window,
+                cx,
+            )
+        })
+    })
+    .expect("open sheet");
+    cx.run_until_parked();
+    cx.capture_screenshot(any).expect("layout capture");
+    cx.run_until_parked();
+    let name = "shortcuts-sheet.png";
     cx.capture_screenshot(any)
         .expect("capture")
         .save(dir.join(name))

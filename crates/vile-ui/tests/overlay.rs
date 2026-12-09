@@ -7,7 +7,9 @@ use gpui::{
     Bounds, Context, FocusHandle, Focusable, InteractiveElement, IntoElement, ParentElement,
     Pixels, Point, Render, Styled, TestAppContext, VisualTestContext, Window, div, point, px, size,
 };
-use vile_ui::overlay::{ContextMenu, MenuItem, OverlayId, OverlaySpec, OverlayStack};
+use vile_ui::overlay::{
+    ContextMenu, MenuItem, OverlayId, OverlaySpec, OverlayStack, top_right_offsets,
+};
 use vile_ui::theme::{Appearance, Metrics, SYSTEM_UI_FONT, Theme, ThemeColors, ThemeMode, init};
 
 struct Root {
@@ -334,4 +336,59 @@ fn popover_flips_above_and_stays_in_the_window(cx: &mut TestAppContext) {
     let b = panel_bounds(cx);
     assert!(b.bottom().as_f32() <= trigger_y, "flipped above: {b:?}");
     assert!(b.right() <= win.right(), "clamped horizontally: {b:?}");
+}
+
+#[gpui::test]
+fn top_right_sheet_is_anchored_like_svelte(cx: &mut TestAppContext) {
+    let (root, cx) = setup(cx);
+    let stack = stack(&root, cx);
+    push(
+        &stack,
+        OverlaySpec::sheet_top_right(|_, _| div().h(px(40.)).child("sheet").into_any_element())
+            .width(px(560.)),
+        cx,
+    );
+    let win = window_bounds(cx);
+    let (top, right) = top_right_offsets(win.size.width);
+    let b = panel_bounds(cx);
+    assert_eq!(b.top(), top);
+    assert_eq!(b.right(), win.right() - right);
+    assert_eq!(b.size.width, px(560.).min(win.size.width - px(32.)));
+    assert!(stack.modal_open());
+}
+
+#[gpui::test]
+fn top_right_sheet_fits_small_windows(cx: &mut TestAppContext) {
+    let (root, cx) = setup(cx);
+    let stack = stack(&root, cx);
+    push(
+        &stack,
+        OverlaySpec::sheet_top_right(|_, _| {
+            div()
+                .children((0..200).map(|i| div().child(format!("row {i}"))))
+                .into_any_element()
+        })
+        .width(px(560.)),
+        cx,
+    );
+    cx.simulate_resize(size(px(400.), px(300.)));
+    cx.run_until_parked();
+    let b = panel_bounds(cx);
+    assert_eq!(b.top(), px(68.));
+    assert_eq!(b.right(), px(400. - 16.));
+    assert_eq!(b.bottom(), px(300. - 24.));
+    assert_eq!(b.size.width, px(400. - 32.));
+}
+
+#[test]
+fn top_right_offsets_follow_the_svelte_css() {
+    let off = |w: f32| {
+        let (t, r) = top_right_offsets(px(w));
+        (t.as_f32(), r.as_f32())
+    };
+    assert_eq!(off(700.), (68., 16.));
+    assert_eq!(off(760.), (68., 16.));
+    assert_eq!(off(1200.), (68., 24.));
+    assert_eq!(off(1920.), (68., 24.));
+    assert_eq!(off(2560.), (68., 344.));
 }

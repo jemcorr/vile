@@ -36,6 +36,16 @@ pub fn escape() -> Command {
     }
 }
 
+/// Why an update command cannot run (`updateReason` in `lib/updater.svelte.ts`). The GPUI app
+/// has no updater yet (P6), so no update is ever ready. The automatic-check commands keep the
+/// registry's answer: their state has no home until the updater exists.
+pub fn update_reason(id: CommandId) -> &'static str {
+    match id {
+        CommandId::RestartToUpdate => "No update is ready",
+        _ => "",
+    }
+}
+
 /// The palette texts from `Palette.svelte`.
 pub fn texts() -> PaletteTexts {
     PaletteTexts {
@@ -60,7 +70,9 @@ impl PaletteProvider for Provider {
                 if !keys.is_empty() {
                     item = item.hint(keys);
                 }
-                let reason = model.reason(c.id);
+                let reason = Some(update_reason(c.id))
+                    .filter(|r| !r.is_empty())
+                    .unwrap_or_else(|| model.reason(c.id));
                 if !reason.is_empty() {
                     item = item.disabled(reason);
                 }

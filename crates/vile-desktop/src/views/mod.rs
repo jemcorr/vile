@@ -14,6 +14,7 @@ pub mod palette;
 pub mod picker;
 pub mod picker_tiles;
 pub mod shell;
+pub mod shortcuts_sheet;
 pub mod toolbar;
 
 pub use shell::{AppState, Shell};

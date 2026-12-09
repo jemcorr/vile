@@ -35,6 +35,8 @@ use gpui::{
     Styled, WeakFocusHandle, Window, anchored, deferred, div, point, px,
 };
 
+use gpui::prelude::FluentBuilder as _;
+
 use crate::theme::ActiveTheme;
 use crate::tooltip::Tooltip;
 
@@ -44,6 +46,20 @@ pub const WINDOW_MARGIN: Pixels = px(24.);
 pub const SHEET_WIDTH: Pixels = px(640.);
 /// Default dialog width. Clamped to the window.
 pub const DIALOG_WIDTH: Pixels = px(420.);
+/// Distance from the window top to a top-right sheet (Svelte: `60px + space-2`).
+pub const TOP_RIGHT_TOP: Pixels = px(68.);
+/// Space kept below a top-right sheet (Svelte: `space-5`).
+const TOP_RIGHT_BOTTOM: Pixels = px(24.);
+/// Distance from the right edge for a top-right sheet in a window up to [`TOP_RIGHT_CONTENT`] wide.
+pub const TOP_RIGHT_RIGHT: Pixels = px(24.);
+/// Width of the content column: wider windows keep the sheet inside it.
+pub const TOP_RIGHT_CONTENT: Pixels = px(1920.);
+/// Windows at most this wide use [`TOP_RIGHT_NARROW_RIGHT`].
+pub const TOP_RIGHT_NARROW: Pixels = px(760.);
+/// Distance from the right edge in a narrow window.
+pub const TOP_RIGHT_NARROW_RIGHT: Pixels = px(16.);
+/// Space kept at each side of a top-right sheet (width is at most window minus twice this).
+const TOP_RIGHT_SIDE: Pixels = px(16.);
 /// Gap between a popover and its trigger.
 const POPOVER_GAP: Pixels = px(4.);
 /// Smallest height budget a popover gets when neither side has room.
@@ -174,9 +190,22 @@ enum Body {
     Menu(Rc<ContextMenu>),
 }
 
+/// The top and right offsets of a top-right sheet in a window `viewport_width` wide: the sheet
+/// stays 24px from the right edge of a content column at most 1920px wide, and 16px in a window
+/// of 760px or less.
+pub fn top_right_offsets(viewport_width: Pixels) -> (Pixels, Pixels) {
+    let right = if viewport_width <= TOP_RIGHT_NARROW {
+        TOP_RIGHT_NARROW_RIGHT
+    } else {
+        TOP_RIGHT_RIGHT.max((viewport_width - TOP_RIGHT_CONTENT) / 2. + TOP_RIGHT_RIGHT)
+    };
+    (TOP_RIGHT_TOP, right)
+}
+
 #[derive(Clone, Copy)]
 enum Place {
     Centre,
+    TopRight,
     Trigger(Bounds<Pixels>),
     Point(Point<Pixels>),
 }
@@ -212,6 +241,18 @@ impl OverlaySpec {
             OverlayKind::Sheet,
             Body::Custom(Rc::new(content)),
             Place::Centre,
+        )
+    }
+
+    /// A modal sheet anchored to the top-right, below the toolbar, with a transparent scrim.
+    /// Offsets come from [`top_right_offsets`]. `content` runs on every render.
+    pub fn sheet_top_right(
+        content: impl Fn(&mut Window, &mut App) -> AnyElement + 'static,
+    ) -> Self {
+        Self::new(
+            OverlayKind::Sheet,
+            Body::Custom(Rc::new(content)),
+            Place::TopRight,
         )
     }
 
@@ -433,8 +474,13 @@ impl OverlayStack {
         window: &mut Window,
         cx: &mut App,
     ) -> AnyElement {
-        let max_w = (viewport.width - WINDOW_MARGIN * 2.).max(px(120.));
+        let top_right = matches!(entry.spec.place, Place::TopRight);
+        let mut max_w = (viewport.width - WINDOW_MARGIN * 2.).max(px(120.));
         let mut max_h = (viewport.height - WINDOW_MARGIN * 2.).max(px(80.));
+        if top_right {
+            max_w = (viewport.width - TOP_RIGHT_SIDE * 2.).max(px(120.));
+            max_h = (viewport.height - TOP_RIGHT_TOP - TOP_RIGHT_BOTTOM).max(px(80.));
+        }
         if let Place::Trigger(trigger) = entry.spec.place {
             let below = viewport.height - trigger.bottom() - WINDOW_MARGIN;
             let above = trigger.top() - WINDOW_MARGIN;
@@ -448,8 +494,13 @@ impl OverlayStack {
         let panel = self.panel(entry, body, max_w, max_h, cx);
         let n = entry.id.0;
         match entry.spec.place {
-            Place::Centre => {
-                let scrim = cx.theme().colors.scrim;
+            Place::Centre | Place::TopRight => {
+                let scrim = if top_right {
+                    gpui::transparent_black()
+                } else {
+                    cx.theme().colors.scrim
+                };
+                let (top, right) = top_right_offsets(viewport.width);
                 let id = entry.id;
                 let pressed = entry.pressed_scrim.clone();
                 let allow = entry.spec.close_on_scrim;
@@ -463,8 +514,10 @@ impl OverlayStack {
                     .left_0()
                     .size_full()
                     .flex()
-                    .items_center()
-                    .justify_center()
+                    .when(!top_right, |d| d.items_center().justify_center())
+                    .when(top_right, |d| {
+                        d.items_start().justify_end().pt(top).pr(right)
+                    })
                     .bg(scrim)
                     .occlude()
                     .on_mouse_down(MouseButton::Left, move |event, _, _| {
