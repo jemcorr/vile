@@ -9,6 +9,7 @@ pub mod geometry;
 pub mod guards;
 pub mod inspector;
 pub mod journals;
+pub mod menu;
 pub mod modes;
 pub mod picker;
 pub mod registry;

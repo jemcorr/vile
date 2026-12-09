@@ -6,6 +6,7 @@
 //! actions. Shortcuts mirror vile's `app/src/lib/shortcuts.ts`.
 
 mod apply;
+mod menus;
 mod theme;
 
 use std::path::PathBuf;
