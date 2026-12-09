@@ -1,17 +1,95 @@
 //! Single-line text input, adapted from GPUI's `examples/input.rs`
 //! (zed-industries/gpui v0.3.0, Apache-2.0). Changes: public constructor and
-//! accessors, context-scoped key bindings, dark styling.
+//! accessors, context-scoped key bindings, theme styling, events
+//! ([`TextInputEvent`]), builder options, max length, undo/redo and UTF-16
+//! range clamping.
 
 use std::ops::Range;
 
 use gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, ElementId, ElementInputHandler, Entity,
-    EntityInputHandler, FocusHandle, Focusable, GlobalElementId, KeyBinding, LayoutId, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, ShapedLine,
-    SharedString, Style, TextRun, UTF16Selection, UnderlineStyle, Window, actions, div, fill, hsla,
-    point, prelude::*, px, relative, rgb, rgba, size,
+    EntityInputHandler, EventEmitter, FocusHandle, Focusable, GlobalElementId, KeyBinding,
+    LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point,
+    Role, ShapedLine, SharedString, Style, TextRun, UTF16Selection, UnderlineStyle, Window,
+    actions, div, fill, hsla, point, prelude::*, px, relative, rgb, size,
 };
 use unicode_segmentation::*;
+
+use crate::focus::focus_ring;
+use crate::theme::Theme;
+
+/// Events a [`TextInput`] emits.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TextInputEvent {
+    /// The text changed through typing, IME, paste, cut, delete, undo or redo.
+    /// `set_text` and `reset` do not emit it.
+    Changed(String),
+    /// Enter was pressed. Carries the current text.
+    Submitted(String),
+    /// Escape was pressed.
+    Cancelled,
+}
+
+const UNDO_LIMIT: usize = 200;
+
+#[derive(Clone)]
+struct Snapshot {
+    content: SharedString,
+    selected_range: Range<usize>,
+    selection_reversed: bool,
+}
+
+struct Palette {
+    text: gpui::Hsla,
+    faint: gpui::Hsla,
+    accent: gpui::Hsla,
+    selection: gpui::Hsla,
+    control: gpui::Hsla,
+    border: gpui::Hsla,
+    ring: gpui::Hsla,
+    font_size: Pixels,
+    line_height: Pixels,
+    height: Pixels,
+    pad: Pixels,
+    radius: Pixels,
+}
+
+/// Theme values; falls back to a dark palette when no theme is installed.
+fn palette(cx: &App) -> Palette {
+    if let Some(t) = cx.try_global::<Theme>() {
+        let c = &t.colors;
+        let m = &t.metrics;
+        Palette {
+            text: c.text,
+            faint: c.text_faint,
+            accent: c.accent,
+            selection: c.selection,
+            control: c.control,
+            border: c.border,
+            ring: c.focus_ring,
+            font_size: m.font_size_base,
+            line_height: px((f32::from(m.font_size_base) * m.line_height_base).round()),
+            height: m.control_height,
+            pad: m.space_2,
+            radius: m.radius_control,
+        }
+    } else {
+        Palette {
+            text: rgb(0xcdd6f4).into(),
+            faint: hsla(0., 0., 1., 0.35),
+            accent: gpui::blue(),
+            selection: hsla(0.67, 1., 0.53, 0.19),
+            control: rgb(0x181825).into(),
+            border: rgb(0x45475a).into(),
+            ring: gpui::blue(),
+            font_size: px(14.),
+            line_height: px(20.),
+            height: px(32.),
+            pad: px(8.),
+            radius: px(6.),
+        }
+    }
+}
 
 actions!(
     text_input,
@@ -29,6 +107,10 @@ actions!(
         Paste,
         Cut,
         Copy,
+        Submit,
+        Cancel,
+        Undo,
+        Redo,
     ]
 );
 
@@ -42,9 +124,108 @@ pub struct TextInput {
     last_layout: Option<ShapedLine>,
     last_bounds: Option<Bounds<Pixels>>,
     is_selecting: bool,
+    label: Option<SharedString>,
+    max_len: Option<usize>,
+    disabled: bool,
+    select_all_on_focus: bool,
+    escape_bubbles: bool,
+    was_focused: bool,
+    undo: Vec<Snapshot>,
+    redo: Vec<Snapshot>,
+    /// State before the current IME composition started.
+    composing_pre: Option<Snapshot>,
+    /// Byte offset where the last typing run ended, while it can still grow.
+    typing_end: Option<usize>,
 }
 
+impl EventEmitter<TextInputEvent> for TextInput {}
+
 impl TextInput {
+    fn submit(&mut self, _: &Submit, _: &mut Window, cx: &mut Context<Self>) {
+        cx.emit(TextInputEvent::Submitted(self.content.to_string()));
+    }
+
+    fn cancel(&mut self, _: &Cancel, _: &mut Window, cx: &mut Context<Self>) {
+        cx.emit(TextInputEvent::Cancelled);
+        if self.escape_bubbles {
+            cx.propagate();
+        }
+    }
+
+    fn undo(&mut self, _: &Undo, window: &mut Window, cx: &mut Context<Self>) {
+        if self.disabled || self.marked_range.is_some() {
+            return;
+        }
+        if let Some(prev) = self.undo.pop() {
+            let current = self.snapshot();
+            self.redo.push(current);
+            self.restore(prev, window, cx);
+        }
+    }
+
+    fn redo(&mut self, _: &Redo, window: &mut Window, cx: &mut Context<Self>) {
+        if self.disabled || self.marked_range.is_some() {
+            return;
+        }
+        if let Some(next) = self.redo.pop() {
+            let current = self.snapshot();
+            self.undo.push(current);
+            self.restore(next, window, cx);
+        }
+    }
+
+    fn snapshot(&self) -> Snapshot {
+        Snapshot {
+            content: self.content.clone(),
+            selected_range: self.selected_range.clone(),
+            selection_reversed: self.selection_reversed,
+        }
+    }
+
+    fn restore(&mut self, snap: Snapshot, window: &mut Window, cx: &mut Context<Self>) {
+        self.content = snap.content;
+        self.selected_range = snap.selected_range;
+        self.selection_reversed = snap.selection_reversed;
+        self.marked_range = None;
+        self.composing_pre = None;
+        self.typing_end = None;
+        window.notify_text_input_changed(&self.focus_handle);
+        cx.emit(TextInputEvent::Changed(self.content.to_string()));
+        cx.notify();
+    }
+
+    /// Records `pre` as an undo step when the content changed.
+    fn record_undo(&mut self, pre: Snapshot, coalesce: bool) {
+        if pre.content == self.content {
+            return;
+        }
+        if !coalesce || self.undo.is_empty() {
+            self.undo.push(pre);
+            if self.undo.len() > UNDO_LIMIT {
+                self.undo.remove(0);
+            }
+        }
+        self.redo.clear();
+    }
+
+    /// Applies the max length to `new_text` replacing `range`. `None` rejects the input.
+    fn limit_text<'a>(&self, range: &Range<usize>, new_text: &'a str) -> Option<&'a str> {
+        let Some(max) = self.max_len else {
+            return Some(new_text);
+        };
+        let kept = self.content[..range.start].graphemes(true).count()
+            + self.content[range.end..].graphemes(true).count();
+        let room = max.saturating_sub(kept);
+        let end = new_text
+            .grapheme_indices(true)
+            .nth(room)
+            .map_or(new_text.len(), |(i, _)| i);
+        if end == 0 && !new_text.is_empty() {
+            return None;
+        }
+        Some(&new_text[..end])
+    }
+
     fn left(&mut self, _: &Left, window: &mut Window, cx: &mut Context<Self>) {
         if self.selected_range.is_empty() {
             self.move_to(self.previous_boundary(self.cursor_offset()), window, cx);
@@ -70,6 +251,10 @@ impl TextInput {
     }
 
     fn select_all(&mut self, _: &SelectAll, window: &mut Window, cx: &mut Context<Self>) {
+        self.select_everything(window, cx);
+    }
+
+    fn select_everything(&mut self, window: &Window, cx: &mut Context<Self>) {
         self.move_to(0, window, cx);
         self.select_to(self.content.len(), window, cx)
     }
@@ -112,6 +297,9 @@ impl TextInput {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.disabled {
+            return;
+        }
         self.is_selecting = true;
         window.request_virtual_keyboard();
 
@@ -148,7 +336,8 @@ impl TextInput {
 
     fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-            self.replace_text_in_range(None, &text.replace("\n", " "), window, cx);
+            let text = text.replace("\r\n", " ").replace(['\n', '\r'], " ");
+            self.replace_text_in_range(None, &text, window, cx);
         }
     }
 
@@ -249,8 +438,12 @@ impl TextInput {
         self.offset_to_utf16(range.start)..self.offset_to_utf16(range.end)
     }
 
+    /// Converts a UTF-16 range to byte offsets. Offsets past the end clamp to
+    /// the text and a reversed range is put in order.
     fn range_from_utf16(&self, range_utf16: &Range<usize>) -> Range<usize> {
-        self.offset_from_utf16(range_utf16.start)..self.offset_from_utf16(range_utf16.end)
+        let a = self.offset_from_utf16(range_utf16.start);
+        let b = self.offset_from_utf16(range_utf16.end);
+        a.min(b)..a.max(b)
     }
 
     fn previous_boundary(&self, offset: usize) -> usize {
@@ -268,6 +461,49 @@ impl TextInput {
             .unwrap_or(self.content.len())
     }
 
+    /// Replaces the text without emitting `Changed`, truncating to the max
+    /// length and clearing the undo history. The cursor moves to the end.
+    pub fn set_text(&mut self, text: &str, window: &Window, cx: &mut Context<Self>) {
+        let text = self.truncate_graphemes(text);
+        self.content = text.into();
+        let end = self.content.len();
+        self.selected_range = end..end;
+        self.selection_reversed = false;
+        self.marked_range = None;
+        self.undo.clear();
+        self.redo.clear();
+        self.composing_pre = None;
+        self.typing_end = None;
+        window.notify_text_input_changed(&self.focus_handle);
+        cx.notify();
+    }
+
+    fn truncate_graphemes(&self, text: &str) -> String {
+        match self.max_len {
+            Some(max) => text.graphemes(true).take(max).collect(),
+            None => text.to_string(),
+        }
+    }
+
+    pub fn set_disabled(&mut self, disabled: bool, cx: &mut Context<Self>) {
+        self.disabled = disabled;
+        self.is_selecting = false;
+        cx.notify();
+    }
+
+    pub fn is_disabled(&self) -> bool {
+        self.disabled
+    }
+
+    pub fn set_placeholder(
+        &mut self,
+        placeholder: impl Into<SharedString>,
+        cx: &mut Context<Self>,
+    ) {
+        self.placeholder = placeholder.into();
+        cx.notify();
+    }
+
     pub fn reset(&mut self, window: &Window, cx: &mut Context<Self>) {
         self.content = "".into();
         self.selected_range = 0..0;
@@ -276,6 +512,10 @@ impl TextInput {
         self.last_layout = None;
         self.last_bounds = None;
         self.is_selecting = false;
+        self.undo.clear();
+        self.redo.clear();
+        self.composing_pre = None;
+        self.typing_end = None;
         window.notify_text_input_changed(&self.focus_handle);
         cx.notify();
     }
@@ -338,6 +578,9 @@ impl EntityInputHandler for TextInput {
 
     fn unmark_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.marked_range = None;
+        if let Some(pre) = self.composing_pre.take() {
+            self.record_undo(pre, false);
+        }
         window.notify_text_input_changed(&self.focus_handle);
         cx.notify();
     }
@@ -349,19 +592,38 @@ impl EntityInputHandler for TextInput {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.disabled {
+            return;
+        }
         let range = range_utf16
             .as_ref()
             .map(|range_utf16| self.range_from_utf16(range_utf16))
             .or(self.marked_range.clone())
             .unwrap_or(self.selected_range.clone());
+        let Some(new_text) = self.limit_text(&range, new_text) else {
+            window.play_system_bell();
+            return;
+        };
 
+        let composing = self.composing_pre.take();
+        let was_marked = self.marked_range.is_some() || composing.is_some();
+        let pre = composing.unwrap_or_else(|| self.snapshot());
+        let typing = !was_marked && range.is_empty() && !new_text.is_empty();
+        let coalesce = typing && self.typing_end == Some(range.start);
+
+        let before = self.content.clone();
         self.content =
             (self.content[0..range.start].to_owned() + new_text + &self.content[range.end..])
                 .into();
         self.selected_range = range.start + new_text.len()..range.start + new_text.len();
         self.selection_reversed = false;
         self.marked_range.take();
+        self.record_undo(pre, coalesce);
+        self.typing_end = (typing && before != self.content).then_some(self.selected_range.end);
         window.notify_text_input_changed(&self.focus_handle);
+        if before != self.content {
+            cx.emit(TextInputEvent::Changed(self.content.to_string()));
+        }
         cx.notify();
     }
 
@@ -373,12 +635,23 @@ impl EntityInputHandler for TextInput {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.disabled {
+            return;
+        }
         let range = range_utf16
             .as_ref()
             .map(|range_utf16| self.range_from_utf16(range_utf16))
             .or(self.marked_range.clone())
             .unwrap_or(self.selected_range.clone());
+        let Some(new_text) = self.limit_text(&range, new_text) else {
+            window.play_system_bell();
+            return;
+        };
 
+        if self.marked_range.is_none() && self.composing_pre.is_none() {
+            self.composing_pre = Some(self.snapshot());
+        }
+        let before = self.content.clone();
         self.content =
             (self.content[0..range.start].to_owned() + new_text + &self.content[range.end..])
                 .into();
@@ -386,7 +659,11 @@ impl EntityInputHandler for TextInput {
             self.marked_range = Some(range.start..range.start + new_text.len());
         } else {
             self.marked_range = None;
+            if let Some(pre) = self.composing_pre.take() {
+                self.record_undo(pre, false);
+            }
         }
+        self.typing_end = None;
         let insertion_start_utf16 = self.offset_to_utf16(range.start);
         let inserted_length_utf16 = new_text.encode_utf16().count();
         self.selected_range = new_selected_range_utf16
@@ -400,6 +677,9 @@ impl EntityInputHandler for TextInput {
         self.selection_reversed = false;
 
         window.notify_text_input_changed(&self.focus_handle);
+        if before != self.content {
+            cx.emit(TextInputEvent::Changed(self.content.to_string()));
+        }
         cx.notify();
     }
 
@@ -505,9 +785,13 @@ impl Element for TextElement {
         let selected_range = input.selected_range.clone();
         let cursor = input.cursor_offset();
         let style = window.text_style();
+        let pal = palette(cx);
+        let disabled = input.disabled;
 
         let (display_text, text_color) = if content.is_empty() {
-            (input.placeholder.clone(), hsla(0., 0., 0., 0.2))
+            (input.placeholder.clone(), pal.faint)
+        } else if disabled {
+            (content, pal.faint)
         } else {
             (content, style.color)
         };
@@ -553,7 +837,9 @@ impl Element for TextElement {
             .shape_line(display_text, font_size, &runs, None);
 
         let cursor_pos = line.x_for_index(cursor);
-        let (selection, cursor) = if selected_range.is_empty() {
+        let (selection, cursor) = if disabled {
+            (None, None)
+        } else if selected_range.is_empty() {
             (
                 None,
                 Some(fill(
@@ -561,7 +847,7 @@ impl Element for TextElement {
                         point(bounds.left() + cursor_pos, bounds.top()),
                         size(px(2.), bounds.bottom() - bounds.top()),
                     ),
-                    gpui::blue(),
+                    pal.accent,
                 )),
             )
         } else {
@@ -577,7 +863,7 @@ impl Element for TextElement {
                             bounds.bottom(),
                         ),
                     ),
-                    rgba(0x3311ff30),
+                    pal.selection,
                 )),
                 None,
             )
@@ -600,6 +886,7 @@ impl Element for TextElement {
         cx: &mut App,
     ) {
         let focus_handle = self.input.read(cx).focus_handle.clone();
+        let disabled = self.input.read(cx).disabled;
         window.handle_input(
             &focus_handle,
             ElementInputHandler::new(bounds, self.input.clone()),
@@ -620,6 +907,7 @@ impl Element for TextElement {
         .unwrap();
 
         if focus_handle.is_focused(window)
+            && !disabled
             && let Some(cursor) = prepaint.cursor.take()
         {
             window.paint_quad(cursor);
@@ -633,12 +921,41 @@ impl Element for TextElement {
 }
 
 impl Render for TextInput {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .flex()
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let pal = palette(cx);
+        let focused = self.focus_handle.is_focused(window);
+        if focused && !self.was_focused && self.select_all_on_focus && !self.disabled {
+            self.select_everything(window, cx);
+        }
+        self.was_focused = focused;
+
+        let root = div()
+            .id("text-input")
+            .role(Role::TextInput)
             .key_context("TextInput")
-            .track_focus(&self.focus_handle(cx))
-            .cursor(CursorStyle::IBeam)
+            .track_focus(&self.focus_handle(cx));
+        let root = if let Some(label) = self.label.clone() {
+            root.aria_label(label)
+        } else {
+            root
+        };
+        focus_ring(root, pal.ring)
+            .flex()
+            .items_center()
+            .h(pal.height)
+            .w_full()
+            .px(pal.pad)
+            .rounded(pal.radius)
+            .border_color(pal.border)
+            .bg(pal.control)
+            .text_color(pal.text)
+            .text_size(pal.font_size)
+            .line_height(pal.line_height)
+            .cursor(if self.disabled {
+                CursorStyle::Arrow
+            } else {
+                CursorStyle::IBeam
+            })
             .on_action(cx.listener(Self::backspace))
             .on_action(cx.listener(Self::delete))
             .on_action(cx.listener(Self::left))
@@ -652,24 +969,15 @@ impl Render for TextInput {
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(Self::cut))
             .on_action(cx.listener(Self::copy))
+            .on_action(cx.listener(Self::submit))
+            .on_action(cx.listener(Self::cancel))
+            .on_action(cx.listener(Self::undo))
+            .on_action(cx.listener(Self::redo))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
-            .line_height(px(20.))
-            .text_size(px(14.))
-            .child(
-                div()
-                    .h(px(20. + 6. * 2.))
-                    .w_full()
-                    .px(px(8.))
-                    .py(px(6.))
-                    .rounded_md()
-                    .border_1()
-                    .border_color(rgb(0x45475a))
-                    .bg(rgb(0x181825))
-                    .child(TextElement { input: cx.entity() }),
-            )
+            .child(TextElement { input: cx.entity() })
     }
 }
 
@@ -691,7 +999,58 @@ impl TextInput {
             last_layout: None,
             last_bounds: None,
             is_selecting: false,
+            label: None,
+            max_len: None,
+            disabled: false,
+            select_all_on_focus: false,
+            escape_bubbles: true,
+            was_focused: false,
+            undo: Vec::new(),
+            redo: Vec::new(),
+            composing_pre: None,
+            typing_end: None,
         }
+    }
+
+    /// Initial text; truncated to the max length when set after `max_len`.
+    pub fn initial_text(mut self, text: &str) -> Self {
+        let text = self.truncate_graphemes(text);
+        self.content = text.into();
+        let end = self.content.len();
+        self.selected_range = end..end;
+        self
+    }
+
+    /// Maximum length in graphemes. Input beyond it is rejected; a paste is truncated.
+    pub fn max_len(mut self, max: usize) -> Self {
+        self.max_len = Some(max);
+        let text = self.truncate_graphemes(&self.content);
+        self.content = text.into();
+        let end = self.content.len();
+        self.selected_range = end..end;
+        self
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    pub fn select_all_on_focus(mut self, on: bool) -> Self {
+        self.select_all_on_focus = on;
+        self
+    }
+
+    /// Whether Escape keeps propagating after `Cancelled` is emitted. Default true.
+    pub fn escape_bubbles(mut self, bubbles: bool) -> Self {
+        self.escape_bubbles = bubbles;
+        self
+    }
+
+    /// Accessible name, from the caller.
+    pub fn label(mut self, label: impl Into<SharedString>) -> Self {
+        self.label = Some(label.into());
+        self
     }
 
     pub fn text(&self) -> &str {
@@ -716,5 +1075,23 @@ pub fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new("home", Home, c),
         KeyBinding::new("end", End, c),
         KeyBinding::new("ctrl-cmd-space", ShowCharacterPalette, c),
+        KeyBinding::new("enter", Submit, c),
+        KeyBinding::new("escape", Cancel, c),
+        KeyBinding::new(UNDO_KEY, Undo, c),
+        KeyBinding::new(REDO_KEY, Redo, c),
     ]
+}
+
+#[cfg(target_os = "macos")]
+const UNDO_KEY: &str = "cmd-z";
+#[cfg(target_os = "macos")]
+const REDO_KEY: &str = "cmd-shift-z";
+#[cfg(not(target_os = "macos"))]
+const UNDO_KEY: &str = "ctrl-z";
+#[cfg(not(target_os = "macos"))]
+const REDO_KEY: &str = "ctrl-shift-z";
+
+/// Binds [`bindings`]. Call once at startup.
+pub fn bind_keys(cx: &mut App) {
+    cx.bind_keys(bindings());
 }

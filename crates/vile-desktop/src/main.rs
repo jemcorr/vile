@@ -97,6 +97,7 @@ struct Spike {
     status: String,
     board_focus: FocusHandle,
     _search_changed: Subscription,
+    _search_submitted: Subscription,
     rendered: bool,
     sheet: Option<(Entity<ApplySheet>, Subscription)>,
 }
@@ -114,6 +115,11 @@ impl Spike {
             this.hit = 0;
             cx.notify();
         });
+        let _search_submitted = cx.subscribe_in(&search, window, |this, _, event, window, cx| {
+            if matches!(event, text_input::TextInputEvent::Submitted(_)) {
+                this.confirm(&Confirm, window, cx);
+            }
+        });
         let board_focus = cx.focus_handle();
         window.focus(&board_focus, cx);
         guard_window(window, cx);
@@ -130,6 +136,7 @@ impl Spike {
             status: String::new(),
             board_focus,
             _search_changed,
+            _search_submitted,
             rendered: false,
             sheet: None,
         }
