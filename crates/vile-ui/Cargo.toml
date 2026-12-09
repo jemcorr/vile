@@ -13,3 +13,6 @@ unsafe_code = "forbid"
 [dependencies]
 gpui = { workspace = true }
 unicode-segmentation = "=1.14.0"
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
