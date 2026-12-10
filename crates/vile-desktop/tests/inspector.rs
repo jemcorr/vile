@@ -6,6 +6,7 @@ use gpui::{Entity, TestAppContext, VisualTestContext};
 use vile_app_core::app::{AppModel, Command};
 use vile_app_core::focus::RegionId;
 use vile_app_core::inspector::{InspectorBody, InspectorModel};
+use vile_app_core::registry::CommandId;
 use vile_app_core::settings::Settings;
 use vile_desktop::menus;
 use vile_desktop::startup::PLATFORM;
@@ -353,4 +354,56 @@ fn resize_handle_changes_and_saves_the_width(cx: &mut TestAppContext) {
     assert_eq!(side(&shell, cx), 240.);
     press(cx, "right");
     assert_eq!(side(&shell, cx), 240., "the width never goes under 240");
+}
+
+/// vitest: lib/regions.test.ts "entryPoint > inspector: a collapsed inspector enters at its toggle"
+#[gpui::test]
+fn collapsed_inspector_entry_point_is_its_toggle(cx: &mut TestAppContext) {
+    let (shell, cx) = mount(cx, "entry-collapsed");
+    dispatch(&shell, cx, Command::Run(CommandId::ToggleInspector));
+    let entry = shell.read_with(cx, |s, cx| s.inspector.read(cx).entry_focus());
+    shell.update_in(cx, |_, window, cx| window.focus(&entry, cx));
+    cx.run_until_parked();
+    assert!(cx.update(|window, _| entry.is_focused(window)));
+}
+
+/// vitest: lib/regions.test.ts "entryPoint > inspector: an expanded inspector enters at its first focusable control"
+#[gpui::test]
+fn expanded_inspector_entry_point_is_its_first_control(cx: &mut TestAppContext) {
+    let (shell, cx) = mount(cx, "entry-expanded");
+    let entry = shell.read_with(cx, |s, cx| s.inspector.read(cx).entry_focus());
+    shell.update_in(cx, |_, window, cx| window.focus(&entry, cx));
+    cx.run_until_parked();
+    assert!(cx.update(|window, _| entry.is_focused(window)));
+}
+
+#[gpui::test]
+fn hold_disclosure_resets_when_selection_changes_and_tap_opens_basic(cx: &mut TestAppContext) {
+    let (shell, cx) = mount(cx, "hold-reset");
+    let ks = keys_with(&shell, cx, "KC_");
+    let (k1, k2) = (ks[0].clone(), ks[1].clone());
+    select(&shell, cx, k1.clone());
+    // Set hold mod on k1, then manually close hold disclosure.
+    dispatch(&shell, cx, Command::SubmitKeycode("LSFT_T(KC_A)".into()));
+    assert!(cx.debug_bounds("hold-none").is_some());
+    click(cx, "hold-disclosure");
+    assert!(cx.debug_bounds("hold-none").is_none());
+
+    // Selecting a basic key resets hold tracking, and selecting k1 again opens hold back up.
+    select(&shell, cx, k2.clone());
+    dispatch(&shell, cx, Command::SubmitKeycode("KC_B".into()));
+    assert!(cx.debug_bounds("hold-none").is_none());
+    select(&shell, cx, k1);
+    assert!(cx.debug_bounds("hold-none").is_some());
+
+    // Tap action opens the picker on "Basic", even if Search was already open.
+    dispatch(&shell, cx, Command::Run(CommandId::FindKeycode));
+    assert!(shell.read_with(cx, |s, cx| s.picker.read(cx).picker_state().searching));
+    click(cx, "tap-action");
+    shell.read_with(cx, |s, cx| {
+        let ps = s.picker.read(cx).picker_state();
+        assert!(ps.open);
+        assert!(!ps.searching);
+        assert_eq!(ps.category, "Basic");
+    });
 }

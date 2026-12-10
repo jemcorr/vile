@@ -76,6 +76,9 @@ pub struct InspectorView {
     seen_ribbon: Rc<Cell<Bounds<Pixels>>>,
     groups: HashMap<String, Group>,
     open: HashMap<&'static str, bool>,
+    hold_key: Option<(Vec<String>, bool)>,
+    toggle_focus: FocusHandle,
+    disabled_handles: HashMap<String, FocusHandle>,
     _observe: Subscription,
 }
 
@@ -168,7 +171,13 @@ fn choice(ch: Choice, theme: &Theme) -> AnyElement {
     }
     el = el
         .cursor_pointer()
-        .hover(|s| s.bg(c.control_hover))
+        .hover(move |s| {
+            s.bg(if on {
+                c.selection_hover
+            } else {
+                c.control_hover
+            })
+        })
         .focus_visible(|s| s.border_color(c.focus_ring));
     el = match &ch.handle {
         Some(h) => el.track_focus(h),
@@ -241,8 +250,17 @@ impl InspectorView {
             seen_ribbon: Rc::default(),
             groups: HashMap::new(),
             open: HashMap::new(),
+            hold_key: None,
+            toggle_focus: cx.focus_handle().tab_stop(true),
+            disabled_handles: HashMap::new(),
             _observe,
         }
+    }
+
+    /// Where focus goes when ⌃Tab enters the inspector region (`entryPoint`).
+    /// Both collapsed and expanded cards enter at the collapse toggle (the first focusable control).
+    pub fn entry_focus(&self) -> FocusHandle {
+        self.toggle_focus.clone()
     }
 
     /// The selected keys, as the inspector shows them.
@@ -404,8 +422,11 @@ impl InspectorView {
             .flex_wrap()
             .gap(theme.metrics.space_1);
         if view.group_focusable() {
-            let handle = cx.focus_handle();
-            group = group.track_focus(&handle.tab_stop(true));
+            let handle = self
+                .disabled_handles
+                .entry(name.to_string())
+                .or_insert_with(|| cx.focus_handle().tab_stop(true));
+            group = group.track_focus(handle);
         }
         let enabled = vec![!view.disabled; MOD_TOGGLES.len()];
         let mut group = roving_keys(group, &tr, nav_h(enabled, true));
@@ -591,6 +612,11 @@ impl InspectorView {
                 .into_any_element(),
         );
 
+        let hold_key = (self.state.read(cx).model.selected_paths(), t.hold_open);
+        if self.hold_key.as_ref() != Some(&hold_key) {
+            self.hold_key = Some(hold_key);
+            self.open.insert("hold", t.hold_open);
+        }
         let (open, header) = self.disclosure("hold", core::HOLD_SUMMARY, t.hold_open, cx);
         let mut hold = div()
             .flex()
@@ -599,7 +625,11 @@ impl InspectorView {
             .pt(m.space_4)
             .border_t_1()
             .border_color(c.border)
-            .child(header);
+            .child(
+                div()
+                    .debug_selector(|| "hold-disclosure".into())
+                    .child(header),
+            );
         if open {
             let roving = self.group("hold", t.hold_options.len(), window, cx);
             let enabled: Vec<bool> = t.hold_options.iter().map(|o| !o.disabled).collect();
@@ -765,6 +795,7 @@ impl Render for InspectorView {
         let toggle = {
             let run = run.clone();
             let mut b = Button::icon("inspector-toggle", Icon::Chevron, label.clone())
+                .track_focus(&self.toggle_focus)
                 .tooltip(label)
                 .on_click(move |_, window, cx| {
                     run(
@@ -779,7 +810,9 @@ impl Render for InspectorView {
                 "Hide inspector"
             });
             div()
+                .id("inspector-toggle-wrap")
                 .debug_selector(|| "inspector-toggle".into())
+                .aria_expanded(!collapsed)
                 .opacity(0.7)
                 .child(b)
         };

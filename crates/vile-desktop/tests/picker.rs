@@ -530,3 +530,36 @@ fn closed_picker_passes_clicks_through(cx: &mut TestAppContext) {
     );
     assert!(!is_open(&shell, cx));
 }
+
+#[gpui::test]
+fn kind_menu_closes_on_escape_and_category_switch_and_builder_roves(cx: &mut TestAppContext) {
+    let (shell, cx) = mount(cx, "builder-ux");
+    show(&shell, cx, "Layers");
+    let kind_btn = cx.debug_bounds("builder-kind").expect("builder-kind");
+    cx.simulate_click(kind_btn.center(), Modifiers::default());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("builder-kind-menu").is_some());
+
+    // Escape closes kind_menu without closing the picker popup.
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("builder-kind-menu").is_none());
+    assert!(is_open(&shell, cx));
+
+    // Reopen kind_menu, then switch to Modifiers: kind_menu closes.
+    let kind_btn = cx.debug_bounds("builder-kind").expect("builder-kind");
+    cx.simulate_click(kind_btn.center(), Modifiers::default());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("builder-kind-menu").is_some());
+    show(&shell, cx, "Modifiers");
+    assert!(cx.debug_bounds("builder-kind-menu").is_none());
+
+    // Roving arrows on mod toggles move focus between Ctrl and Shift.
+    let ctrl_f = shell.read_with(cx, |s, cx| s.picker.read(cx).builder_mod_focus(0).unwrap());
+    shell.update_in(cx, |_, window, cx| window.focus(&ctrl_f, cx));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("right");
+    cx.run_until_parked();
+    let shift_f = shell.read_with(cx, |s, cx| s.picker.read(cx).builder_mod_focus(1).unwrap());
+    assert!(cx.update(|w, _| shift_f.is_focused(w)));
+}

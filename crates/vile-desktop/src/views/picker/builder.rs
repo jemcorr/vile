@@ -5,8 +5,9 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, ElementId, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Role,
-    SharedString, StatefulInteractiveElement, Styled, Toggled, Window, div, prelude::*, px,
+    AnyElement, App, ElementId, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent,
+    ParentElement, Role, SharedString, StatefulInteractiveElement, Styled, Toggled, Window, div,
+    prelude::*, px,
 };
 use vile_app_core::app::Command;
 use vile_app_core::picker::{
@@ -16,6 +17,7 @@ use vile_app_core::picker::{
 };
 use vile_session::dto::KeycodeView;
 use vile_ui::dnd::DraggableExt;
+use vile_ui::focus::{RovingKey, roving_keys};
 use vile_ui::theme::{ActiveTheme, Theme};
 use vile_ui::tooltip::Tooltip;
 
@@ -34,12 +36,14 @@ struct Chip {
     role: Role,
     disabled: bool,
     title: Option<SharedString>,
+    handle: Option<FocusHandle>,
     click: Act,
 }
 
 fn chip(ch: Chip, theme: &Theme) -> AnyElement {
     let (c, m) = (&theme.colors, &theme.metrics);
     let selector = ch.id.to_string();
+    let on = ch.on;
     let mut el = div()
         .id(ElementId::Name(ch.id))
         .debug_selector(move || selector.clone())
@@ -68,15 +72,79 @@ fn chip(ch: Chip, theme: &Theme) -> AnyElement {
     let click = ch.click;
     el = el
         .cursor_pointer()
-        .hover(|s| s.bg(c.control_hover))
-        .focus_visible(|s| s.border_color(c.focus_ring))
-        .focusable()
-        .tab_stop(true)
-        .on_click(move |_, window, cx| click(window, cx));
+        .hover(move |s| {
+            s.bg(if on {
+                c.selection_hover
+            } else {
+                c.control_hover
+            })
+        })
+        .focus_visible(|s| s.border_color(c.focus_ring));
+    el = match ch.handle {
+        Some(h) => el.track_focus(&h),
+        None => el.focusable().tab_stop(true),
+    };
+    el = el.on_click(move |_, window, cx| click(window, cx));
     if let Some(title) = ch.title {
         el = el.tooltip(Tooltip::text(title));
     }
     el.into_any_element()
+}
+
+fn sync_handles(handles: &mut Vec<FocusHandle>, n: usize, cx: &mut gpui::Context<PickerView>) {
+    while handles.len() < n {
+        handles.push(cx.focus_handle());
+    }
+    handles.truncate(n);
+}
+
+fn nav_h(enabled: Vec<bool>) -> impl Fn(usize, RovingKey, usize) -> Option<usize> {
+    move |cur, key, len| {
+        let step: isize = match key {
+            RovingKey::Left => -1,
+            RovingKey::Right => 1,
+            RovingKey::Home => {
+                return (0..len).find(|i| enabled.get(*i).copied().unwrap_or(true));
+            }
+            RovingKey::End => {
+                return (0..len)
+                    .rev()
+                    .find(|i| enabled.get(*i).copied().unwrap_or(true));
+            }
+            _ => return None,
+        };
+        let mut i = cur as isize;
+        for _ in 0..len {
+            i = (i + step).rem_euclid(len as isize);
+            if enabled.get(i as usize).copied().unwrap_or(true) {
+                return Some(i as usize);
+            }
+        }
+        None
+    }
+}
+
+fn nav_grid_5(enabled: Vec<bool>) -> impl Fn(usize, RovingKey, usize) -> Option<usize> {
+    const COLS: usize = 5;
+    move |cur, key, len| {
+        let ok = |i: usize| enabled.get(i).copied().unwrap_or(false);
+        let step: isize = match key {
+            RovingKey::Left => -1,
+            RovingKey::Right => 1,
+            RovingKey::Up => -(COLS as isize),
+            RovingKey::Down => COLS as isize,
+            RovingKey::Home => return (0..len).find(|&i| ok(i)),
+            RovingKey::End => return (0..len).rev().find(|&i| ok(i)),
+        };
+        let mut i = cur as isize + step;
+        while i >= 0 && (i as usize) < len {
+            if ok(i as usize) {
+                return Some(i as usize);
+            }
+            i += step;
+        }
+        None
+    }
 }
 
 impl PickerView {
@@ -115,7 +183,7 @@ impl PickerView {
     }
 
     /// The builder block, drawn while `PickerState::building`.
-    pub(super) fn builder(&mut self, cx: &mut gpui::Context<Self>) -> AnyElement {
+    pub(super) fn builder(&mut self, window: &Window, cx: &mut gpui::Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let (c, m) = (&theme.colors, &theme.metrics);
         let kind = self.ps.build_kind;
@@ -196,6 +264,7 @@ impl PickerView {
         if self.kind_menu {
             let mut menu = div()
                 .id("builder-kind-menu")
+                .debug_selector(|| "builder-kind-menu".into())
                 .role(Role::ListBox)
                 .flex()
                 .flex_col()
@@ -232,11 +301,27 @@ impl PickerView {
 
         if kind.uses_layer() {
             let buttons = layer_buttons(kind, &view, self.ps.layer as usize);
-            let mut grid = div().flex().flex_col().gap(m.space_1).w_full();
-            for chunk in buttons.chunks(5) {
+            sync_handles(&mut self.builder_layer_handles, buttons.len(), cx);
+            self.builder_layer_roving
+                .set_items(self.builder_layer_handles.clone());
+            self.builder_layer_roving.sync(window);
+            let enabled: Vec<bool> = buttons.iter().map(|b| !b.disabled).collect();
+            let mut grid = div()
+                .id("builder-layers")
+                .role(Role::Group)
+                .flex()
+                .flex_col()
+                .gap(m.space_1)
+                .w_full();
+            grid = roving_keys(grid, &self.builder_layer_roving, nav_grid_5(enabled));
+            for (row_ix, chunk) in buttons.chunks(5).enumerate() {
                 let mut row = div().flex().flex_row().gap(m.space_1).w_full();
-                for b in chunk {
+                for (col_ix, b) in chunk.iter().enumerate() {
                     let i = b.index;
+                    let idx = row_ix * 5 + col_ix;
+                    let handle = (!b.disabled)
+                        .then(|| self.builder_layer_handles.get(idx).cloned())
+                        .flatten();
                     row = row.child(div().flex_1().min_w_0().child(chip(
                         Chip {
                             id: format!("builder-layer-{i}").into(),
@@ -245,6 +330,7 @@ impl PickerView {
                             role: Role::Button,
                             disabled: b.disabled,
                             title: None,
+                            handle,
                             click: act(Rc::new(move |p, _, cx| {
                                 p.ps.layer = i as u8;
                                 cx.notify();
@@ -262,7 +348,7 @@ impl PickerView {
         }
 
         if kind.uses_mods() {
-            root = root.child(self.mod_toggles(&theme, &act));
+            root = root.child(self.mod_toggles(&theme, &act, window, cx));
         }
 
         if kind.uses_tap() {
@@ -274,7 +360,9 @@ impl PickerView {
                     role: Role::Button,
                     disabled: false,
                     title: None,
+                    handle: Some(self.builder_tap_focus.clone()),
                     click: act(Rc::new(|p, window, cx| {
+                        p.kind_menu = false;
                         p.ps.toggle_builder_base();
                         p.reset_input(window, cx);
                         cx.notify();
@@ -299,9 +387,19 @@ impl PickerView {
         root.into_any_element()
     }
 
-    fn mod_toggles(&self, theme: &Theme, act: Wrap<'_>) -> AnyElement {
+    fn mod_toggles(
+        &mut self,
+        theme: &Theme,
+        act: Wrap<'_>,
+        window: &Window,
+        cx: &mut gpui::Context<Self>,
+    ) -> AnyElement {
         let (c, m) = (&theme.colors, &theme.metrics);
         let value = Some(self.ps.mods);
+        sync_handles(&mut self.builder_mod_handles, MOD_TOGGLES.len(), cx);
+        self.builder_mod_roving
+            .set_items(self.builder_mod_handles.clone());
+        self.builder_mod_roving.sync(window);
         let mut toggles = div()
             .id("builder-mods")
             .role(Role::Group)
@@ -310,7 +408,12 @@ impl PickerView {
             .flex_row()
             .flex_wrap()
             .gap(m.space_1);
-        for (bit, text) in MOD_TOGGLES {
+        toggles = roving_keys(
+            toggles,
+            &self.builder_mod_roving,
+            nav_h(vec![true; MOD_TOGGLES.len()]),
+        );
+        for (i, &(bit, text)) in MOD_TOGGLES.iter().enumerate() {
             let on = self.ps.mods & bit != 0;
             toggles = toggles.child(chip(
                 Chip {
@@ -320,6 +423,7 @@ impl PickerView {
                     role: Role::Button,
                     disabled: false,
                     title: None,
+                    handle: self.builder_mod_handles.get(i).cloned(),
                     click: act(Rc::new(move |p, _, cx| {
                         p.ps.mods = toggle_mod(Some(p.ps.mods), bit);
                         cx.notify();
@@ -329,13 +433,22 @@ impl PickerView {
             ));
         }
         let now = mod_side(value);
+        sync_handles(&mut self.builder_side_handles, ModSide::ALL.len(), cx);
+        self.builder_side_roving
+            .set_items(self.builder_side_handles.clone());
+        self.builder_side_roving.sync(window);
         let mut sides = div()
             .id("builder-side")
             .role(Role::RadioGroup)
             .aria_label(SIDE_LABEL)
             .flex()
             .gap(m.space_1);
-        for side in ModSide::ALL {
+        sides = roving_keys(
+            sides,
+            &self.builder_side_roving,
+            nav_h(vec![true; ModSide::ALL.len()]),
+        );
+        for (i, side) in ModSide::ALL.into_iter().enumerate() {
             sides = sides.child(chip(
                 Chip {
                     id: format!("builder-side-{}", side.id()).into(),
@@ -344,6 +457,7 @@ impl PickerView {
                     role: Role::RadioButton,
                     disabled: false,
                     title: Some(side.title().into()),
+                    handle: self.builder_side_handles.get(i).cloned(),
                     click: act(Rc::new(move |p, _, cx| {
                         p.ps.mods = set_mod_side(Some(p.ps.mods), side);
                         cx.notify();
@@ -389,11 +503,14 @@ impl PickerView {
             label: preview.label.clone(),
         };
         let key = preview.clone();
+        let key_kbd = preview.clone();
         div()
             .id("builder-preview")
             .debug_selector(|| "builder-preview".into())
             .role(Role::Button)
             .aria_label(preview_text(preview))
+            .track_focus(&self.builder_preview_focus)
+            .focus_visible(|s| s.border_color(c.focus_ring))
             .w(px(130.))
             .min_h(px(47.))
             .flex()
@@ -428,6 +545,17 @@ impl PickerView {
             .on_click(cx.listener(move |p, _, window, cx| {
                 if let Some(shell) = p.shell.upgrade() {
                     let key = key.clone();
+                    shell.update(cx, |s, cx| s.dispatch(Command::Assign(key), window, cx));
+                }
+            }))
+            .on_key_down(cx.listener(move |p, e: &KeyDownEvent, window, cx| {
+                let m = e.keystroke.modifiers;
+                if !m.modified()
+                    && matches!(e.keystroke.key.as_str(), "enter" | "space")
+                    && let Some(shell) = p.shell.upgrade()
+                {
+                    cx.stop_propagation();
+                    let key = key_kbd.clone();
                     shell.update(cx, |s, cx| s.dispatch(Command::Assign(key), window, cx));
                 }
             }))

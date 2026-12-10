@@ -388,3 +388,20 @@ fn focus_is_reported_per_region_and_ctrl_tab_continues_from_it(cx: &mut TestAppC
         Some(RegionId::Board)
     );
 }
+
+#[gpui::test]
+fn shift_tab_moves_focus_to_cancel_instead_of_completing(cx: &mut TestAppContext) {
+    let (shell, cx) = mount(cx, "shift-tab");
+    let id = a_key(&shell, cx);
+    open_dialog(&shell, cx, &id);
+    type_text(cx, "KC_B");
+    let before = core(&shell, cx).text;
+    key(cx, "shift-tab");
+    let after = core(&shell, cx).text;
+    assert_eq!(after, before, "Shift+Tab must not complete the keycode");
+    let h = shell.read_with(cx, |s, cx| {
+        s.keycode_overlay.dialog().unwrap().read(cx).input_focus(cx)
+    });
+    let input_focused = cx.update(|w, _| h.is_focused(w));
+    assert!(!input_focused, "Shift+Tab moved focus out of the input");
+}

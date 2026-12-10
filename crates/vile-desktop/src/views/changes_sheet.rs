@@ -16,6 +16,7 @@ use vile_app_core::app::{AppModel, Command, Guarded};
 use vile_app_core::changes::{ChangeGroup, ChangeJump, ChangeRow, change_count, change_groups};
 use vile_app_core::registry::{CommandId, format_shortcut};
 use vile_ui::controls::{Button, ButtonVariant};
+use vile_ui::focus::focus_ring;
 use vile_ui::overlay::{OverlayId, OverlaySpec, OverlayStack};
 use vile_ui::theme::ActiveTheme;
 use vile_ui::tooltip::Tooltip;
@@ -285,11 +286,29 @@ impl ChangesSheet {
             }
         }
         if let Some(jump) = row.jump.clone() {
-            el = el
+            let shell = self.shell.clone();
+            let focus_el = el
                 .role(Role::Button)
+                .focusable()
+                .tab_stop(true)
                 .cursor_pointer()
                 .hover(|s| s.bg(c.control_hover))
-                .on_click(self.run(Command::Jump(jump)));
+                .on_click(self.run(Command::Jump(jump.clone())))
+                .on_key_down(move |e, window, cx| {
+                    let m = e.keystroke.modifiers;
+                    if !m.modified() && matches!(e.keystroke.key.as_str(), "enter" | "space") {
+                        cx.stop_propagation();
+                        let jump = jump.clone();
+                        shell
+                            .update(cx, |s, cx| s.dispatch(Command::Jump(jump), window, cx))
+                            .ok();
+                    }
+                });
+            el = if chip {
+                focus_el.focus_visible(|s| s.border_color(c.focus_ring))
+            } else {
+                focus_ring(focus_el, c.focus_ring)
+            };
         }
         el.into_any_element()
     }
@@ -299,19 +318,42 @@ impl ChangesSheet {
         let (chips, rows, hidden) = shown(group, self.expanded.contains(&group.id));
         let gid = group.id.clone();
         let title = match &group.jump {
-            Some(jump) => div()
-                .id(SharedString::from(format!("group-{gid}")))
-                .debug_selector({
-                    let gid = gid.clone();
-                    move || format!("group-{gid}")
-                })
-                .role(Role::Button)
-                .cursor_pointer()
-                .hover(|s| s.text_color(c.focus_ring))
-                .tooltip(Tooltip::text(SharedString::from(group_link_title(group))))
-                .on_click(self.run(Command::Jump(jump.clone())))
+            Some(jump) => {
+                let jump_key = jump.clone();
+                let shell = self.shell.clone();
+                focus_ring(
+                    div()
+                        .id(SharedString::from(format!("group-{gid}")))
+                        .debug_selector({
+                            let gid = gid.clone();
+                            move || format!("group-{gid}")
+                        })
+                        .role(Role::Button)
+                        .focusable()
+                        .tab_stop(true)
+                        .rounded(px(4.))
+                        .px(px(2.))
+                        .cursor_pointer()
+                        .hover(|s| s.text_color(c.focus_ring))
+                        .tooltip(Tooltip::text(SharedString::from(group_link_title(group))))
+                        .on_click(self.run(Command::Jump(jump.clone())))
+                        .on_key_down(move |e, window, cx| {
+                            let m = e.keystroke.modifiers;
+                            if !m.modified()
+                                && matches!(e.keystroke.key.as_str(), "enter" | "space")
+                            {
+                                cx.stop_propagation();
+                                let jump = jump_key.clone();
+                                shell
+                                    .update(cx, |s, cx| s.dispatch(Command::Jump(jump), window, cx))
+                                    .ok();
+                            }
+                        }),
+                    c.focus_ring,
+                )
                 .child(group.title.clone())
-                .into_any_element(),
+                .into_any_element()
+            }
             None => div().child(group.title.clone()).into_any_element(),
         };
         div()
@@ -416,7 +458,7 @@ impl Render for ChangesSheet {
             .aria_label("Review changes before save")
             .flex()
             .flex_col()
-            .max_h(px(640.))
+            .max_h_full()
             .text_size(px(12.))
             .text_color(c.text)
             .child(
@@ -645,10 +687,19 @@ impl ChangesOverlay {
         self.unsaved.as_ref().map(|(_, s)| s)
     }
 
-    /// Focuses the sheet's save button (`FocusTarget::ReviewPrimary`).
+    /// Focuses the sheet's save button (`FocusTarget::ReviewPrimary`), or the sheet itself when
+    /// primary Save is disabled.
     pub fn focus_save(&self, window: &mut Window, cx: &mut App) {
         if let Some((_, sheet)) = &self.sheet {
-            let focus = sheet.read(cx).save_focus.clone();
+            let disabled = {
+                let state = &sheet.read(cx).state;
+                sheet_state(&state.read(cx).model).is_none_or(|s| !s.disabled_reason.is_empty())
+            };
+            let focus = if disabled {
+                sheet.read(cx).sheet_focus.clone()
+            } else {
+                sheet.read(cx).save_focus.clone()
+            };
             window.focus(&focus, cx);
         }
     }
@@ -695,7 +746,9 @@ impl ChangesOverlay {
                     || Command::CloseReview,
                 ));
             let id = overlays.push(spec, window, cx);
-            let focus = if focus_save {
+            let primary_disabled =
+                sheet_state(&state.read(cx).model).is_none_or(|s| !s.disabled_reason.is_empty());
+            let focus = if focus_save && !primary_disabled {
                 sheet.read(cx).save_focus.clone()
             } else {
                 sheet.read(cx).sheet_focus.clone()

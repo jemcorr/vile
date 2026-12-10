@@ -162,7 +162,7 @@ impl KeycodeDialog {
         match e.keystroke.key.as_str() {
             "down" => self.core.arrow_down(),
             "up" => self.core.arrow_up(),
-            "tab" => {
+            "tab" if !m.shift && self.input.read(cx).focus_handle(cx).is_focused(window) => {
                 if self.core.tab() {
                     self.sync_text(window, cx);
                 }

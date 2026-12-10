@@ -375,3 +375,37 @@ fn close_with_unsaved_changes_asks_first(cx: &mut TestAppContext) {
     click(cx, "unsaved-cancel");
     assert!(shell.read_with(cx, |s, _| !s.quitting));
 }
+
+#[gpui::test]
+fn clean_save_shortcut_closes_with_escape_and_jump_reveals_on_board(cx: &mut TestAppContext) {
+    let path = fixture_copy("clean-esc");
+    let (shell, cx) = mount(cx, &path);
+    // Open Changes sheet via Cmd/Ctrl+S when there are no unsaved changes (Save disabled).
+    key(&shell, cx, SAVE);
+    assert!(sheet_open(cx));
+    key(&shell, cx, "escape");
+    assert!(
+        !sheet_open(cx),
+        "Escape must close even when Save is disabled"
+    );
+
+    // Edit a key, zoom in, open Changes, and click the change chip: reveals and focuses board.
+    let _id = edit(&shell, cx);
+    dispatch(
+        &shell,
+        cx,
+        Command::SetBoardZoom(vile_app_core::settings::BoardZoom::Scale(2.5)),
+    );
+    key(&shell, cx, SAVE);
+    assert!(sheet_open(cx));
+    let selector = shell.read_with(cx, |s, cx| {
+        let st = sheet_state(s.model(cx)).unwrap();
+        let g = &st.groups[0];
+        let r = g.chips.iter().chain(&g.rows).next().unwrap();
+        format!("change-{}", r.id)
+    });
+    click(cx, Box::leak(selector.into_boxed_str()));
+    assert!(!sheet_open(cx));
+    let board_focused = shell.read_with(cx, |s, _| s.board_focus.clone());
+    assert!(cx.update(|w, _| board_focused.is_focused(w)));
+}

@@ -86,6 +86,15 @@ pub struct PickerView {
     synced_open: bool,
     preview: Result<vile_session::dto::KeycodeView, String>,
     kind_menu: bool,
+    close_focus: FocusHandle,
+    pub(super) builder_preview_focus: FocusHandle,
+    pub(super) builder_tap_focus: FocusHandle,
+    pub(super) builder_layer_handles: Vec<FocusHandle>,
+    pub(super) builder_layer_roving: Roving,
+    pub(super) builder_mod_handles: Vec<FocusHandle>,
+    pub(super) builder_mod_roving: Roving,
+    pub(super) builder_side_handles: Vec<FocusHandle>,
+    pub(super) builder_side_roving: Roving,
 }
 
 impl PickerView {
@@ -108,6 +117,7 @@ impl PickerView {
             window,
             |this, _, ev: &TextInputEvent, window, cx| match ev {
                 TextInputEvent::Changed(q) => {
+                    this.kind_menu = false;
                     this.ps.set_query(q);
                     cx.notify();
                 }
@@ -152,6 +162,15 @@ impl PickerView {
             synced_open: false,
             preview: Err(String::new()),
             kind_menu: false,
+            close_focus: cx.focus_handle().tab_stop(true),
+            builder_preview_focus: cx.focus_handle().tab_stop(true),
+            builder_tap_focus: cx.focus_handle().tab_stop(true),
+            builder_layer_handles: Vec::new(),
+            builder_layer_roving: Roving::new(Vec::new()),
+            builder_mod_handles: Vec::new(),
+            builder_mod_roving: Roving::new(Vec::new()),
+            builder_side_handles: Vec::new(),
+            builder_side_roving: Roving::new(Vec::new()),
         }
     }
 
@@ -181,6 +200,11 @@ impl PickerView {
         self.input.read(cx).focus_handle(cx)
     }
 
+    /// Focus handle for builder modifier toggle `i`.
+    pub fn builder_mod_focus(&self, i: usize) -> Option<FocusHandle> {
+        self.builder_mod_handles.get(i).cloned()
+    }
+
     /// The tiles in screen order (names), as last laid out.
     pub fn tile_names(&self) -> &[String] {
         &self.names
@@ -207,6 +231,7 @@ impl PickerView {
     }
 
     fn show_at(&mut self, name: &str, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.kind_menu = false;
         self.return_focus = None;
         if self.ps.show(name) {
             self.trigger = self.handles.get(ix).cloned();
@@ -282,13 +307,19 @@ impl PickerView {
 
     /// Closes the popup and restores focus.
     pub fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.kind_menu = false;
         self.ps.hide();
         self.restore_focus(window, cx);
         self.after_change(cx);
     }
 
-    /// Escape: back to the search field from the results, else close.
+    /// Escape: closes kind menu, else back to the search field from the results, else close.
     pub fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.ps.open && self.kind_menu {
+            self.kind_menu = false;
+            cx.notify();
+            return;
+        }
         let in_results = self.results_focus.contains_focused(window, cx);
         match self.ps.escape(in_results) {
             EscapeOutcome::Ignored => {}
@@ -308,6 +339,7 @@ impl PickerView {
             && !self.popup_bounds.get().contains(&at)
             && !self.bar_bounds.get().contains(&at)
         {
+            self.kind_menu = false;
             self.ps.pointer_down_outside();
             self.after_change(cx);
         }
@@ -600,7 +632,7 @@ impl Render for PickerView {
             _ => None,
         });
 
-        let popup = open.then(|| self.popup(popup_w, &target, choosing_base, &theme, cx));
+        let popup = open.then(|| self.popup(popup_w, &target, choosing_base, &theme, window, cx));
 
         let outside = self.popup_bounds.clone();
         let bar_bounds = self.bar_bounds.clone();
@@ -666,6 +698,7 @@ impl PickerView {
         target: &str,
         choosing_base: bool,
         theme: &vile_ui::theme::Theme,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let (c, m) = (&theme.colors, &theme.metrics);
@@ -712,6 +745,10 @@ impl PickerView {
                     .role(Role::Button)
                     .aria_label(CLOSE_LABEL)
                     .tooltip(Tooltip::text(CLOSE_TITLE))
+                    .track_focus(&self.close_focus)
+                    .focus_visible(|s| s.border_color(c.focus_ring))
+                    .border_1()
+                    .border_color(gpui::transparent_black())
                     .flex_none()
                     .flex()
                     .items_center()
@@ -723,7 +760,14 @@ impl PickerView {
                     .cursor_pointer()
                     .hover(|s| s.bg(c.control))
                     .child(CLOSE_TEXT)
-                    .on_click(cx.listener(|this, _, window, cx| this.close(window, cx))),
+                    .on_click(cx.listener(|this, _, window, cx| this.close(window, cx)))
+                    .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
+                        let m = e.keystroke.modifiers;
+                        if !m.modified() && matches!(e.keystroke.key.as_str(), "enter" | "space") {
+                            cx.stop_propagation();
+                            this.close(window, cx);
+                        }
+                    })),
             );
 
         let input = div()
@@ -797,7 +841,17 @@ impl PickerView {
                     .child(hint),
             );
         if self.ps.building() {
-            col = col.child(self.builder(cx));
+            let builder_max = (height - 170.).clamp(90., 280.);
+            col = col.child(
+                div()
+                    .id("picker-builder-scroll")
+                    .debug_selector(|| "picker-builder-scroll".into())
+                    .flex_initial()
+                    .min_h_0()
+                    .max_h(px(builder_max))
+                    .overflow_y_scroll()
+                    .child(self.builder(window, cx)),
+            );
         }
         if !self.error.is_empty() {
             col = col.child(
@@ -847,7 +901,7 @@ impl PickerView {
                 .aria_label(RESULTS_SECTION_LABEL)
                 .track_focus(&self.results_focus)
                 .flex_1()
-                .min_h_0()
+                .min_h(if self.ps.building() { px(90.) } else { px(0.) })
                 .on_key_down(
                     cx.listener(|this, e: &KeyDownEvent, window, cx| {
                         this.results_key(e, window, cx)

@@ -181,7 +181,7 @@ fn tile_element(cell: &Cell, highlighted: bool, pick: &Pick, cx: &App) -> AnyEle
     let pick = pick.clone();
     let index = cell.index;
     let selector = format!("tile-{name}");
-    let mut label = div()
+    let label = div()
         .max_w_full()
         .text_center()
         .text_size(if t.word_label {
@@ -192,9 +192,6 @@ fn tile_element(cell: &Cell, highlighted: bool, pick: &Pick, cx: &App) -> AnyEle
         .line_height(px(if t.word_label { 13. } else { 18. }))
         .text_color(c.key_text)
         .child(t.glyph.clone());
-    if t.transparent_key {
-        label = label.text_color(c.text_muted);
-    }
     div()
         .id(SharedString::from(format!("tile:{name}")))
         .debug_selector(move || selector.clone())
