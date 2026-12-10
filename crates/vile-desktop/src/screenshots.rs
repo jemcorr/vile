@@ -403,6 +403,7 @@ fn layer_bar_model() -> AppModel {
 /// Captures `apply-review-dark.png`, `apply-review-light.png` (multi-section review with unlock
 /// callout and a long device path), and `apply-hold-dark.png` (`UnlockHoldBlock` mid-countdown).
 fn apply_shots(cx: &mut VisualTestAppContext, dir: &Path) {
+    use crate::views::apply_sheet::{ApplyBackend, ApplyPhase};
     use vile_app_core::app::{Applying, PickerMode};
     use vile_app_core::apply_view::Run;
     use vile_apply::{
@@ -410,7 +411,6 @@ fn apply_shots(cx: &mut VisualTestAppContext, dir: &Path) {
         UnlockNote, Verdict,
     };
     use vile_core::Document;
-    use vile_desktop::views::apply_sheet::{ApplyBackend, ApplyPhase};
     use vile_device::DeviceDescriptor;
     use vile_ui::jobs::Reporter;
 
