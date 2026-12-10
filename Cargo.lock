@@ -8360,6 +8360,7 @@ dependencies = [
  "vile-apply",
  "vile-core",
  "vile-device",
+ "vile-plan",
  "vile-session",
  "vile-ui",
 ]

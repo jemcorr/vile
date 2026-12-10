@@ -4,6 +4,7 @@
 //! their own entities (the palette today; inspector, picker and sheets later) can read it while
 //! the shell is being updated, and can observe it.
 
+pub mod apply_sheet;
 pub mod board;
 pub mod changes_sheet;
 pub mod inspector;
@@ -18,5 +19,6 @@ pub mod picker_tiles;
 pub mod shell;
 pub mod shortcuts_sheet;
 pub mod toolbar;
+pub mod unlock_hold;
 
 pub use shell::{AppState, Shell};

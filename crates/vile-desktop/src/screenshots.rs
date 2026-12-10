@@ -147,6 +147,7 @@ pub fn write(dir: &Path) {
     keycode_shot(&mut cx, dir);
     changes_shot(&mut cx, dir);
     shortcuts_shot(&mut cx, dir);
+    apply_shots(&mut cx, dir);
     let mut zoomed = model();
     zoomed.dispatch(vile_app_core::app::Command::SetBoardZoom(
         vile_app_core::settings::BoardZoom::Scale(2.5),
@@ -397,4 +398,255 @@ fn layer_bar_model() -> AppModel {
         index: 1,
     });
     m
+}
+
+/// Captures `apply-review-dark.png`, `apply-review-light.png` (multi-section review with unlock
+/// callout and a long device path), and `apply-hold-dark.png` (`UnlockHoldBlock` mid-countdown).
+fn apply_shots(cx: &mut VisualTestAppContext, dir: &Path) {
+    use vile_app_core::app::{Applying, PickerMode};
+    use vile_app_core::apply_view::Run;
+    use vile_apply::{
+        ApplyError, Change, Counts, Progress, Review, Section, SectionChanges, UnlockKey,
+        UnlockNote, Verdict,
+    };
+    use vile_core::Document;
+    use vile_desktop::views::apply_sheet::{ApplyBackend, ApplyPhase};
+    use vile_device::DeviceDescriptor;
+    use vile_ui::jobs::Reporter;
+
+    struct PreviewApplyBackend(Review);
+    impl ApplyBackend for PreviewApplyBackend {
+        fn review(
+            &self,
+            _: &str,
+            _: Document,
+            _: String,
+            _: Option<Vec<Section>>,
+        ) -> Result<Review, ApplyError> {
+            Ok(self.0.clone())
+        }
+
+        fn approve(
+            &self,
+            _: &str,
+            _: Document,
+            _: String,
+            _: Option<Vec<Section>>,
+            _: String,
+            journal_dir: PathBuf,
+            _: Reporter<Progress>,
+        ) -> Result<Verdict, ApplyError> {
+            unreachable!("preview approve unused for {journal_dir:?}")
+        }
+    }
+
+    let long_path = "IOService:/AppleARMPE/arm-io@10F00000/AppleT812xIO/usb-drd1@2280000/AppleT812xUSBXHCI/Corne-v4-long-hid-device-path-0001/IOHIDInterface";
+    let sample_review = Review {
+        device: DeviceDescriptor {
+            path: long_path.into(),
+            vendor_id: 0x4653,
+            product_id: 0x0004,
+            product: Some("Corne v4".into()),
+            serial: Some("vial:0".into()),
+            uid: Some(0x501),
+            vial_protocol: Some(6),
+            error: None,
+            requests: 1,
+        },
+        summary: "3 changes across keymap and macros".into(),
+        changes: vec![
+            Change {
+                field: "layer 0 r0c1".into(),
+                section: Some(Section::Keymap),
+                from: "KC_B".into(),
+                to: "KC_L".into(),
+                keycode: true,
+                unlock: false,
+            },
+            Change {
+                field: "layer 6 r0c0".into(),
+                section: Some(Section::Keymap),
+                from: "KC_TRNS".into(),
+                to: "QK_BOOT".into(),
+                keycode: true,
+                unlock: true,
+            },
+            Change {
+                field: "macros".into(),
+                section: Some(Section::Macros),
+                from: "12 bytes".into(),
+                to: "24 bytes".into(),
+                keycode: false,
+                unlock: true,
+            },
+        ],
+        sections: vec![
+            SectionChanges {
+                section: Section::Keymap,
+                changes: 2,
+            },
+            SectionChanges {
+                section: Section::Macros,
+                changes: 1,
+            },
+        ],
+        noop: false,
+        conflicts: 0,
+        blocked: None,
+        unlock: Some(UnlockNote {
+            steps: vec!["layer 6 r0c0".into(), "macros".into()],
+            keys: vec![
+                UnlockKey {
+                    row: 0,
+                    col: 0,
+                    label: "r0c0 (KC_NO on layer 0)".into(),
+                },
+                UnlockKey {
+                    row: 0,
+                    col: 1,
+                    label: "r0c1 (KC_B on layer 0)".into(),
+                },
+            ],
+            keys_text: "r0c0 (KC_NO on layer 0) and r0c1 (KC_B on layer 0)".into(),
+            seconds: 8.0,
+            timeout_s: 30,
+        }),
+        digest: "ab".repeat(32),
+        counts: Counts {
+            reads: 420,
+            writes: 0,
+            unlocks: 0,
+        },
+    };
+    let offered = sample_review.sections.clone();
+    let chosen: Vec<Section> = offered.iter().map(|s| s.section).collect();
+
+    for (mode, name) in [
+        (vile_ui::theme::ThemeMode::Dark, "apply-review-dark.png"),
+        (vile_ui::theme::ThemeMode::Light, "apply-review-light.png"),
+    ] {
+        cx.update(|cx| vile_ui::theme::set_mode(cx, mode));
+        let mut m = model();
+        m.dispatch(vile_app_core::app::Command::ClosePicker);
+        let _ = PickerMode::Apply;
+        m.sheets.applying = Some(Applying {
+            path: long_path.into(),
+            name: "Corne v4".into(),
+        });
+        let backend: Arc<dyn ApplyBackend> = Arc::new(PreviewApplyBackend(sample_review.clone()));
+        let review_for_phase = sample_review.clone();
+        let offered_clone = offered.clone();
+        let chosen_clone = chosen.clone();
+
+        let window = cx
+            .open_offscreen_window(size(px(1100.), px(760.)), |window, cx| {
+                cx.new(|cx| {
+                    let mut shell = Shell::new(m, window, cx);
+                    shell.apply.backend = Some(backend);
+                    shell.apply.journals_dir = Some(std::env::temp_dir().join("vile-preview"));
+                    shell
+                })
+            })
+            .expect("open window");
+        let any: AnyWindowHandle = window.into();
+        let shell = window.root(cx).expect("shell");
+        cx.update_window(any, |_, window, cx| {
+            shell.update(cx, |s, cx| {
+                s.apply
+                    .sync(&s.overlays, &s.state, &s.board_focus, window, cx);
+                if let Some(sheet) = s.apply.sheet().cloned() {
+                    sheet.update(cx, |sh, cx| {
+                        sh.set_phase_for_preview(
+                            ApplyPhase::Review(Box::new(review_for_phase)),
+                            offered_clone,
+                            chosen_clone,
+                            cx,
+                        );
+                    });
+                }
+            });
+        })
+        .expect("set apply review");
+        cx.run_until_parked();
+        cx.capture_screenshot(any).expect("layout capture");
+        cx.run_until_parked();
+        cx.capture_screenshot(any)
+            .expect("capture")
+            .save(dir.join(name))
+            .expect("write png");
+        println!("wrote {}", dir.join(name).display());
+        cx.update_window(any, |_, window, _| window.remove_window())
+            .expect("close window");
+        cx.run_until_parked();
+    }
+
+    cx.update(|cx| vile_ui::theme::set_mode(cx, vile_ui::theme::ThemeMode::Dark));
+    let mut m = model();
+    m.sheets.applying = Some(Applying {
+        path: "sim:0".into(),
+        name: "Corne v4".into(),
+    });
+    let backend: Arc<dyn ApplyBackend> = Arc::new(PreviewApplyBackend(sample_review));
+    let keys = vec![
+        UnlockKey {
+            row: 0,
+            col: 0,
+            label: "r0c0 (KC_NO on layer 0)".into(),
+        },
+        UnlockKey {
+            row: 0,
+            col: 1,
+            label: "r0c1 (KC_B on layer 0)".into(),
+        },
+    ];
+    let mut run = Run::new(2);
+    run.fold(Progress::Journal {
+        dir: PathBuf::from("/data/journals/apply-1796401590888"),
+    });
+    run.fold(Progress::Hold {
+        keys,
+        text: "r0c0 (KC_NO on layer 0) and r0c1 (KC_B on layer 0)".into(),
+        timeout_s: 30,
+    });
+    run.fold(Progress::Poll {
+        counter: 20,
+        max: 50,
+    });
+
+    let window = cx
+        .open_offscreen_window(size(px(1100.), px(760.)), |window, cx| {
+            cx.new(|cx| {
+                let mut shell = Shell::new(m, window, cx);
+                shell.apply.backend = Some(backend);
+                shell.apply.journals_dir = Some(std::env::temp_dir().join("vile-preview"));
+                shell
+            })
+        })
+        .expect("open window");
+    let any: AnyWindowHandle = window.into();
+    let shell = window.root(cx).expect("shell");
+    cx.update_window(any, |_, window, cx| {
+        shell.update(cx, |s, cx| {
+            s.apply
+                .sync(&s.overlays, &s.state, &s.board_focus, window, cx);
+            if let Some(sheet) = s.apply.sheet().cloned() {
+                sheet.update(cx, |sh, cx| {
+                    sh.set_phase_for_preview(ApplyPhase::Applying(run), Vec::new(), Vec::new(), cx);
+                });
+            }
+        });
+    })
+    .expect("set apply hold");
+    cx.run_until_parked();
+    cx.capture_screenshot(any).expect("layout capture");
+    cx.run_until_parked();
+    let name = "apply-hold-dark.png";
+    cx.capture_screenshot(any)
+        .expect("capture")
+        .save(dir.join(name))
+        .expect("write png");
+    println!("wrote {}", dir.join(name).display());
+    cx.update_window(any, |_, window, _| window.remove_window())
+        .expect("close window");
+    cx.run_until_parked();
 }

@@ -1,7 +1,8 @@
 //! Recovery journals: one folder per apply under the journals root. Lists
 //! them and moves them to the Trash, from `app/src-tauri/src/main.rs`.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Deserialize;
 use serde::Serialize;
@@ -81,6 +82,21 @@ fn journal_bytes(dir: &Path) -> u64 {
         .filter(|meta| meta.is_file())
         .map(|meta| meta.len())
         .sum()
+}
+
+/// Next unused journal folder path under `root`: `apply-<unix_ms>`, or
+/// `apply-<unix_ms>-<n>` when that folder already exists.
+pub fn next_journal_dir(root: &Path) -> PathBuf {
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis());
+    let mut dir = root.join(format!("apply-{stamp}"));
+    let mut n = 1usize;
+    while dir.exists() {
+        dir = root.join(format!("apply-{stamp}-{n}"));
+        n += 1;
+    }
+    dir
 }
 
 /// Describes one journal folder. A folder whose `plan.json` cannot be read is still listed.

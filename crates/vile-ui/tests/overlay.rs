@@ -417,3 +417,28 @@ fn context_menu_at_window_edge_stays_inside_window(cx: &mut TestAppContext) {
         "context menu {b:?} escaped window {win:?}"
     );
 }
+
+#[gpui::test]
+fn can_close_blocks_escape_until_allowed(cx: &mut TestAppContext) {
+    let (root, cx) = setup(cx);
+    let stack = stack(&root, cx);
+    let allow = Rc::new(std::cell::Cell::new(false));
+    let guard = allow.clone();
+    push(
+        &stack,
+        OverlaySpec::sheet(|_, _| div().child("locked").into_any_element())
+            .can_close(move |_| guard.get()),
+        cx,
+    );
+    assert_eq!(stack.len(), 1);
+    cx.simulate_keystrokes("escape");
+    assert_eq!(
+        stack.len(),
+        1,
+        "Escape must not close while guard returns false"
+    );
+
+    allow.set(true);
+    cx.simulate_keystrokes("escape");
+    assert_eq!(stack.len(), 0, "Escape closes once guard returns true");
+}

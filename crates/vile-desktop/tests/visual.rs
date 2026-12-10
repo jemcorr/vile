@@ -46,6 +46,9 @@ fn render_shell_screenshots() {
         "shortcuts-sheet.png",
         "picker-builder-layers.png",
         "picker-builder-modifiers.png",
+        "apply-review-dark.png",
+        "apply-review-light.png",
+        "apply-hold-dark.png",
     ] {
         let path = dir.join(name);
         let len = std::fs::metadata(&path)

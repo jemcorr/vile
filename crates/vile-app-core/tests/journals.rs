@@ -3,7 +3,9 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use vile_app_core::journals::{is_journal_name, list_journals, read_journal, trash_journals};
+use vile_app_core::journals::{
+    is_journal_name, list_journals, next_journal_dir, read_journal, trash_journals,
+};
 
 /// A fresh folder under the system temp dir, removed on drop.
 struct TempRoot(PathBuf);
@@ -161,4 +163,18 @@ fn trash_rejects_a_missing_journal_folder() {
         trash_journals(temp.path(), &names),
         Err("journal apply-1796401590888 is not a folder in the journals folder".to_string())
     );
+}
+
+#[test]
+fn next_journal_dir_picks_a_valid_non_colliding_name() {
+    let temp = TempRoot::new("next-dir");
+    let first = next_journal_dir(temp.path());
+    let first_name = first.file_name().unwrap().to_str().unwrap();
+    assert!(is_journal_name(first_name), "got {first_name}");
+    std::fs::create_dir_all(&first).unwrap();
+
+    let second = next_journal_dir(temp.path());
+    let second_name = second.file_name().unwrap().to_str().unwrap();
+    assert!(is_journal_name(second_name), "got {second_name}");
+    assert_ne!(first, second);
 }

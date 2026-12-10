@@ -26,10 +26,10 @@ use vile_ui::theme::ActiveTheme;
 use vile_ui::toast::{Toast, ToastData};
 
 use super::{
-    board, changes_sheet, inspector, journals_sheet, key_menu, keyboard_picker, keycode_dialog,
-    layer_bar, palette, picker, shortcuts_sheet, toolbar,
+    apply_sheet, board, changes_sheet, inspector, journals_sheet, key_menu, keyboard_picker,
+    keycode_dialog, layer_bar, palette, picker, shortcuts_sheet, toolbar,
 };
-use crate::apply::{ApplySheet, Closed, Notice};
+use crate::apply::Notice;
 use crate::menus;
 use crate::startup::{PLATFORM, WriteToKeyboard, trace};
 
@@ -104,6 +104,8 @@ pub struct Shell {
     pub keyboard_picker: keyboard_picker::KeyboardPickerOverlay,
     /// The recovery journals clean-up sheet overlay.
     pub journals: journals_sheet::JournalsOverlay,
+    /// The write-to-keyboard apply sheet overlay.
+    pub apply: apply_sheet::ApplyOverlay,
     /// The keyboard shortcuts sheet overlay.
     pub shortcuts: shortcuts_sheet::ShortcutsOverlay,
     /// Quit (not just close) when the model's close completes.
@@ -122,7 +124,6 @@ pub struct Shell {
     palette: Option<OverlayId>,
     palette_view: Option<gpui::WeakEntity<vile_ui::palette::Palette>>,
     _palette_sub: Option<Subscription>,
-    sheet: Option<(Entity<ApplySheet>, Subscription)>,
     /// Where `Effect::SaveSettings` writes; `None` skips saving (tests, screenshots).
     pub settings_path: Option<PathBuf>,
     /// Quit after the first frame (`--smoke`).
@@ -214,6 +215,7 @@ impl Shell {
             changes: changes_sheet::ChangesOverlay::default(),
             keyboard_picker: keyboard_picker::KeyboardPickerOverlay::default(),
             journals: journals_sheet::JournalsOverlay::default(),
+            apply: apply_sheet::ApplyOverlay::default(),
             shortcuts: shortcuts_sheet::ShortcutsOverlay::default(),
             quitting: false,
             chrome,
@@ -234,7 +236,6 @@ impl Shell {
             palette: None,
             palette_view: None,
             _palette_sub: None,
-            sheet: None,
             settings_path: None,
             smoke: false,
             rendered: false,
@@ -309,13 +310,9 @@ impl Shell {
         });
     }
 
-    /// Opens or closes the overlays that follow model state: the palette (`Mode::Palette`)
-    /// and the apply sheet (`sheets.applying`).
+    /// Opens or closes the overlays that follow model state.
     fn sync_overlays(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (palette_mode, applying) = {
-            let m = self.model(cx);
-            (m.ui.mode == Mode::Palette, m.sheets.applying.is_some())
-        };
+        let palette_mode = self.model(cx).ui.mode == Mode::Palette;
         if palette_mode && !self.palette_open() {
             let provider = palette::Provider {
                 state: self.state.clone(),
@@ -349,14 +346,13 @@ impl Shell {
             .sync(&self.overlays, &self.state, &self.board_focus, window, cx);
         self.journals
             .sync(&self.overlays, &self.state, &self.board_focus, window, cx);
+        self.apply
+            .sync(&self.overlays, &self.state, &self.board_focus, window, cx);
         self.shortcuts
             .sync(&self.overlays, &self.state, &self.board_focus, window, cx);
         let m = self.model(cx);
         if m.sheets.unsaved.is_none() && m.sheets.after_save.is_none() {
             self.quitting = false;
-        }
-        if applying && self.sheet.is_none() {
-            self.open_apply_sheet(window, cx);
         }
         self.sync_toast_region(cx);
     }
@@ -388,50 +384,15 @@ impl Shell {
         });
     }
 
-    /// Opens the apply sheet on the open document (the spike's sheet; P4 rebuilds it).
-    pub fn open_apply_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.sheet.is_some() {
-            return;
-        }
-        let model = self.model(cx);
-        let doc = match model.session().document() {
-            Ok(doc) => doc.clone(),
-            Err(e) => {
-                cx.set_global(Notice(Some(e.into())));
-                cx.notify();
-                return;
-            }
-        };
-        let label = model
-            .view()
-            .and_then(|v| v.path.as_deref())
-            .and_then(|p| std::path::Path::new(p).file_name())
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "the open layout".into());
-        let sheet = cx.new(|cx| ApplySheet::new(doc, label, cx));
-        let sub = cx.subscribe_in(&sheet, window, |this, _, _: &Closed, window, cx| {
-            this.sheet = None;
-            window.focus(&this.board_focus, cx);
-            if this.model(cx).sheets.applying.is_some() {
-                this.dispatch(Command::ApplyCancel, window, cx);
-            }
-            cx.notify();
-        });
-        let focus = sheet.read(cx).focus.clone();
-        window.focus(&focus, cx);
-        self.sheet = Some((sheet, sub));
-        cx.notify();
-    }
-
     /// Close Window or Quit (`quit`) through the model's unsaved guard (`requestClose`).
     pub fn request_close(&mut self, quit: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.quitting = quit;
         self.dispatch(Command::RequestClose, window, cx);
     }
 
-    /// A modal sheet, dialog or mode is open: the model's, an overlay, or the apply sheet.
+    /// A modal sheet, dialog or mode is open.
     pub fn modal_open(&self, cx: &gpui::App) -> bool {
-        self.model(cx).modal_open() || self.overlays.modal_open() || self.sheet.is_some()
+        self.model(cx).modal_open() || self.overlays.modal_open()
     }
 
     fn run_command(&mut self, a: &menus::RunCommand, window: &mut Window, cx: &mut Context<Self>) {
@@ -725,7 +686,7 @@ impl Render for Shell {
             })
             .on_action(cx.listener(Self::run_command))
             .on_action(cx.listener(|this, _: &WriteToKeyboard, window, cx| {
-                this.open_apply_sheet(window, cx)
+                this.dispatch(Command::Run(CommandId::WriteKeyboard), window, cx)
             }))
             .on_action(cx.listener(|this, _: &menus::CloseWindow, window, cx| {
                 if crate::apply::quit_or_restart_allowed(cx) {
@@ -747,7 +708,7 @@ impl Render for Shell {
             }))
             .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
                 this.blank_press = None;
-                if !this.overlays.is_empty() || this.sheet.is_some() {
+                if !this.overlays.is_empty() {
                     return;
                 }
                 if e.keystroke.key == "escape" {
@@ -798,7 +759,6 @@ impl Render for Shell {
                     if e.click_count <= 1
                         && !this.modal_open(cx)
                         && this.overlays.is_empty()
-                        && this.sheet.is_none()
                         && !this.picker.read(cx).is_open()
                         && !this.model(cx).busy()
                     {
@@ -835,7 +795,6 @@ impl Render for Shell {
                         && e.click_count <= 1
                         && !this.modal_open(cx)
                         && this.overlays.is_empty()
-                        && this.sheet.is_none()
                         && !this.picker.read(cx).is_open()
                         && !this.model(cx).busy()
                     {
@@ -896,19 +855,6 @@ impl Render for Shell {
                         .bottom(px(24.))
                         .right(px(24.))
                         .child(t),
-                )
-            })
-            .when_some(self.sheet.as_ref().map(|(s, _)| s.clone()), |d, sheet| {
-                d.child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .bg(c.scrim)
-                        .flex()
-                        .justify_center()
-                        .items_start()
-                        .pt(px(60.))
-                        .child(sheet),
                 )
             })
             .child(self.overlays.render(window, cx))

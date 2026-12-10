@@ -70,6 +70,7 @@ const LAYER_PRIORITY: usize = 1000;
 type ContentFn = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
 type CallbackFn = Rc<dyn Fn(&mut Window, &mut App)>;
 type HintFn = Rc<dyn Fn() -> AnyElement>;
+type CanCloseFn = Rc<dyn Fn(&App) -> bool>;
 
 /// The kind of an overlay.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -217,6 +218,7 @@ pub struct OverlaySpec {
     body: Body,
     place: Place,
     close_on_scrim: bool,
+    can_close: Option<CanCloseFn>,
     width: Option<Pixels>,
     on_close: Option<CallbackFn>,
     fallback_focus: Option<FocusHandle>,
@@ -229,6 +231,7 @@ impl OverlaySpec {
             body,
             place,
             close_on_scrim: false,
+            can_close: None,
             width: None,
             on_close: None,
             fallback_focus: None,
@@ -289,6 +292,12 @@ impl OverlaySpec {
     /// Lets a press and release on the scrim close a sheet or dialog. Default: off.
     pub fn close_on_scrim(mut self, allow: bool) -> Self {
         self.close_on_scrim = allow;
+        self
+    }
+
+    /// Prevents closing via Escape or scrim click while the predicate returns `false`.
+    pub fn can_close(mut self, allow: impl Fn(&App) -> bool + 'static) -> Self {
+        self.can_close = Some(Rc::new(allow));
         self
     }
 
@@ -504,6 +513,7 @@ impl OverlayStack {
                 let id = entry.id;
                 let pressed = entry.pressed_scrim.clone();
                 let allow = entry.spec.close_on_scrim;
+                let can_close = entry.spec.can_close.clone();
                 let down_pressed = pressed.clone();
                 let down_stack = self.clone();
                 let stack = self.clone();
@@ -526,7 +536,8 @@ impl OverlayStack {
                     })
                     .on_mouse_up(MouseButton::Left, move |_, window, cx| {
                         let was_pressed = pressed.replace(false);
-                        if was_pressed && allow && stack.top() == Some(id) {
+                        let guard_ok = can_close.as_ref().is_none_or(|f| f(cx));
+                        if was_pressed && allow && guard_ok && stack.top() == Some(id) {
                             stack.close(id, window, cx);
                         }
                     })
@@ -735,7 +746,9 @@ impl OverlayStack {
         }
         match event.keystroke.key.as_str() {
             "escape" if !mods.shift => {
-                self.close(top.id, window, cx);
+                if top.spec.can_close.as_ref().is_none_or(|f| f(cx)) {
+                    self.close(top.id, window, cx);
+                }
                 true
             }
             "tab" if top.spec.kind.is_modal() => {
