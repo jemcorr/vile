@@ -117,7 +117,6 @@ pub struct Shell {
     /// Quit after the first frame (`--smoke`).
     pub smoke: bool,
     rendered: bool,
-    menu_blocked: bool,
     _observe: Subscription,
 }
 
@@ -211,7 +210,6 @@ impl Shell {
             settings_path: None,
             smoke: false,
             rendered: false,
-            menu_blocked: false,
             _observe,
         };
         shell.dispatch(
@@ -259,13 +257,6 @@ impl Shell {
     fn after(&mut self, fx: Vec<Effect>, window: &mut Window, cx: &mut Context<Self>) {
         self.run_effects(fx, window, cx);
         self.sync_overlays(window, cx);
-        // The model's `RefreshMenu` does not cover the blocked state (a sheet or mode opening
-        // disables the menu items), so the shell rebuilds the bar when it flips.
-        let blocked = self.model(cx).menu_blocked();
-        if blocked != self.menu_blocked {
-            self.menu_blocked = blocked;
-            crate::effects::refresh_menus(self.model(cx), cx);
-        }
         cx.notify();
     }
 

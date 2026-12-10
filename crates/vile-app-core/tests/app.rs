@@ -321,6 +321,31 @@ fn native_menu_enable_state() {
     assert!(m.menu_blocked());
 }
 
+/// Opening and closing a modal toggles `menu_blocked()` and emits `Effect::RefreshMenu`.
+#[test]
+fn modal_toggle_emits_refresh_menu() {
+    let mut m = corne();
+    assert!(!m.menu_blocked());
+    let fx = m.dispatch(Command::Menu(CommandId::Shortcuts));
+    assert!(m.menu_blocked());
+    assert!(fx.contains(&Effect::RefreshMenu));
+
+    let fx = m.dispatch(Command::CloseShortcuts);
+    assert!(!m.menu_blocked());
+    assert!(fx.contains(&Effect::RefreshMenu));
+
+    let fx = m.dispatch(Command::Menu(CommandId::Palette));
+    assert!(m.menu_blocked());
+    assert!(fx.contains(&Effect::RefreshMenu));
+
+    let fx = m.dispatch(Command::Key {
+        key: key("Escape"),
+        target: KeyTarget::Control,
+    });
+    assert!(!m.menu_blocked());
+    assert!(fx.contains(&Effect::RefreshMenu));
+}
+
 // ----- lib/pending.test.ts -----
 
 /// A fake clock over a tracker: runs due timers and records `onPending` calls.

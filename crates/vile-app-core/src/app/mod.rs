@@ -803,11 +803,14 @@ impl AppModel {
         self.modal_open()
     }
 
-    fn menu_snapshot(&self) -> Vec<(bool, bool)> {
-        CommandId::ALL
-            .iter()
-            .map(|id| (self.menu_enabled(*id), self.menu_checked(*id)))
-            .collect()
+    fn menu_snapshot(&self) -> (bool, Vec<(bool, bool)>) {
+        (
+            self.menu_blocked(),
+            CommandId::ALL
+                .iter()
+                .map(|id| (self.menu_enabled(*id), self.menu_checked(*id)))
+                .collect(),
+        )
     }
 
     /// The file name in messages (`fileName`).
