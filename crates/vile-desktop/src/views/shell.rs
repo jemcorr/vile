@@ -16,10 +16,10 @@ use gpui::{
 };
 use vile_app_core::app::{AppModel, Command, Effect, KeyTarget, Timer};
 use vile_app_core::focus::RegionId;
-use vile_app_core::modes::Mode;
+use vile_app_core::modes::{Mode, Panel};
 use vile_app_core::registry::{CommandId, format_shortcut};
 use vile_ui::controls::Button;
-use vile_ui::focus::RegionHost;
+use vile_ui::focus::{RegionHost, Roving, RovingKey};
 use vile_ui::overlay::{OverlayId, OverlayStack};
 use vile_ui::palette::open_palette;
 use vile_ui::theme::ActiveTheme;
@@ -27,21 +27,57 @@ use vile_ui::toast::{Toast, ToastData};
 
 use super::{
     apply_sheet, board, changes_sheet, inspector, journals_sheet, key_menu, keyboard_picker,
-    keycode_dialog, layer_bar, palette, picker, shortcuts_sheet, toolbar,
+    keycode_dialog, layer_bar, palette, picker, shortcuts_sheet, toolbar, workspaces,
 };
 use crate::apply::Notice;
 use crate::menus;
 use crate::startup::{PLATFORM, WriteToKeyboard, trace};
 
 /// The regions that report focus to the model.
-const FOCUS_REGIONS: [RegionId; 7] = [
+const FOCUS_REGIONS: [RegionId; 9] = [
     RegionId::Board,
     RegionId::Toolbar,
     RegionId::Workspaces,
     RegionId::Ribbon,
+    RegionId::Slots,
+    RegionId::Editor,
     RegionId::Inspector,
     RegionId::Picker,
     RegionId::Toast,
+];
+
+const WORKSPACE_TABS: [(&str, &str, CommandId, Option<Panel>); 6] = [
+    ("workspace-keymap", "Keymap", CommandId::PanelKeymap, None),
+    (
+        "workspace-combos",
+        "Combos",
+        CommandId::PanelCombos,
+        Some(Panel::Combos),
+    ),
+    (
+        "workspace-macros",
+        "Macros",
+        CommandId::PanelMacros,
+        Some(Panel::Macros),
+    ),
+    (
+        "workspace-tap-dances",
+        "Tap dances",
+        CommandId::PanelTapDances,
+        Some(Panel::TapDances),
+    ),
+    (
+        "workspace-key-overrides",
+        "Key overrides",
+        CommandId::PanelKeyOverrides,
+        Some(Panel::KeyOverrides),
+    ),
+    (
+        "workspace-alt-repeat",
+        "Alt repeat",
+        CommandId::PanelAltRepeat,
+        Some(Panel::AltRepeat),
+    ),
 ];
 
 /// Tells the model which region holds focus, when it differs from what the model has: the innermost one (a region whose handle contains
@@ -114,10 +150,15 @@ pub struct Shell {
     pub chrome: Rc<layer_bar::Chrome>,
     /// The keycode picker (bar and popup).
     pub picker: Entity<picker::PickerView>,
+    /// The feature workspaces container (`Combos`, `Macros`, `Tap dances`, `Key overrides`,
+    /// `Alt repeat`).
+    pub workspaces: Entity<workspaces::WorkspacesView>,
     toolbar_focus: FocusHandle,
     workspaces_focus: FocusHandle,
+    workspace_tab_handles: Vec<FocusHandle>,
+    workspace_tabs_roving: Roving,
     toast_focus: FocusHandle,
-    toast_region_visible: bool,
+    last_visible_regions: Vec<RegionId>,
     blank_press: Option<gpui::Point<Pixels>>,
     window: AnyWindowHandle,
     pub(crate) timers: Vec<(Timer, Task<()>)>,
@@ -206,8 +247,23 @@ impl Shell {
             window,
             cx,
         );
+        let slots_focus = cx.focus_handle();
+        let editor_focus = cx.focus_handle();
+        regions.register(RegionId::Slots, &slots_focus, window, cx);
+        regions.register(RegionId::Editor, &editor_focus, window, cx);
+        let workspaces = {
+            let (state, shell) = (state.clone(), cx.entity().downgrade());
+            cx.new(|cx| {
+                workspaces::WorkspacesView::new(state, shell, slots_focus, editor_focus, cx)
+            })
+        };
+        let workspace_tab_handles: Vec<FocusHandle> = (0..WORKSPACE_TABS.len())
+            .map(|_| cx.focus_handle())
+            .collect();
+        let workspace_tabs_roving = Roving::new(workspace_tab_handles.clone());
         let mut shell = Self {
             picker,
+            workspaces,
             layer_bar,
             layer_overlays: layer_bar::LayerOverlays::default(),
             key_menu: key_menu::KeyMenu::default(),
@@ -228,8 +284,10 @@ impl Shell {
             board_focus,
             toolbar_focus,
             workspaces_focus,
+            workspace_tab_handles,
+            workspace_tabs_roving,
             toast_focus,
-            toast_region_visible: false,
+            last_visible_regions: Vec::new(),
             blank_press: None,
             window: window.window_handle(),
             timers: Vec::new(),
@@ -241,18 +299,7 @@ impl Shell {
             rendered: false,
             _observe,
         };
-        shell.dispatch(
-            Command::RegionsVisible(vec![
-                RegionId::Toolbar,
-                RegionId::Workspaces,
-                RegionId::Ribbon,
-                RegionId::Board,
-                RegionId::Inspector,
-                RegionId::Picker,
-            ]),
-            window,
-            cx,
-        );
+        shell.sync_visible_regions(cx);
         shell
     }
 
@@ -281,6 +328,45 @@ impl Shell {
     pub fn dispatch(&mut self, cmd: Command, window: &mut Window, cx: &mut Context<Self>) {
         let fx = self.state.update(cx, |s, _| s.model.dispatch(cmd));
         self.after(fx, window, cx);
+    }
+
+    /// Runs a document operation directly from a feature editor and processes its effects.
+    pub fn apply_op(
+        &mut self,
+        op: vile_session::OpDto,
+        done: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let (ok, fx) = self.state.update(cx, |s, _| s.model.apply_op(op, done));
+        self.after(fx, window, cx);
+        ok
+    }
+
+    /// Refreshes toast visibility and regions when a child view updated toast text directly.
+    pub fn sync_toast(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        self.sync_visible_regions(cx);
+        cx.notify();
+    }
+
+    /// Returns the currently selected workspace tab index (`0` = Keymap, `1..=5` = feature panels).
+    pub fn active_workspace_tab(&self, cx: &gpui::App) -> usize {
+        let m = self.model(cx);
+        if !m.ui.canvas_panel {
+            return 0;
+        }
+        WORKSPACE_TABS
+            .iter()
+            .position(|(_, _, _, p)| *p == Some(m.ui.panel))
+            .unwrap_or(0)
+    }
+
+    /// Returns the focus handle of the currently active workspace tab.
+    pub fn active_workspace_focus(&self, cx: &gpui::App) -> FocusHandle {
+        self.workspace_tab_handles
+            .get(self.active_workspace_tab(cx))
+            .cloned()
+            .unwrap_or_else(|| self.workspaces_focus.clone())
     }
 
     fn after(&mut self, fx: Vec<Effect>, window: &mut Window, cx: &mut Context<Self>) {
@@ -354,31 +440,36 @@ impl Shell {
         if m.sheets.unsaved.is_none() && m.sheets.after_save.is_none() {
             self.quitting = false;
         }
-        self.sync_toast_region(cx);
+        self.sync_visible_regions(cx);
     }
 
-    fn sync_toast_region(&mut self, cx: &mut gpui::App) {
+    fn sync_visible_regions(&mut self, cx: &mut gpui::App) {
         let m = self.model(cx);
         let interactive = m.toast_visible
             && !m.pending_shown()
             && m.toast
                 .as_ref()
                 .is_some_and(|t| t.error || t.sticky || t.action.is_some());
-        if interactive == self.toast_region_visible {
-            return;
+        let floating_tools = !m.ui.canvas_panel || !m.active_feature_path().is_empty();
+        let mut visible = vec![RegionId::Toolbar, RegionId::Workspaces];
+        if m.ui.canvas_panel {
+            visible.push(RegionId::Slots);
+            visible.push(RegionId::Editor);
+        } else {
+            visible.push(RegionId::Ribbon);
+            visible.push(RegionId::Board);
         }
-        self.toast_region_visible = interactive;
-        let mut visible = vec![
-            RegionId::Toolbar,
-            RegionId::Workspaces,
-            RegionId::Ribbon,
-            RegionId::Board,
-            RegionId::Inspector,
-            RegionId::Picker,
-        ];
+        if floating_tools {
+            visible.push(RegionId::Inspector);
+            visible.push(RegionId::Picker);
+        }
         if interactive {
             visible.push(RegionId::Toast);
         }
+        if visible == self.last_visible_regions {
+            return;
+        }
+        self.last_visible_regions = visible.clone();
         self.state.update(cx, |s, _| {
             s.model.dispatch(Command::RegionsVisible(visible))
         });
@@ -407,6 +498,13 @@ impl Shell {
                 _ => Command::CloseShortcuts,
             };
             self.dispatch(close, window, cx);
+            return;
+        }
+        if a.id == CommandId::SelectAll
+            && self.model(cx).ui.canvas_panel
+            && self.model(cx).regions.current() == Some(RegionId::Slots)
+        {
+            self.workspaces.update(cx, |w, cx| w.select_all(window, cx));
             return;
         }
         self.dispatch(Command::Menu(a.id), window, cx);
@@ -586,15 +684,16 @@ impl Render for Shell {
         }
         // Svelte's `focusin` handler: the model follows where focus is. GPUI's focus-in
         // listeners need an active window, so the shell reads the focus on every frame.
-        self.sync_toast_region(cx);
+        self.sync_visible_regions(cx);
         report_focus(&self.regions, &self.state, window, cx);
         let c = cx.theme().colors.clone();
         let state = self.state.clone();
-        let (has_board, canvas_panel, busy, warnings) = {
+        let (has_board, canvas_panel, panel, busy, warnings) = {
             let model = &state.read(cx).model;
             (
                 model.view().is_some_and(|v| v.board.is_some()),
                 model.ui.canvas_panel,
+                model.ui.panel,
                 model.busy(),
                 model.view().map(|v| v.warnings.clone()).unwrap_or_default(),
             )
@@ -605,39 +704,83 @@ impl Render for Shell {
         let main = if !has_board {
             self.empty_state(cx).into_any_element()
         } else {
-            let tabs = div()
+            let active_tab = self.active_workspace_tab(cx);
+            self.workspace_tabs_roving.sync(window);
+            let mut tabs = div()
                 .id("workspaces")
+                .track_focus(&self.workspaces_focus)
                 .role(Role::TabList)
                 .aria_label("Workspace panels")
                 .flex()
+                .gap_1()
                 .px_3()
-                .pt_2()
-                .child(
-                    // Only Keymap: tabs for unported workspaces stay hidden until P5.
+                .pt_2();
+            for (ix, (selector, label, cmd, tab_panel)) in WORKSPACE_TABS.iter().enumerate() {
+                let selected = match tab_panel {
+                    None => !canvas_panel,
+                    Some(p) => canvas_panel && panel == *p,
+                };
+                let handle = self.workspace_tab_handles[ix].clone();
+                let cmd = *cmd;
+                let sel_name = *selector;
+                tabs = tabs.child(
                     div()
-                        .id("workspace-keymap")
-                        .debug_selector(|| "workspace-keymap".into())
+                        .id(sel_name)
+                        .debug_selector(move || sel_name.into())
                         .role(Role::Tab)
-                        .aria_label("Keymap")
-                        .aria_selected(!canvas_panel)
-                        .track_focus(&self.workspaces_focus)
+                        .aria_label(*label)
+                        .aria_selected(selected)
+                        .track_focus(&handle)
                         .px_3()
                         .py_1()
                         .rounded_md()
                         .border_1()
-                        .border_color(gpui::transparent_black())
+                        .border_color(if selected {
+                            c.border_strong
+                        } else {
+                            gpui::transparent_black()
+                        })
                         .focus_visible(move |s| s.border_color(c.focus_ring))
                         .cursor_pointer()
-                        .when(!canvas_panel, |d| d.bg(c.control))
-                        .child("Keymap")
-                        .on_click(cx.listener(|this, _, window, cx| {
+                        .hover(|s| s.bg(c.control_hover))
+                        .when(selected, |d| d.bg(c.control))
+                        .text_color(if selected { c.text } else { c.text_muted })
+                        .child(*label)
+                        .on_click(cx.listener(move |this, _, window, cx| {
                             cx.stop_propagation();
-                            this.dispatch(Command::Run(CommandId::PanelKeymap), window, cx);
+                            this.workspace_tabs_roving.focus_index(ix, window, cx);
+                            this.dispatch(Command::Run(cmd), window, cx);
                         })),
                 );
+            }
+            if let Some(h) = self.workspace_tab_handles.get(active_tab) {
+                let _ = h.clone().tab_stop(true);
+            }
+            let tabs = tabs.on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
+                let Some(key) = RovingKey::from_keystroke(&e.keystroke) else {
+                    return;
+                };
+                let cur = this
+                    .workspace_tab_handles
+                    .iter()
+                    .position(|h| h.is_focused(window));
+                let Some(cur) = cur else {
+                    return;
+                };
+                let len = WORKSPACE_TABS.len();
+                let next = match key {
+                    RovingKey::Left => (cur + len - 1) % len,
+                    RovingKey::Right => (cur + 1) % len,
+                    RovingKey::Home => 0,
+                    RovingKey::End => len - 1,
+                    _ => return,
+                };
+                cx.stop_propagation();
+                this.workspace_tabs_roving.focus_index(next, window, cx);
+                this.dispatch(Command::Run(WORKSPACE_TABS[next].2), window, cx);
+            }));
             let area = if canvas_panel {
-                // Feature workspaces (⌘2–⌘6) are P5: nothing renders for them yet.
-                div().id("feature-workspace").flex_1().into_any_element()
+                self.workspaces.clone().into_any_element()
             } else {
                 div()
                     .id("board-area")
@@ -738,6 +881,8 @@ impl Render for Shell {
                             RegionId::Ribbon
                                 | RegionId::Picker
                                 | RegionId::Workspaces
+                                | RegionId::Slots
+                                | RegionId::Editor
                                 | RegionId::Toast
                         )
                     )

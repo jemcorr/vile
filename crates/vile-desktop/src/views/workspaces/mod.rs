@@ -1,0 +1,727 @@
+//! Feature workspaces (`Panel::Combos`, `Macros`, `TapDances`, `KeyOverrides`, `AltRepeat`):
+//! two-column slot list on the left, dedicated slot editor on the right.
+
+pub mod field;
+pub mod slot_list;
+
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use gpui::{
+    AnyElement, App, Context, Entity, FocusHandle, InteractiveElement, IntoElement, ParentElement,
+    Render, Role, StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window, div,
+    prelude::*, px,
+};
+use vile_app_core::app::{Command, ToastAction};
+use vile_app_core::changes::{SlotSection, changed_slots};
+use vile_app_core::modes::Panel;
+use vile_app_core::registry::platform_of;
+use vile_app_core::slot_menu::{SlotMenuId, duplicate_targets, nouns, paste_targets};
+use vile_app_core::slots::{
+    SlotKind, alt_repeat_set, alt_repeat_text, combo_set, combo_text, current_labels, enabled_of,
+    first_use_jump, key_override_set, key_override_text, macro_set, macro_text, tap_dance_set,
+    tap_dance_text, uses_of, uses_phrase,
+};
+use vile_session::dto::{OpDto, ViewModel};
+use vile_ui::overlay::OverlaySpec;
+use vile_ui::theme::ActiveTheme;
+
+use super::{AppState, Shell};
+use crate::startup::PLATFORM;
+use slot_list::{FeatureSlotList, SlotItem, SlotListHooks};
+
+/// Workspace panels in display order matching `Workspace2..Workspace6`.
+pub const PANELS: [Panel; 5] = [
+    Panel::Combos,
+    Panel::Macros,
+    Panel::TapDances,
+    Panel::KeyOverrides,
+    Panel::AltRepeat,
+];
+
+fn panel_meta(panel: Panel) -> (SlotKind, SlotSection, &'static str, &'static str) {
+    match panel {
+        Panel::Combos => (
+            SlotKind::Combo,
+            SlotSection::Combo,
+            "Combos",
+            "Press multiple keys together to trigger a different keycode.",
+        ),
+        Panel::Macros => (
+            SlotKind::Macro,
+            SlotSection::Macro,
+            "Macros",
+            "Send sequences of text, key taps, holds, and delays.",
+        ),
+        Panel::TapDances => (
+            SlotKind::TapDance,
+            SlotSection::TapDance,
+            "Tap dances",
+            "Send different keycodes for tap, hold, double tap, and tap-hold.",
+        ),
+        Panel::KeyOverrides => (
+            SlotKind::KeyOverride,
+            SlotSection::KeyOverride,
+            "Key overrides",
+            "Replace modifier-plus-key combinations with another keycode.",
+        ),
+        Panel::AltRepeat => (
+            SlotKind::AltRepeat,
+            SlotSection::AltRepeatKey,
+            "Alt repeat",
+            "Change what the alternate repeat key sends after a chosen key.",
+        ),
+    }
+}
+
+/// Builds the list of [`SlotItem`] summaries for `panel`.
+pub fn build_slot_items(panel: Panel, view: Option<&ViewModel>) -> Vec<SlotItem> {
+    let Some(view) = view else {
+        return Vec::new();
+    };
+    let (_, section, _, _) = panel_meta(panel);
+    let changed = changed_slots(Some(view));
+    let dirty_indices = changed.get(&section);
+    let label = current_labels(Some(view));
+
+    match panel {
+        Panel::Combos => view
+            .combos
+            .iter()
+            .map(|c| {
+                let name = view.names.combos.get(&c.index).map(String::as_str);
+                SlotItem {
+                    index: c.index,
+                    title: combo_text(c, &label, name),
+                    empty: !combo_set(c),
+                    disabled: false,
+                    changed: dirty_indices.is_some_and(|s| s.contains(&c.index)),
+                }
+            })
+            .collect(),
+        Panel::Macros => view
+            .macros
+            .iter()
+            .map(|m| {
+                let name = view.names.macros.get(&m.index).map(String::as_str);
+                SlotItem {
+                    index: m.index,
+                    title: macro_text(m, &label, name),
+                    empty: !macro_set(m),
+                    disabled: false,
+                    changed: dirty_indices.is_some_and(|s| s.contains(&m.index)),
+                }
+            })
+            .collect(),
+        Panel::TapDances => view
+            .tap_dances
+            .iter()
+            .map(|td| SlotItem {
+                index: td.index,
+                title: tap_dance_text(td, &label, true),
+                empty: !tap_dance_set(td),
+                disabled: false,
+                changed: dirty_indices.is_some_and(|s| s.contains(&td.index)),
+            })
+            .collect(),
+        Panel::KeyOverrides => view
+            .key_overrides
+            .iter()
+            .map(|ko| SlotItem {
+                index: ko.index,
+                title: key_override_text(ko, &label),
+                empty: !key_override_set(ko),
+                disabled: !enabled_of(SlotKind::KeyOverride, ko.options).unwrap_or(true),
+                changed: dirty_indices.is_some_and(|s| s.contains(&ko.index)),
+            })
+            .collect(),
+        Panel::AltRepeat => view
+            .alt_repeat_keys
+            .iter()
+            .map(|ar| SlotItem {
+                index: ar.index,
+                title: alt_repeat_text(ar, &label),
+                empty: !alt_repeat_set(ar),
+                disabled: !enabled_of(SlotKind::AltRepeat, ar.options).unwrap_or(true),
+                changed: dirty_indices.is_some_and(|s| s.contains(&ar.index)),
+            })
+            .collect(),
+    }
+}
+
+/// Hosts the active feature panel (`WorkspacesView`).
+pub struct WorkspacesView {
+    state: Entity<AppState>,
+    #[allow(dead_code)]
+    shell: WeakEntity<Shell>,
+    slots_focus: FocusHandle,
+    editor_focus: FocusHandle,
+    editor_placeholder_focus: FocusHandle,
+    slot_lists: HashMap<Panel, Entity<FeatureSlotList>>,
+    active_slots: HashMap<Panel, usize>,
+    _observe: Subscription,
+}
+
+impl WorkspacesView {
+    /// Creates the feature workspace container.
+    pub fn new(
+        state: Entity<AppState>,
+        shell: WeakEntity<Shell>,
+        slots_focus: FocusHandle,
+        editor_focus: FocusHandle,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut slot_lists = HashMap::new();
+        let mut active_slots = HashMap::new();
+        let this_weak = cx.entity().downgrade();
+
+        for panel in PANELS {
+            let (kind, _, _, _) = panel_meta(panel);
+            let st = state.clone();
+            let sh = shell.clone();
+            let wv = this_weak.clone();
+
+            let hooks = SlotListHooks {
+                on_select: {
+                    let wv = wv.clone();
+                    let sh = sh.clone();
+                    Rc::new(move |index, creating_new, window, cx| {
+                        wv.update(cx, |this, cx| {
+                            this.select_slot(panel, index, cx);
+                            if creating_new {
+                                this.focus_editor(window, cx);
+                            }
+                        })
+                        .ok();
+                        sh.update(cx, |s, cx| {
+                            s.state.update(cx, |st, _| {
+                                st.model.ui.inspector_paths.clear();
+                                st.model.ui.base_target = false;
+                            });
+                            cx.notify();
+                        })
+                        .ok();
+                    })
+                },
+                on_enter: {
+                    let wv = wv.clone();
+                    Rc::new(move |index, window, cx| {
+                        wv.update(cx, |this, cx| {
+                            this.select_slot(panel, index, cx);
+                            this.focus_editor(window, cx);
+                        })
+                        .ok();
+                    })
+                },
+                on_action: {
+                    let st = st.clone();
+                    let sh = sh.clone();
+                    Rc::new(move |action, targets, window, cx| {
+                        Self::run_slot_action(panel, action, &targets, &st, &sh, window, cx);
+                    })
+                },
+                on_swap: {
+                    let sh = sh.clone();
+                    Rc::new(move |a, b, window, cx| {
+                        let (kind, _, _, _) = panel_meta(panel);
+                        let (singular, _) = nouns(kind);
+                        sh.update(cx, |s, cx| {
+                            s.apply_op(
+                                OpDto::SwapFeatureSlots {
+                                    kind: kind.id().into(),
+                                    a,
+                                    b,
+                                },
+                                &format!("Swapped {singular} {a} and {b}"),
+                                window,
+                                cx,
+                            );
+                        })
+                        .ok();
+                    })
+                },
+                on_copy_to: {
+                    let sh = sh.clone();
+                    Rc::new(move |from, to, window, cx| {
+                        let (kind, _, _, _) = panel_meta(panel);
+                        let (singular, _) = nouns(kind);
+                        sh.update(cx, |s, cx| {
+                            s.apply_op(
+                                OpDto::CopyFeatureSlotsTo {
+                                    kind: kind.id().into(),
+                                    from,
+                                    to: to.clone(),
+                                },
+                                &format!(
+                                    "Copied {singular} to slot {}",
+                                    to.first().copied().unwrap_or(0)
+                                ),
+                                window,
+                                cx,
+                            );
+                        })
+                        .ok();
+                    })
+                },
+                on_blocked: {
+                    let sh = sh.clone();
+                    Rc::new(move |msg, window, cx| {
+                        sh.update(cx, |s, cx| {
+                            let fx = s
+                                .state
+                                .update(cx, |st, _| st.model.notify(msg, false, None, "", false));
+                            s.run_effects(fx, window, cx);
+                            s.sync_toast(window, cx);
+                        })
+                        .ok();
+                    })
+                },
+                on_reason: {
+                    let sh = sh.clone();
+                    Rc::new(move |msg, window, cx| {
+                        let text = msg.to_string();
+                        sh.update(cx, |s, cx| {
+                            let fx = s
+                                .state
+                                .update(cx, |st, _| st.model.notify(text, false, None, "", false));
+                            s.run_effects(fx, window, cx);
+                            s.sync_toast(window, cx);
+                        })
+                        .ok();
+                    })
+                },
+                open_menu: {
+                    let sh = sh.clone();
+                    Rc::new(move |at, menu, fallback, window, cx| {
+                        let fb = fallback.clone();
+                        sh.update(cx, |s, cx| {
+                            let spec = OverlaySpec::context_menu(at, menu).fallback_focus(fb);
+                            s.overlays.push(spec, window, cx);
+                        })
+                        .ok();
+                    })
+                },
+            };
+
+            let list = cx.new(|cx| {
+                FeatureSlotList::new(kind, platform_of(PLATFORM), slots_focus.clone(), hooks, cx)
+            });
+            slot_lists.insert(panel, list);
+            active_slots.insert(panel, 0);
+        }
+
+        let _observe = cx.observe(&state, |this, _, cx| {
+            this.sync_from_model(cx);
+            cx.notify();
+        });
+
+        let mut view = Self {
+            state,
+            shell,
+            slots_focus,
+            editor_focus,
+            editor_placeholder_focus: cx.focus_handle(),
+            slot_lists,
+            active_slots,
+            _observe,
+        };
+        view.sync_from_model(cx);
+        view
+    }
+
+    /// Focus handle registered for `RegionId::Slots`.
+    pub fn slots_focus(&self) -> FocusHandle {
+        self.slots_focus.clone()
+    }
+
+    /// Focus handle registered for `RegionId::Editor`.
+    pub fn editor_focus(&self) -> FocusHandle {
+        self.editor_focus.clone()
+    }
+
+    /// Entry focus inside `RegionId::Slots` (active slot cell, else first slot).
+    pub fn slots_entry_focus(&self, panel: Panel, cx: &App) -> Option<FocusHandle> {
+        self.slot_lists
+            .get(&panel)
+            .and_then(|list| list.read(cx).entry_focus())
+    }
+
+    /// Entry focus inside `RegionId::Editor`.
+    pub fn editor_entry_focus(&self) -> Option<FocusHandle> {
+        Some(self.editor_placeholder_focus.clone())
+    }
+
+    /// Moves focus into the current panel's editor.
+    pub fn focus_editor(&self, window: &mut Window, cx: &mut App) {
+        if let Some(h) = self.editor_entry_focus() {
+            window.focus(&h, cx);
+        }
+    }
+
+    /// Selects and focuses slot `index` in `panel`.
+    pub fn focus_slot(
+        &mut self,
+        panel: Panel,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.select_slot(panel, index, cx);
+        if let Some(list) = self.slot_lists.get(&panel) {
+            list.update(cx, |l, cx| {
+                l.set_selected(index, cx);
+                if let Some(h) = l.slot_focus(index) {
+                    window.focus(h, cx);
+                }
+            });
+        }
+    }
+
+    /// Selects every slot in the active panel's list.
+    pub fn select_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let panel = self.state.read(cx).model.ui.panel;
+        if let Some(list) = self.slot_lists.get(&panel) {
+            list.update(cx, |l, cx| l.select_all(window, cx));
+        }
+    }
+
+    /// Active slot index for `panel`.
+    pub fn active_slot(&self, panel: Panel) -> usize {
+        self.active_slots.get(&panel).copied().unwrap_or(0)
+    }
+
+    /// Slot list entity for `panel`.
+    pub fn slot_list(&self, panel: Panel) -> Option<&Entity<FeatureSlotList>> {
+        self.slot_lists.get(&panel)
+    }
+
+    fn select_slot(&mut self, panel: Panel, index: usize, cx: &mut Context<Self>) {
+        self.active_slots.insert(panel, index);
+        cx.notify();
+    }
+
+    fn sync_from_model(&mut self, cx: &mut Context<Self>) {
+        let revealed = self.state.update(cx, |st, _| {
+            let panel = st.model.ui.panel;
+            if panel == Panel::Macros {
+                st.model.take_reveal_macro().map(|i| (panel, i))
+            } else {
+                st.model.take_reveal_slot(panel).map(|i| (panel, i))
+            }
+        });
+        if let Some((panel, index)) = revealed {
+            self.active_slots.insert(panel, index);
+        }
+
+        let (view, clipboard, drafts) = {
+            let model = &self.state.read(cx).model;
+            (
+                model.view().cloned(),
+                model.view().and_then(|v| v.clipboard.clone()),
+                model.has_drafts(),
+            )
+        };
+        for panel in PANELS {
+            let items = build_slot_items(panel, view.as_ref());
+            let selected = self
+                .active_slots
+                .get(&panel)
+                .copied()
+                .unwrap_or(0)
+                .min(items.len().saturating_sub(1));
+            self.active_slots.insert(panel, selected);
+            if let Some(list) = self.slot_lists.get(&panel) {
+                list.update(cx, |l, cx| {
+                    l.sync(items, selected, clipboard.clone(), drafts, cx);
+                });
+            }
+        }
+    }
+
+    fn run_slot_action(
+        panel: Panel,
+        action: SlotMenuId,
+        targets: &[usize],
+        state: &Entity<AppState>,
+        shell: &WeakEntity<Shell>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if targets.is_empty() {
+            return;
+        }
+        let (kind, _, _, _) = panel_meta(panel);
+        let (singular, plural) = nouns(kind);
+        let kind_id = kind.id().to_string();
+        let target_label = if targets.len() == 1 {
+            format!("{singular} {}", targets[0])
+        } else {
+            format!("{} {plural}", targets.len())
+        };
+
+        match action {
+            SlotMenuId::Rename => {
+                let Some(index) = targets.first().copied() else {
+                    return;
+                };
+                let target_cmd = match panel {
+                    Panel::Combos => Command::OpenRename {
+                        kind: "combo",
+                        index,
+                    },
+                    Panel::Macros => Command::OpenRename {
+                        kind: "macro",
+                        index,
+                    },
+                    _ => return,
+                };
+                shell
+                    .update(cx, |s, cx| s.dispatch(target_cmd, window, cx))
+                    .ok();
+            }
+            SlotMenuId::Copy => {
+                shell
+                    .update(cx, |s, cx| {
+                        s.apply_op(
+                            OpDto::CopyFeatureSlots {
+                                kind: kind_id,
+                                indices: targets.to_vec(),
+                            },
+                            &format!("Copied {target_label}"),
+                            window,
+                            cx,
+                        );
+                    })
+                    .ok();
+            }
+            SlotMenuId::Cut | SlotMenuId::Clear => {
+                let used_jump = {
+                    let view = state.read(cx).model.view();
+                    view.and_then(|v| {
+                        targets.iter().find_map(|&idx| {
+                            let uses = uses_of(Some(v), kind, idx);
+                            if uses.is_empty() {
+                                None
+                            } else {
+                                Some((idx, uses_phrase(&uses), first_use_jump(&uses)))
+                            }
+                        })
+                    })
+                };
+                let verb = if action == SlotMenuId::Cut {
+                    "Cut"
+                } else {
+                    "Cleared"
+                };
+                let op = if action == SlotMenuId::Cut {
+                    OpDto::CutFeatureSlots {
+                        kind: kind_id,
+                        indices: targets.to_vec(),
+                    }
+                } else {
+                    OpDto::ClearFeatureSlots {
+                        kind: kind_id,
+                        indices: targets.to_vec(),
+                    }
+                };
+                shell
+                    .update(cx, |s, cx| {
+                        if s.apply_op(op, &format!("{verb} {target_label}"), window, cx)
+                            && let Some((idx, phrase, Some(jump))) = used_jump
+                        {
+                            let fx = s.state.update(cx, |st, _| {
+                                st.model.notify(
+                                    format!("{verb} {singular} {idx} — still used by {phrase}"),
+                                    false,
+                                    Some(ToastAction::Jump {
+                                        label: "Show".into(),
+                                        jump,
+                                    }),
+                                    "",
+                                    false,
+                                )
+                            });
+                            s.run_effects(fx, window, cx);
+                            s.sync_toast(window, cx);
+                        }
+                    })
+                    .ok();
+            }
+            SlotMenuId::Paste => {
+                let resolved = {
+                    let view = state.read(cx).model.view();
+                    let count = build_slot_items(panel, view).len();
+                    let clip_count = view
+                        .and_then(|v| v.clipboard.as_ref())
+                        .map_or(0, |c| c.count);
+                    paste_targets(clip_count, targets, count)
+                };
+                let Ok(indices) = resolved else {
+                    return;
+                };
+                shell
+                    .update(cx, |s, cx| {
+                        s.apply_op(
+                            OpDto::PasteFeatureSlots {
+                                kind: kind_id,
+                                indices,
+                            },
+                            &format!("Pasted {singular}"),
+                            window,
+                            cx,
+                        );
+                    })
+                    .ok();
+            }
+            SlotMenuId::Duplicate => {
+                let (from, to) = {
+                    let list_items = build_slot_items(panel, state.read(cx).model.view());
+                    let cells: Vec<_> = list_items
+                        .iter()
+                        .map(|it| vile_app_core::slot_menu::SlotCell {
+                            index: it.index,
+                            set: !it.empty,
+                            enabled: matches!(kind, SlotKind::KeyOverride | SlotKind::AltRepeat)
+                                .then_some(!it.disabled),
+                        })
+                        .collect();
+                    let set_targets: Vec<usize> = targets
+                        .iter()
+                        .copied()
+                        .filter(|&i| cells.iter().any(|c| c.index == i && c.set))
+                        .collect();
+                    let Some(dest) = duplicate_targets(&cells, &set_targets) else {
+                        return;
+                    };
+                    (set_targets, dest)
+                };
+                if from.is_empty() {
+                    return;
+                }
+                shell
+                    .update(cx, |s, cx| {
+                        s.apply_op(
+                            OpDto::CopyFeatureSlotsTo {
+                                kind: kind_id,
+                                from,
+                                to,
+                            },
+                            &format!("Duplicated {target_label}"),
+                            window,
+                            cx,
+                        );
+                    })
+                    .ok();
+            }
+            SlotMenuId::Toggle => {
+                let items = build_slot_items(panel, state.read(cx).model.view());
+                let any_disabled = targets
+                    .iter()
+                    .any(|idx| items.get(*idx).is_some_and(|it| it.disabled));
+                let done = if any_disabled {
+                    format!("Enabled {target_label}")
+                } else {
+                    format!("Disabled {target_label}")
+                };
+                shell
+                    .update(cx, |s, cx| {
+                        s.apply_op(
+                            OpDto::SetFeatureSlotsEnabled {
+                                kind: kind_id,
+                                indices: targets.to_vec(),
+                                enabled: any_disabled,
+                            },
+                            &done,
+                            window,
+                            cx,
+                        );
+                    })
+                    .ok();
+            }
+            SlotMenuId::Swap => {}
+        }
+    }
+}
+
+impl Render for WorkspacesView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let (c, m) = (&theme.colors, &theme.metrics);
+        let panel = self.state.read(cx).model.ui.panel;
+        let active_index = self.active_slot(panel);
+        let (_, _, heading, lede) = panel_meta(panel);
+        let list = self.slot_lists.get(&panel).cloned();
+
+        let header = div()
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .child(
+                div()
+                    .id("feature-heading")
+                    .role(Role::Heading)
+                    .text_size(m.font_size_lg)
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(c.text)
+                    .child(heading),
+            )
+            .child(
+                div()
+                    .text_size(m.font_size_sm)
+                    .text_color(c.text_muted)
+                    .child(lede),
+            );
+
+        let editor_pane: AnyElement = div()
+            .id("feature-editor")
+            .role(Role::Region)
+            .aria_label(format!("{heading} editor"))
+            .track_focus(&self.editor_focus)
+            .flex_1()
+            .min_w_0()
+            .p(m.space_4)
+            .rounded(m.radius_panel)
+            .border_1()
+            .border_color(c.border)
+            .bg(c.surface)
+            .child(
+                div()
+                    .id("feature-editor-entry")
+                    .track_focus(&self.editor_placeholder_focus)
+                    .text_size(m.font_size_sm)
+                    .text_color(c.text_muted)
+                    .child(format!("{heading} · Slot {active_index}")),
+            )
+            .into_any_element();
+
+        div()
+            .id("feature-workspace")
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .gap(m.space_4)
+            .p(m.space_4)
+            .child(header)
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_row()
+                    .items_start()
+                    .gap(m.space_4)
+                    .child(
+                        div()
+                            .id("feature-slots-scroll")
+                            .track_focus(&self.slots_focus)
+                            .w(px(380.))
+                            .flex_none()
+                            .max_h_full()
+                            .overflow_y_scroll()
+                            .children(list),
+                    )
+                    .child(editor_pane),
+            )
+    }
+}

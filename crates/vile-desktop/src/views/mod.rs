@@ -20,5 +20,6 @@ pub mod shell;
 pub mod shortcuts_sheet;
 pub mod toolbar;
 pub mod unlock_hold;
+pub mod workspaces;
 
 pub use shell::{AppState, Shell};

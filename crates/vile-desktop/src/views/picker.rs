@@ -486,11 +486,15 @@ fn measure(cell: Rc<Cell<Bounds<Pixels>>>, this: WeakEntity<PickerView>) -> impl
 
 impl Render for PickerView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (has_view, target, choosing_base) = {
+        let (hidden, target, choosing_base) = {
             let m = &self.state.read(cx).model;
-            (m.view().is_some(), m.target_label(), m.ui.base_target)
+            (
+                m.view().is_none() || (m.ui.canvas_panel && m.active_feature_path().is_empty()),
+                m.target_label(),
+                m.ui.base_target,
+            )
         };
-        if !has_view {
+        if hidden {
             self.chrome.picker_bar.set(None);
             self.chrome.picker_popup.set(None);
             return div().into_any_element();

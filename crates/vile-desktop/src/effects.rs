@@ -192,9 +192,13 @@ impl Shell {
             Effect::CancelTimer(timer) => self.timers.retain(|(t, _)| *t != timer),
             Effect::Focus(target) => match target {
                 FocusTarget::Region(r) => {
+                    let panel = self.model(cx).ui.panel;
                     let entry = match r {
                         RegionId::Picker => Some(self.picker.read(cx).entry_focus()),
                         RegionId::Inspector => Some(self.inspector.read(cx).entry_focus()),
+                        RegionId::Slots => self.workspaces.read(cx).slots_entry_focus(panel, cx),
+                        RegionId::Editor => self.workspaces.read(cx).editor_entry_focus(),
+                        RegionId::Workspaces => Some(self.active_workspace_focus(cx)),
                         _ => None,
                     };
                     self.regions.focus_region(r, entry.as_ref(), window, cx);
@@ -215,7 +219,12 @@ impl Shell {
                             .ok();
                     });
                 }
-                FocusTarget::Slot { .. } => {}
+                FocusTarget::Slot { panel, index } => {
+                    let workspaces = self.workspaces.clone();
+                    window.defer(cx, move |window, cx| {
+                        workspaces.update(cx, |w, cx| w.focus_slot(panel, index, window, cx));
+                    });
+                }
             },
             Effect::SaveSettings => {
                 let settings = self.model(cx).settings.clone();

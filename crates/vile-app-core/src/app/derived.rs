@@ -131,4 +131,35 @@ impl AppModel {
     pub(super) fn done_triggers(&mut self, out: &mut Vec<Effect>) {
         self.finish_triggers(out);
     }
+
+    /// Board key selection: trigger keys of `ui.combo_editing` while picking triggers on the board,
+    /// otherwise `ui.selection` (`comboSelection` in `App.svelte`).
+    pub fn combo_selection(&self) -> Vec<String> {
+        let Some(combo_index) = self.ui.combo_editing else {
+            return self.ui.selection.clone();
+        };
+        let Some(view) = &self.view else {
+            return self.ui.selection.clone();
+        };
+        let Some(combo) = view.combos.iter().find(|c| c.index == combo_index) else {
+            return self.ui.selection.clone();
+        };
+        let Some(cells) = view.layers.get(self.ui.layer) else {
+            return Vec::new();
+        };
+        let trigger_codes: Vec<u16> = (0..combo.keys.len())
+            .filter_map(|slot| {
+                let code = view
+                    .keycodes
+                    .get(&format!("combo[{combo_index}][{slot}]"))?
+                    .code;
+                (code != 0).then_some(code)
+            })
+            .collect();
+        cells
+            .iter()
+            .filter(|cell| cell.code != 0 && trigger_codes.contains(&cell.code))
+            .map(|cell| cell.id.clone())
+            .collect()
+    }
 }

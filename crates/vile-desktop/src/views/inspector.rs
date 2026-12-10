@@ -776,7 +776,8 @@ impl Render for InspectorView {
         let (hidden, collapsed, saved, selected) = {
             let model = &self.state.read(cx).model;
             (
-                model.ui.canvas_panel || !model.ui.side_visible,
+                (model.ui.canvas_panel && model.active_feature_path().is_empty())
+                    || !model.ui.side_visible,
                 model.settings.inspector_collapsed,
                 model.settings.panel_side,
                 model.ui.selection.len(),

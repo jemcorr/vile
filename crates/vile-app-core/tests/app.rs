@@ -2219,3 +2219,63 @@ fn refresh_picker_relists_devices_when_idle() {
     });
     assert!(m.sheets.picker.as_ref().unwrap().devices.is_some());
 }
+
+#[test]
+fn combo_selection_highlights_trigger_keys_while_editing_triggers() {
+    use vile_session::OpDto;
+
+    let mut m = corne();
+    let trigger_id = m.view().unwrap().layers[0]
+        .iter()
+        .find(|c| c.wire == "KC_Q")
+        .expect("KC_Q on layer 0")
+        .id
+        .clone();
+    let other_id = bound_key(&m).1;
+    m.dispatch(Command::ClickKey {
+        id: other_id.clone(),
+        toggle: false,
+    });
+    assert_eq!(m.combo_selection(), vec![other_id.clone()]);
+
+    m.dispatch(Command::Run(CommandId::PanelCombos));
+    let (ok, _) = m.apply_op(
+        OpDto::SetCombo {
+            index: 0,
+            keys: vec![
+                "KC_Q".into(),
+                "KC_NO".into(),
+                "KC_NO".into(),
+                "KC_NO".into(),
+            ],
+            output: "KC_ESC".into(),
+        },
+        "Combo 0 updated",
+    );
+    assert!(ok);
+    m.dispatch(Command::ToggleTriggers(0));
+    assert_eq!(m.combo_selection(), vec![trigger_id]);
+    m.dispatch(Command::FinishTriggers);
+    assert_eq!(m.combo_selection(), vec![other_id]);
+}
+
+#[test]
+fn take_reveal_slot_and_macro_consume_once() {
+    use vile_app_core::modes::ChangeJump;
+
+    let mut m = corne();
+    m.dispatch(Command::Jump(ChangeJump::Slot {
+        panel: Panel::Combos,
+        index: 3,
+    }));
+    assert_eq!(m.take_reveal_slot(Panel::TapDances), None);
+    assert_eq!(m.take_reveal_slot(Panel::Combos), Some(3));
+    assert_eq!(m.take_reveal_slot(Panel::Combos), None);
+
+    m.dispatch(Command::Jump(ChangeJump::Slot {
+        panel: Panel::Macros,
+        index: 2,
+    }));
+    assert_eq!(m.take_reveal_macro(), Some(2));
+    assert_eq!(m.take_reveal_macro(), None);
+}

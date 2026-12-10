@@ -722,6 +722,34 @@ impl AppModel {
         &self.session
     }
 
+    /// Applies one document operation directly from a feature editor (`apply` in `App.svelte`),
+    /// returning whether it succeeded and the resulting effects.
+    pub fn apply_op(&mut self, op: OpDto, done: &str) -> (bool, Vec<Effect>) {
+        let before = self.menu_snapshot();
+        let mut out = Vec::new();
+        let ok = self.apply(op, done, &mut out);
+        if self.menu_snapshot() != before {
+            out.push(Effect::RefreshMenu);
+        }
+        (ok, out)
+    }
+
+    /// Consumes a one-shot reveal target for `panel`.
+    pub fn take_reveal_slot(&mut self, panel: Panel) -> Option<usize> {
+        let (target, index) = self.ui.reveal_slot?;
+        if target == panel {
+            self.ui.reveal_slot = None;
+            Some(index)
+        } else {
+            None
+        }
+    }
+
+    /// Consumes the one-shot reveal target for the macros editor.
+    pub fn take_reveal_macro(&mut self) -> Option<usize> {
+        self.ui.reveal_macro.take()
+    }
+
     /// The write guard; the apply sheet holds a token from it while a write runs.
     pub fn write_guard(&self) -> &WriteGuard {
         &self.writes
