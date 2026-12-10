@@ -1068,10 +1068,10 @@ pub fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new("right", Right, c),
         KeyBinding::new("shift-left", SelectLeft, c),
         KeyBinding::new("shift-right", SelectRight, c),
-        KeyBinding::new("cmd-a", SelectAll, c),
-        KeyBinding::new("cmd-v", Paste, c),
-        KeyBinding::new("cmd-c", Copy, c),
-        KeyBinding::new("cmd-x", Cut, c),
+        KeyBinding::new(SELECT_ALL_KEY, SelectAll, c),
+        KeyBinding::new(PASTE_KEY, Paste, c),
+        KeyBinding::new(COPY_KEY, Copy, c),
+        KeyBinding::new(CUT_KEY, Cut, c),
         KeyBinding::new("home", Home, c),
         KeyBinding::new("end", End, c),
         KeyBinding::new("ctrl-cmd-space", ShowCharacterPalette, c),
@@ -1083,9 +1083,25 @@ pub fn bindings() -> Vec<KeyBinding> {
 }
 
 #[cfg(target_os = "macos")]
+const SELECT_ALL_KEY: &str = "cmd-a";
+#[cfg(target_os = "macos")]
+const PASTE_KEY: &str = "cmd-v";
+#[cfg(target_os = "macos")]
+const COPY_KEY: &str = "cmd-c";
+#[cfg(target_os = "macos")]
+const CUT_KEY: &str = "cmd-x";
+#[cfg(target_os = "macos")]
 const UNDO_KEY: &str = "cmd-z";
 #[cfg(target_os = "macos")]
 const REDO_KEY: &str = "cmd-shift-z";
+#[cfg(not(target_os = "macos"))]
+const SELECT_ALL_KEY: &str = "ctrl-a";
+#[cfg(not(target_os = "macos"))]
+const PASTE_KEY: &str = "ctrl-v";
+#[cfg(not(target_os = "macos"))]
+const COPY_KEY: &str = "ctrl-c";
+#[cfg(not(target_os = "macos"))]
+const CUT_KEY: &str = "ctrl-x";
 #[cfg(not(target_os = "macos"))]
 const UNDO_KEY: &str = "ctrl-z";
 #[cfg(not(target_os = "macos"))]

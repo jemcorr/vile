@@ -9,6 +9,22 @@ use vile_ui::text_input::{self, TextInput, TextInputEvent};
 
 type Events = Rc<RefCell<Vec<TextInputEvent>>>;
 
+const PASTE: &str = if cfg!(target_os = "macos") {
+    "cmd-v"
+} else {
+    "ctrl-v"
+};
+const UNDO: &str = if cfg!(target_os = "macos") {
+    "cmd-z"
+} else {
+    "ctrl-z"
+};
+const REDO: &str = if cfg!(target_os = "macos") {
+    "cmd-shift-z"
+} else {
+    "ctrl-shift-z"
+};
+
 fn setup(
     cx: &mut TestAppContext,
     build: impl FnOnce(TextInput) -> TextInput + 'static,
@@ -73,7 +89,7 @@ fn enter_submits_and_escape_cancels(cx: &mut TestAppContext) {
 fn max_length_truncates_paste(cx: &mut TestAppContext) {
     let (input, events, cx) = setup(cx, |i| i.max_len(5));
     cx.write_to_clipboard(gpui::ClipboardItem::new_string("abcdefgh".into()));
-    cx.simulate_keystrokes("cmd-v");
+    cx.simulate_keystrokes(PASTE);
     assert_eq!(text(&input, cx), "abcde");
     events.borrow_mut().clear();
     type_str(&input, cx, "x");
@@ -114,9 +130,9 @@ fn out_of_range_and_reversed_ranges_do_not_panic(cx: &mut TestAppContext) {
 fn undo_and_redo_typing_run(cx: &mut TestAppContext) {
     let (input, _events, cx) = setup(cx, |i| i);
     type_str(&input, cx, "abc");
-    cx.simulate_keystrokes("cmd-z");
+    cx.simulate_keystrokes(UNDO);
     assert_eq!(text(&input, cx), "");
-    cx.simulate_keystrokes("cmd-shift-z");
+    cx.simulate_keystrokes(REDO);
     assert_eq!(text(&input, cx), "abc");
 }
 
@@ -131,8 +147,8 @@ fn ime_composition_is_one_undo_step(cx: &mut TestAppContext) {
         i.replace_text_in_range(m, "日本", w, cx);
     });
     assert_eq!(text(&input, cx), "a日本");
-    cx.simulate_keystrokes("cmd-z");
+    cx.simulate_keystrokes(UNDO);
     assert_eq!(text(&input, cx), "a");
-    cx.simulate_keystrokes("cmd-z");
+    cx.simulate_keystrokes(UNDO);
     assert_eq!(text(&input, cx), "");
 }
