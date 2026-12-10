@@ -1,0 +1,281 @@
+//! Combo editor: four triggers, output key, board trigger-picking toggle, rename button, and
+//! trigger mini board (`ComboEditor.svelte`).
+
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use gpui::{
+    AnyElement, App, FocusHandle, IntoElement, ParentElement, Styled, WeakEntity, Window, div,
+    prelude::*, px,
+};
+use vile_app_core::app::{AppModel, Command};
+use vile_app_core::slots::combo_board;
+use vile_session::dto::ViewModel;
+use vile_ui::controls::{Button, ButtonVariant};
+use vile_ui::theme::ActiveTheme;
+
+use super::field::{FieldProps, diff_has_field, render_field};
+use super::mini_board::{MiniBoardProps, render_mini_board};
+use crate::views::Shell;
+
+/// Field paths used by the combo editor for slot `index`.
+pub fn combo_field_paths(index: usize) -> Vec<String> {
+    (0..5)
+        .map(|slot| format!("combo[{index}][{slot}]"))
+        .collect()
+}
+
+/// Renders the editor for combo slot `index`.
+#[allow(clippy::too_many_arguments)]
+pub fn render_combo_editor(
+    handles: &HashMap<String, FocusHandle>,
+    model: &AppModel,
+    shell: &WeakEntity<Shell>,
+    index: usize,
+    window: &Window,
+    cx: &App,
+) -> AnyElement {
+    let view: Option<&ViewModel> = model.view();
+    let theme = cx.theme().clone();
+    let (c, m) = (&theme.colors, &theme.metrics);
+    let name = view
+        .and_then(|v| v.names.combos.get(&index))
+        .filter(|n| !n.is_empty())
+        .cloned();
+    let picking_this = model.ui.combo_editing == Some(index);
+
+    let rename_btn = {
+        let sh = shell.clone();
+        Button::new(
+            "combo-rename",
+            if name.is_some() {
+                "Rename combo"
+            } else {
+                "Name combo"
+            },
+        )
+        .variant(ButtonVariant::Ghost)
+        .on_click(move |_, window, cx| {
+            sh.update(cx, |s, cx| {
+                s.dispatch(
+                    Command::OpenRename {
+                        kind: "combo",
+                        index,
+                    },
+                    window,
+                    cx,
+                );
+            })
+            .ok();
+        })
+    };
+
+    let triggers_btn = {
+        let sh = shell.clone();
+        Button::new(
+            "combo-pick-triggers",
+            if picking_this {
+                "Finish picking"
+            } else {
+                "Choose triggers on board"
+            },
+        )
+        .variant(if picking_this {
+            ButtonVariant::Primary
+        } else {
+            ButtonVariant::Secondary
+        })
+        .on_click(move |_, window, cx| {
+            sh.update(cx, |s, cx| {
+                s.dispatch(Command::ToggleTriggers(index), window, cx);
+            })
+            .ok();
+        })
+    };
+
+    let heading = match &name {
+        Some(n) => format!("Combo {index} · {n}"),
+        None => format!("Combo {index}"),
+    };
+
+    let mut triggers_row = div().flex().flex_row().flex_wrap().gap(m.space_3);
+    for slot in 0..4 {
+        let path = format!("combo[{index}][{slot}]");
+        let handle = handles
+            .get(&path)
+            .cloned()
+            .expect("pre-allocated field handle");
+        let props = field_props_for(
+            format!("combo-{index}-trigger-{slot}"),
+            path,
+            Some(format!("Trigger {}", slot + 1)),
+            format!("Combo {index} trigger {}", slot + 1),
+            view,
+            model,
+            shell,
+            handle,
+        );
+        triggers_row = triggers_row.child(render_field(props, window, cx));
+    }
+
+    let output_path = format!("combo[{index}][4]");
+    let output_handle = handles
+        .get(&output_path)
+        .cloned()
+        .expect("pre-allocated field handle");
+    let output_field = render_field(
+        field_props_for(
+            format!("combo-{index}-output"),
+            output_path,
+            Some("Output".into()),
+            format!("Combo {index} output"),
+            view,
+            model,
+            shell,
+            output_handle,
+        ),
+        window,
+        cx,
+    );
+
+    let mini = {
+        let data = combo_board(view, index);
+        let board = view.and_then(|v| v.board.as_ref());
+        render_mini_board(
+            MiniBoardProps {
+                id_prefix: "combo-mini-board",
+                view,
+                board,
+                data: &data,
+                layers: &[],
+                on_layer: Rc::new(|_, _, _| {}),
+            },
+            cx,
+        )
+    };
+
+    let top = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap(m.space_3)
+        .child(
+            div()
+                .text_size(m.font_size_md)
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(c.text)
+                .child(heading),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(m.space_2)
+                .child(
+                    div()
+                        .debug_selector(|| "combo-rename".into())
+                        .child(rename_btn),
+                )
+                .child(
+                    div()
+                        .debug_selector(|| "combo-pick-triggers".into())
+                        .child(triggers_btn),
+                ),
+        );
+
+    div()
+        .id("combo-editor")
+        .debug_selector(|| "combo-editor".into())
+        .flex()
+        .flex_col()
+        .gap(m.space_4)
+        .child(top)
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(m.space_2)
+                .child(
+                    div()
+                        .text_size(m.font_size_xs)
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(c.text_muted)
+                        .child("Trigger keys"),
+                )
+                .child(triggers_row),
+        )
+        .child(output_field)
+        .child(div().pt(px(4.)).child(mini))
+        .into_any_element()
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn field_props_for(
+    id: String,
+    path: String,
+    label: Option<String>,
+    aria_label: String,
+    view: Option<&ViewModel>,
+    model: &AppModel,
+    shell: &WeakEntity<Shell>,
+    focus_handle: FocusHandle,
+) -> FieldProps {
+    let key = view.and_then(|v| v.keycodes.get(&path)).cloned();
+    let active = model.field_active(&path);
+    let changed = diff_has_field(view, &path);
+
+    let sel_shell = shell.clone();
+    let sel_path = path.clone();
+    let edit_shell = shell.clone();
+    let edit_path = path.clone();
+    let clr_shell = shell.clone();
+    let clr_path = path.clone();
+    let drop_shell = shell.clone();
+    let drop_path = path.clone();
+
+    FieldProps {
+        id,
+        path,
+        label,
+        aria_label,
+        key,
+        active,
+        changed,
+        hint: None,
+        focus_handle,
+        on_select: Rc::new(move |window, cx| {
+            sel_shell
+                .update(cx, |s, cx| {
+                    s.dispatch(Command::SelectField(sel_path.clone()), window, cx);
+                })
+                .ok();
+        }),
+        on_edit: Rc::new(move |window, cx| {
+            edit_shell
+                .update(cx, |s, cx| {
+                    s.dispatch(Command::EditField(edit_path.clone()), window, cx);
+                })
+                .ok();
+        }),
+        on_clear: Rc::new(move |window, cx| {
+            clr_shell
+                .update(cx, |s, cx| {
+                    s.dispatch(Command::ClearField(clr_path.clone()), window, cx);
+                })
+                .ok();
+        }),
+        on_drop_wire: Rc::new(move |wire, window, cx| {
+            drop_shell
+                .update(cx, |s, cx| {
+                    let kv = s.model(cx).session().keycode_view(&wire).ok();
+                    s.dispatch(Command::SelectField(drop_path.clone()), window, cx);
+                    if let Some(key) = kv {
+                        s.dispatch(Command::Assign(key), window, cx);
+                    }
+                })
+                .ok();
+        }),
+    }
+}

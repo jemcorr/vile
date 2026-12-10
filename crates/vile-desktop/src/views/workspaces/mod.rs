@@ -1,8 +1,11 @@
 //! Feature workspaces (`Panel::Combos`, `Macros`, `TapDances`, `KeyOverrides`, `AltRepeat`):
 //! two-column slot list on the left, dedicated slot editor on the right.
 
+pub mod combo;
 pub mod field;
+pub mod mini_board;
 pub mod slot_list;
+pub mod slot_uses;
 
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -152,11 +155,11 @@ pub fn build_slot_items(panel: Panel, view: Option<&ViewModel>) -> Vec<SlotItem>
 /// Hosts the active feature panel (`WorkspacesView`).
 pub struct WorkspacesView {
     state: Entity<AppState>,
-    #[allow(dead_code)]
     shell: WeakEntity<Shell>,
     slots_focus: FocusHandle,
     editor_focus: FocusHandle,
     editor_placeholder_focus: FocusHandle,
+    field_focuses: HashMap<String, FocusHandle>,
     slot_lists: HashMap<Panel, Entity<FeatureSlotList>>,
     active_slots: HashMap<Panel, usize>,
     _observe: Subscription,
@@ -321,6 +324,7 @@ impl WorkspacesView {
             slots_focus,
             editor_focus,
             editor_placeholder_focus: cx.focus_handle(),
+            field_focuses: HashMap::new(),
             slot_lists,
             active_slots,
             _observe,
@@ -346,14 +350,35 @@ impl WorkspacesView {
             .and_then(|list| list.read(cx).entry_focus())
     }
 
+    /// Ensures focus handles exist for every field path in `paths`.
+    pub fn ensure_field_handles(&mut self, paths: &[String], cx: &mut Context<Self>) {
+        for p in paths {
+            self.field_focuses
+                .entry(p.clone())
+                .or_insert_with(|| cx.focus_handle());
+        }
+    }
+
     /// Entry focus inside `RegionId::Editor`.
-    pub fn editor_entry_focus(&self) -> Option<FocusHandle> {
-        Some(self.editor_placeholder_focus.clone())
+    pub fn editor_entry_focus(&self, cx: &App) -> Option<FocusHandle> {
+        let model = &self.state.read(cx).model;
+        let panel = model.ui.panel;
+        let idx = self.active_slot(panel);
+        let first_path = match panel {
+            Panel::Combos => Some(format!("combo[{idx}][0]")),
+            Panel::TapDances => Some(format!("tap_dance[{idx}][0]")),
+            Panel::KeyOverrides => Some(format!("key_override[{idx}].trigger")),
+            Panel::AltRepeat => Some(format!("alt_repeat_key[{idx}].keycode")),
+            Panel::Macros => None,
+        };
+        first_path
+            .and_then(|p| self.field_focuses.get(&p).cloned())
+            .or_else(|| Some(self.editor_placeholder_focus.clone()))
     }
 
     /// Moves focus into the current panel's editor.
     pub fn focus_editor(&self, window: &mut Window, cx: &mut App) {
-        if let Some(h) = self.editor_entry_focus() {
+        if let Some(h) = self.editor_entry_focus(cx) {
             window.focus(&h, cx);
         }
     }
@@ -645,10 +670,13 @@ impl WorkspacesView {
 
 impl Render for WorkspacesView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let (c, m) = (&theme.colors, &theme.metrics);
         let panel = self.state.read(cx).model.ui.panel;
         let active_index = self.active_slot(panel);
+        if panel == Panel::Combos {
+            self.ensure_field_handles(&combo::combo_field_paths(active_index), cx);
+        }
+        let theme = cx.theme().clone();
+        let (c, m) = (&theme.colors, &theme.metrics);
         let (_, _, heading, lede) = panel_meta(panel);
         let list = self.slot_lists.get(&panel).cloned();
 
@@ -672,6 +700,27 @@ impl Render for WorkspacesView {
                     .child(lede),
             );
 
+        let editor_content: AnyElement = match panel {
+            Panel::Combos => {
+                let model = &self.state.read(cx).model;
+                combo::render_combo_editor(
+                    &self.field_focuses,
+                    model,
+                    &self.shell,
+                    active_index,
+                    _window,
+                    cx,
+                )
+            }
+            _ => div()
+                .id("feature-editor-entry")
+                .track_focus(&self.editor_placeholder_focus)
+                .text_size(m.font_size_sm)
+                .text_color(c.text_muted)
+                .child(format!("{heading} · Slot {active_index}"))
+                .into_any_element(),
+        };
+
         let editor_pane: AnyElement = div()
             .id("feature-editor")
             .role(Role::Region)
@@ -684,14 +733,7 @@ impl Render for WorkspacesView {
             .border_1()
             .border_color(c.border)
             .bg(c.surface)
-            .child(
-                div()
-                    .id("feature-editor-entry")
-                    .track_focus(&self.editor_placeholder_focus)
-                    .text_size(m.font_size_sm)
-                    .text_color(c.text_muted)
-                    .child(format!("{heading} · Slot {active_index}")),
-            )
+            .child(editor_content)
             .into_any_element();
 
         div()

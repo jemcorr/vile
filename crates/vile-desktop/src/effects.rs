@@ -197,7 +197,7 @@ impl Shell {
                         RegionId::Picker => Some(self.picker.read(cx).entry_focus()),
                         RegionId::Inspector => Some(self.inspector.read(cx).entry_focus()),
                         RegionId::Slots => self.workspaces.read(cx).slots_entry_focus(panel, cx),
-                        RegionId::Editor => self.workspaces.read(cx).editor_entry_focus(),
+                        RegionId::Editor => self.workspaces.read(cx).editor_entry_focus(cx),
                         RegionId::Workspaces => Some(self.active_workspace_focus(cx)),
                         _ => None,
                     };

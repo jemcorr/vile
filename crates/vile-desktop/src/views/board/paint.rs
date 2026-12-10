@@ -9,6 +9,7 @@ use gpui::{
 use vile_app_core::app::AppModel;
 use vile_app_core::geometry::{self, Box as VBox, FitCap, Point, Size, fit_scale};
 use vile_app_core::settings::BoardView;
+use vile_app_core::slots::ComboOverlay;
 use vile_session::dto::BoardKeyDto;
 use vile_ui::theme::ThemeColors;
 
@@ -142,6 +143,7 @@ pub struct KeyPaint {
 /// Every key of the current layer.
 pub fn keys(model: &AppModel, keys: &[BoardKeyDto]) -> Vec<KeyPaint> {
     let cells = model.view().and_then(|v| v.layers.get(model.ui.layer));
+    let selection = model.combo_selection();
     keys.iter()
         .map(|key| {
             let cell = cells.and_then(|c| c.iter().find(|c| c.id == key.id));
@@ -160,7 +162,7 @@ pub fn keys(model: &AppModel, keys: &[BoardKeyDto]) -> Vec<KeyPaint> {
                 caption: model.key_caption(&key.id),
                 kind,
                 changed: cell.is_some_and(|c| c.changed),
-                selected: model.ui.selection.contains(&key.id),
+                selected: selection.contains(&key.id),
                 cursor: model.ui.cursor == key.id,
             }
         })
@@ -214,6 +216,8 @@ pub struct Scene {
     pub drop: Option<String>,
     /// The marquee corners in key units.
     pub marquee: Option<(Point, Point)>,
+    /// Combo overlays enabled for the current layer.
+    pub combo_overlays: Vec<ComboOverlay>,
 }
 
 fn rot(key: &BoardKeyDto, p: Point) -> Point {
@@ -399,6 +403,33 @@ impl Scene {
                     c.changed_marker,
                     BorderStyle::Solid,
                 ));
+            }
+        }
+        if !self.combo_overlays.is_empty() {
+            let mut line_color = c.accent;
+            line_color.a *= 0.65;
+            for ov in &self.combo_overlays {
+                let center = self.gp(o, Point { x: ov.cx, y: ov.cy });
+                for id in &ov.key_ids {
+                    if let Some(k) = self.keys.iter().find(|kp| &kp.key.id == id) {
+                        let key_center = self.gp(
+                            o,
+                            rot(
+                                &k.key,
+                                Point {
+                                    x: k.key.x + k.key.w / 2.0,
+                                    y: k.key.y + k.key.h / 2.0,
+                                },
+                            ),
+                        );
+                        let mut b = PathBuilder::stroke(px((1.75 * s).max(1.25)));
+                        b.move_to(key_center);
+                        b.line_to(center);
+                        if let Ok(path) = b.build() {
+                            window.paint_path(path, line_color);
+                        }
+                    }
+                }
             }
         }
         if let Some((a, b)) = self.marquee {

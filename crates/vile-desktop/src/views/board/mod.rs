@@ -671,6 +671,17 @@ impl Render for BoardView {
                     .h(px(h as f32))
             })
             .collect();
+        let overlays = {
+            let model = &self.state.read(cx).model;
+            if model.ui.show_combos
+                && let Some(v) = model.view()
+                && let Some(cells) = v.layers.get(model.ui.layer)
+            {
+                vile_app_core::slots::combo_overlays(&v.combos, cells, &board_keys)
+            } else {
+                Vec::new()
+            }
+        };
         let scene = Scene {
             keys,
             view,
@@ -678,6 +689,7 @@ impl Render for BoardView {
             focused: self.focus.is_focused(window),
             drop: self.drop.clone(),
             marquee: self.gesture.as_ref().and_then(Gesture::marquee),
+            combo_overlays: overlays.clone(),
         };
         let area = self.area.clone();
         let this = cx.entity().downgrade();
@@ -749,6 +761,74 @@ impl Render for BoardView {
         };
         let c = cx.theme().colors.clone();
         let m = cx.theme().metrics.clone();
+        let combo_editing = self.state.read(cx).model.ui.combo_editing;
+        let overlay_pills: Vec<_> = overlays
+            .iter()
+            .map(|ov| {
+                let pt = view.to_px(Point { x: ov.cx, y: ov.cy });
+                let label = if ov.label.is_empty() {
+                    format!("Combo {}", ov.index)
+                } else {
+                    ov.label.replace('\n', " ")
+                };
+                let index = ov.index;
+                div()
+                    .id(("combo-overlay", index))
+                    .debug_selector(move || format!("combo-overlay-{index}"))
+                    .absolute()
+                    .left(px(pt.x as f32))
+                    .top(px(pt.y as f32))
+                    .ml(px(-22.))
+                    .mt(px(-10.))
+                    .px(px(6.))
+                    .py(px(2.))
+                    .rounded(px(99.))
+                    .border_1()
+                    .border_color(c.accent)
+                    .bg(c.surface_raised)
+                    .text_size(m.font_size_xxs)
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_color(c.text)
+                    .shadow_sm()
+                    .child(label)
+            })
+            .collect();
+        let sh_done = self.shell.clone();
+        let combo_banner = combo_editing.map(|idx| {
+            div()
+                .id("combo-editing-banner")
+                .debug_selector(|| "combo-editing-banner".into())
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(m.space_3)
+                .px(m.space_3)
+                .py(m.space_2)
+                .rounded(m.radius_control)
+                .border_1()
+                .border_color(c.accent)
+                .bg(c.surface_raised)
+                .child(
+                    div()
+                        .text_size(m.font_size_sm)
+                        .text_color(c.text)
+                        .child(format!(
+                            "Editing combo {idx} triggers — click keys on the board to add or remove."
+                        )),
+                )
+                .child(
+                    div().debug_selector(|| "combo-editing-done".into()).child(
+                        Button::new("combo-editing-done", "Done")
+                            .variant(ButtonVariant::Primary)
+                            .on_click(move |_, window, cx| {
+                                sh_done
+                                    .update(cx, |s, cx| s.dispatch(Command::FinishTriggers, window, cx))
+                                    .ok();
+                            }),
+                    ),
+                )
+        });
         let toggle_key = if cfg!(target_os = "macos") {
             "⌘"
         } else {
@@ -922,6 +1002,7 @@ impl Render for BoardView {
             .flex_col()
             .gap_3()
             .child(self.layer_bar.clone())
+            .children(combo_banner)
             .child(
                 div()
                     .id("board-canvas")
@@ -937,7 +1018,8 @@ impl Render for BoardView {
                     .on_pinch(cx.listener(Self::pinch))
                     .overflow_hidden()
                     .child(painter)
-                    .children(markers),
+                    .children(markers)
+                    .children(overlay_pills),
             )
             .child(caption)
     }
