@@ -31,6 +31,9 @@ jobs:
           echo "VERSION=$version" >> "$GITHUB_ENV"
 
       - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.1
+          components: clippy
       - uses: swatinem/rust-cache@v2.9.3
 
       - run: cargo test --workspace
@@ -152,6 +155,9 @@ jobs:
             patchelf
 
       - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.1
+          components: clippy
       - uses: swatinem/rust-cache@v2.9.3
 
       - run: cargo test --workspace
@@ -260,6 +266,9 @@ jobs:
             xvfb
 
       - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.1
+          components: clippy
       - uses: swatinem/rust-cache@v2.9.3
 
       - name: Check the updater signing key is set

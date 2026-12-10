@@ -43,6 +43,9 @@ jobs:
             patchelf
 
       - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.1
+          components: rustfmt, clippy
 
       - uses: swatinem/rust-cache@v2.9.3
 
@@ -72,6 +75,9 @@ jobs:
           sudo apt-get install -y libudev-dev "linux-modules-extra-$(uname -r)" || sudo apt-get install -y libudev-dev
 
       - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.1
+          components: rustfmt, clippy
 
       - uses: swatinem/rust-cache@v2.9.3
 
@@ -109,6 +115,9 @@ jobs:
       - run: tools/fetch-vial-qmk.sh
 
       - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.1
+          components: rustfmt, clippy
 
       - uses: swatinem/rust-cache@v2.9.3
 
