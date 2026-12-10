@@ -26,8 +26,8 @@ use vile_app_core::registry::platform_of;
 use vile_app_core::slot_menu::{SlotMenuId, duplicate_targets, nouns, paste_targets};
 use vile_app_core::slots::{
     SlotKind, alt_repeat_set, alt_repeat_text, combo_set, combo_text, current_labels, enabled_of,
-    first_use_jump, key_override_set, key_override_text, macro_set, macro_text, tap_dance_set,
-    tap_dance_text, uses_of, uses_phrase,
+    first_use_jump, flat, key_override_set, key_override_text, macro_set, macro_text,
+    tap_dance_set, tap_dance_text, uses_of, uses_phrase,
 };
 use vile_session::dto::{OpDto, ViewModel};
 use vile_ui::overlay::OverlaySpec;
@@ -99,7 +99,7 @@ pub fn build_slot_items(panel: Panel, view: Option<&ViewModel>) -> Vec<SlotItem>
                 let name = view.names.combos.get(&c.index).map(String::as_str);
                 SlotItem {
                     index: c.index,
-                    title: combo_text(c, &label, name),
+                    title: flat(&combo_text(c, &label, name)),
                     empty: !combo_set(c),
                     disabled: false,
                     changed: dirty_indices.is_some_and(|s| s.contains(&c.index)),
@@ -113,7 +113,7 @@ pub fn build_slot_items(panel: Panel, view: Option<&ViewModel>) -> Vec<SlotItem>
                 let name = view.names.macros.get(&m.index).map(String::as_str);
                 SlotItem {
                     index: m.index,
-                    title: macro_text(m, &label, name),
+                    title: flat(&macro_text(m, &label, name)),
                     empty: !macro_set(m),
                     disabled: false,
                     changed: dirty_indices.is_some_and(|s| s.contains(&m.index)),
@@ -125,7 +125,7 @@ pub fn build_slot_items(panel: Panel, view: Option<&ViewModel>) -> Vec<SlotItem>
             .iter()
             .map(|td| SlotItem {
                 index: td.index,
-                title: tap_dance_text(td, &label, true),
+                title: flat(&tap_dance_text(td, &label, true)),
                 empty: !tap_dance_set(td),
                 disabled: false,
                 changed: dirty_indices.is_some_and(|s| s.contains(&td.index)),
@@ -136,7 +136,7 @@ pub fn build_slot_items(panel: Panel, view: Option<&ViewModel>) -> Vec<SlotItem>
             .iter()
             .map(|ko| SlotItem {
                 index: ko.index,
-                title: key_override_text(ko, &label),
+                title: flat(&key_override_text(ko, &label)),
                 empty: !key_override_set(ko),
                 disabled: !enabled_of(SlotKind::KeyOverride, ko.options).unwrap_or(true),
                 changed: dirty_indices.is_some_and(|s| s.contains(&ko.index)),
@@ -147,7 +147,7 @@ pub fn build_slot_items(panel: Panel, view: Option<&ViewModel>) -> Vec<SlotItem>
             .iter()
             .map(|ar| SlotItem {
                 index: ar.index,
-                title: alt_repeat_text(ar, &label),
+                title: flat(&alt_repeat_text(ar, &label)),
                 empty: !alt_repeat_set(ar),
                 disabled: !enabled_of(SlotKind::AltRepeat, ar.options).unwrap_or(true),
                 changed: dirty_indices.is_some_and(|s| s.contains(&ar.index)),

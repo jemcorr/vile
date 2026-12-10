@@ -203,7 +203,7 @@ pub fn render_field(props: FieldProps, _window: &Window, cx: &App) -> AnyElement
         );
     }
 
-    let mut wrapper = div().flex().flex_col().gap(px(4.));
+    let mut wrapper = div().flex().flex_col().items_start().gap(px(4.));
     if let Some(label) = props.label {
         wrapper = wrapper.child(
             div()

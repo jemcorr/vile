@@ -148,6 +148,7 @@ pub fn write(dir: &Path) {
     changes_shot(&mut cx, dir);
     shortcuts_shot(&mut cx, dir);
     apply_shots(&mut cx, dir);
+    p5_shots(&mut cx, dir);
     let mut zoomed = model();
     zoomed.dispatch(vile_app_core::app::Command::SetBoardZoom(
         vile_app_core::settings::BoardZoom::Scale(2.5),
@@ -649,4 +650,45 @@ fn apply_shots(cx: &mut VisualTestAppContext, dir: &Path) {
     cx.update_window(any, |_, window, _| window.remove_window())
         .expect("close window");
     cx.run_until_parked();
+}
+
+/// Captures dark-theme P5 screenshots: combos, macros, key overrides, and board combo overlays.
+fn p5_shots(cx: &mut VisualTestAppContext, dir: &Path) {
+    use vile_app_core::app::Command;
+    use vile_app_core::registry::CommandId;
+    use vile_session::dto::OpDto;
+
+    cx.update(|cx| vile_ui::theme::set_mode(cx, vile_ui::theme::ThemeMode::Dark));
+
+    let mut combos = model();
+    combos.apply_op(
+        OpDto::SetCombo {
+            index: 0,
+            keys: vec!["KC_Q".into(), "KC_W".into(), "KC_NO".into(), "KC_NO".into()],
+            output: "KC_ESC".into(),
+        },
+        "Combo 0 updated",
+    );
+    combos.dispatch(Command::Run(CommandId::PanelCombos));
+    shoot(cx, combos, &dir.join("workspace-combos-dark.png"));
+
+    let mut macros = model();
+    macros.dispatch(Command::Run(CommandId::PanelMacros));
+    shoot(cx, macros, &dir.join("workspace-macros-dark.png"));
+
+    let mut overrides = model();
+    overrides.dispatch(Command::Run(CommandId::PanelKeyOverrides));
+    shoot(cx, overrides, &dir.join("workspace-overrides-dark.png"));
+
+    let mut overlays = model();
+    overlays.apply_op(
+        OpDto::SetCombo {
+            index: 0,
+            keys: vec!["KC_Q".into(), "KC_W".into(), "KC_NO".into(), "KC_NO".into()],
+            output: "KC_ESC".into(),
+        },
+        "Combo 0 updated",
+    );
+    overlays.dispatch(Command::Run(CommandId::ToggleComboOverlay));
+    shoot(cx, overlays, &dir.join("board-combo-overlays-dark.png"));
 }

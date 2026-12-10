@@ -895,3 +895,92 @@ fn e2e_7_journals_list_after_write_and_trash_one(cx: &mut TestAppContext) {
     assert!(trash_dir.join(&created_name).is_dir());
     assert!(cx.debug_bounds("journals-empty").is_some());
 }
+
+/// Scenario 8: Combo triggers picked on the board + output assignment write to the simulator
+/// keyboard and read back identically into a fresh window.
+#[gpui::test]
+fn e2e_8_combo_board_triggers_write_and_readback(cx: &mut TestAppContext) {
+    let _guard = lock_rig();
+    let doc = load_doc("corne.vil");
+    let kb = make_keyboard("corne-owner", Some(&doc));
+    configure_rig(vec![("sim:0".into(), kb.clone())], None, None);
+
+    let (shell_entity, cx) = mount(
+        cx,
+        Some(fixture_copy("e2e8", "corne.vil")),
+        temp_dir("journals-e2e8"),
+        true,
+    );
+    wait_model(&shell_entity, cx, |m| {
+        !m.busy() && m.view().is_some_and(|v| v.board.is_some())
+    });
+
+    dispatch(&shell_entity, cx, Command::Run(CommandId::PanelCombos));
+    dispatch(&shell_entity, cx, Command::ToggleTriggers(0));
+
+    let (q_id, w_id) = shell_entity.read_with(cx, |s, cx| {
+        let l0 = &s.model(cx).view().unwrap().layers[0];
+        (
+            l0.iter().find(|c| c.wire == "KC_Q").unwrap().id.clone(),
+            l0.iter().find(|c| c.wire == "KC_W").unwrap().id.clone(),
+        )
+    });
+    dispatch(
+        &shell_entity,
+        cx,
+        Command::ClickKey {
+            id: q_id,
+            toggle: false,
+        },
+    );
+    dispatch(
+        &shell_entity,
+        cx,
+        Command::ClickKey {
+            id: w_id,
+            toggle: false,
+        },
+    );
+    dispatch(&shell_entity, cx, Command::FinishTriggers);
+
+    dispatch(
+        &shell_entity,
+        cx,
+        Command::SelectField("combo[0][4]".into()),
+    );
+    let esc = shell_entity.read_with(cx, |s, cx| {
+        s.model(cx).session().keycode_view("KC_ESC").unwrap()
+    });
+    dispatch(&shell_entity, cx, Command::Assign(esc.clone()));
+
+    open_apply_via_write_command(&shell_entity, cx);
+    click_selector(cx, "apply-approve");
+    wait_apply(&shell_entity, cx, |sh| {
+        matches!(sh.phase(), ApplyPhase::Done(_))
+    });
+    click_selector(cx, "apply-done-button");
+    wait_model(&shell_entity, cx, |m| {
+        !m.busy() && m.sheets.applying.is_none()
+    });
+
+    // Read back from the simulator keyboard into the UI (discarding unsaved file dirty flag
+    // since changes were written to the keyboard) and verify the combo persisted.
+    dispatch(&shell_entity, cx, Command::Run(CommandId::OpenKeyboard));
+    dispatch(&shell_entity, cx, Command::UnsavedDiscard);
+    wait_model(&shell_entity, cx, |m| {
+        m.sheets
+            .picker
+            .as_ref()
+            .is_some_and(|p| p.devices.is_some())
+    });
+    click_selector(cx, "keyboard-picker-pick-0");
+    wait_model(&shell_entity, cx, |m| {
+        !m.busy() && m.sheets.picker.is_none()
+    });
+    shell_entity.read_with(cx, |s, cx| {
+        let combo0 = &s.model(cx).view().unwrap().combos[0];
+        assert!(combo0.keys.iter().any(|k| k == "KC_Q"));
+        assert!(combo0.keys.iter().any(|k| k == "KC_W"));
+        assert_eq!(combo0.output, esc.wire);
+    });
+}
