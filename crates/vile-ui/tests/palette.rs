@@ -394,3 +394,39 @@ fn open_palette_disabled_enter_keeps_the_overlay_open(cx: &mut TestAppContext) {
     assert!(stack.contains(id));
     assert!(!log.borrow().iter().any(|l| l.starts_with("run")));
 }
+
+#[gpui::test]
+fn clicking_disabled_and_enabled_rows_works_without_reentrancy_panic(cx: &mut TestAppContext) {
+    let (stack, id, palette, log, cx) = open(cx);
+    cx.simulate_input("beta");
+    cx.run_until_parked();
+    let panel = cx.debug_bounds("overlay-panel").expect("panel");
+    let x = panel.center().x;
+    // Step down the panel until clicking hits the disabled row ("beta") and shows its notice.
+    let mut y = panel.top() + gpui::px(20.);
+    while palette.read_with(cx, |p, _| p.notice().is_none()) && y < panel.bottom() {
+        cx.simulate_click(gpui::point(x, y), gpui::Modifiers::default());
+        cx.run_until_parked();
+        y += gpui::px(8.);
+    }
+    palette.read_with(cx, |p, _| {
+        assert_eq!(p.notice().map(|s| s.as_ref()), Some("Open a layout first"));
+        assert_eq!(p.active(), Some(0));
+    });
+    assert!(stack.contains(id));
+    assert!(!log.borrow().iter().any(|l| l.starts_with("run")));
+
+    // Filter to "alpine" and click the enabled row: runs it and closes the overlay.
+    cx.simulate_keystrokes("backspace backspace backspace backspace");
+    cx.simulate_input("alpi");
+    cx.run_until_parked();
+    let panel = cx.debug_bounds("overlay-panel").expect("panel");
+    let mut y = panel.top() + gpui::px(20.);
+    while stack.contains(id) && y < panel.bottom() {
+        cx.simulate_click(gpui::point(x, y), gpui::Modifiers::default());
+        cx.run_until_parked();
+        y += gpui::px(8.);
+    }
+    assert!(!stack.contains(id));
+    assert!(log.borrow().iter().any(|l| l == "run alpine None"));
+}

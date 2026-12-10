@@ -213,7 +213,7 @@ impl Core {
         focused: bool,
         window: &mut Window,
         cx: &mut Context<V>,
-        on_click: impl Fn(&mut V, usize, Modifiers, &mut Window, &mut Context<V>) + 'static,
+        on_click: impl Fn(&mut V, usize, &mut Window, &mut Context<V>) -> Option<Select1> + 'static,
     ) -> AnyElement {
         let inner = (self.hooks.render)(ix, window, cx);
         let (selection, selection_hover, text_muted, ring_color) = {
@@ -246,9 +246,13 @@ impl Core {
                     .hover(move |s| s.bg(selection_hover))
                     .on_click(move |e, window, cx| {
                         let m = e.modifiers();
-                        entity
-                            .update(cx, |v, cx| on_click(v, ix, m, window, cx))
-                            .ok();
+                        let cb = entity
+                            .update(cx, |v, cx| on_click(v, ix, window, cx))
+                            .ok()
+                            .flatten();
+                        if let Some(f) = cb {
+                            f(ix, m, window, cx);
+                        }
                     })
             })
             .child(inner);
@@ -349,16 +353,13 @@ macro_rules! hook_builders {
         fn clicked(
             &mut self,
             ix: usize,
-            m: Modifiers,
             window: &mut Window,
             cx: &mut Context<Self>,
-        ) {
+        ) -> Option<Select1> {
             window.focus(&self.core.focus, cx);
             self.core.active = Some(ix);
-            if let Some(f) = self.core.hooks.on_select.clone() {
-                f(ix, m, window, cx);
-            }
             cx.notify();
+            self.core.hooks.on_select.clone()
         }
     };
 }

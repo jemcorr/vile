@@ -214,12 +214,8 @@ fn enter_on_save_without_a_layout_shows_open_a_layout_first(cx: &mut TestAppCont
     assert_eq!(notice(&shell, cx), None);
 }
 
-/// Port of Palette.test.ts "does not run a disabled command when its row is clicked", blocked:
-/// clicking any palette row panics ("cannot update VirtualList while it is already being
-/// updated"): `VirtualList` calls `on_select` inside its own update and `Palette::clicked` updates
-/// the list again (`vile-ui` src/palette.rs and src/list.rs). Remove `ignore` after the fix.
+/// vitest: components/Palette.test.ts "does not run a disabled command when its row is clicked"
 #[gpui::test]
-#[ignore = "vile-ui bug: a palette row click re-enters VirtualList::update"]
 fn clicking_a_disabled_row_reports_the_reason_and_runs_nothing(cx: &mut TestAppContext) {
     let (shell, cx) = mount(cx, "reason-click", false);
     open_palette(&shell, cx);
