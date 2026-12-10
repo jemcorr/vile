@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Existing annotated tag to build and publish, such as v0.2.0
+        description: Existing annotated tag to build and publish, such as v0.9.0
         required: true
         type: string
 
@@ -12,122 +12,205 @@ permissions:
   contents: read
 
 jobs:
-  build:
-    name: Build (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: macos-latest
-            bundle: app
-          - os: ubuntu-24.04
-            bundle: deb
-          - os: windows-latest
-            bundle: nsis
+  build-macos:
+    name: Build macOS (Apple silicon)
+    runs-on: macos-latest
 
     steps:
       - uses: actions/checkout@v7.0.1
         with:
           ref: ${{ inputs.tag }}
 
-      - name: Check the tag matches the app version
+      - name: Check the tag matches the workspace version
         shell: bash
         env:
           TAG: ${{ inputs.tag }}
         run: |
-          version=$(node -p "require('./app/src-tauri/tauri.conf.json').version")
-          test "v$version" = "$TAG" || { echo "Tag $TAG does not match app version $version."; exit 1; }
+          version=$(awk '/^\[workspace\.package\]/{in_ws=1;next}/^\[/{in_ws=0}in_ws&&/^version[[:space:]]*=/{gsub(/.*=[[:space:]]*"|".*/,"",$0);print $0;exit}' Cargo.toml)
+          test "v$version" = "$TAG" || { echo "Tag $TAG does not match workspace version $version."; exit 1; }
           echo "VERSION=$version" >> "$GITHUB_ENV"
 
-      - name: Install Linux dependencies
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            libwebkit2gtk-4.1-dev \
-            build-essential \
-            curl \
-            wget \
-            file \
-            libxdo-dev \
-            libssl-dev \
-            libayatana-appindicator3-dev \
-            librsvg2-dev \
-            libudev-dev \
-            patchelf
-
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
-
-      - uses: actions/setup-node@v7.1.0
-        with:
-          node-version-file: .node-version
-          cache: npm
-          cache-dependency-path: app/package-lock.json
-
-      - run: npm install --global npm@12.2.1
-
+      - uses: dtolnay/rust-toolchain@master
       - uses: swatinem/rust-cache@v2.9.3
 
       - run: cargo test --workspace
       - run: cargo clippy --workspace --all-targets -- -D warnings
 
-      - run: npm ci
-        working-directory: app
-      - run: npm run check
-        working-directory: app
-      - run: npm test
-        working-directory: app
-      - run: npm run build
-        working-directory: app
       - name: Check the updater signing key is set
-        shell: bash
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
         run: test -n "$TAURI_SIGNING_PRIVATE_KEY" || { echo "TAURI_SIGNING_PRIVATE_KEY is not set."; exit 1; }
 
-      - run: npm run tauri -- build --bundles ${{ matrix.bundle }}
-        working-directory: app
+      - run: brew install minisign
+      - run: cargo build --release -p vile-desktop
+
+      - name: Bundle and sign macOS app
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-
-      - name: Package macOS app
-        if: runner.os == 'macOS'
         run: |
+          stage="$RUNNER_TEMP/vile.app"
+          rm -rf "$stage"
+          mkdir -p "$stage/Contents/MacOS" "$stage/Contents/Resources"
+          cp target/release/vile-app "$stage/Contents/MacOS/vile-app"
+          chmod 755 "$stage/Contents/MacOS/vile-app"
+          cp crates/vile-desktop/assets/icons/icon.icns "$stage/Contents/Resources/icon.icns"
+          cat >"$stage/Contents/Info.plist" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+              <key>CFBundleDevelopmentRegion</key>
+              <string>en</string>
+              <key>CFBundleExecutable</key>
+              <string>vile-app</string>
+              <key>CFBundleIconFile</key>
+              <string>icon.icns</string>
+              <key>CFBundleIdentifier</key>
+              <string>com.eduardocorrea.vile</string>
+              <key>CFBundleInfoDictionaryVersion</key>
+              <string>6.0</string>
+              <key>CFBundleName</key>
+              <string>vile</string>
+              <key>CFBundlePackageType</key>
+              <string>APPL</string>
+              <key>CFBundleShortVersionString</key>
+              <string>${VERSION}</string>
+              <key>CFBundleVersion</key>
+              <string>${VERSION}</string>
+              <key>LSMinimumSystemVersion</key>
+              <string>12.0</string>
+              <key>NSHighResolutionCapable</key>
+              <true/>
+          </dict>
+          </plist>
+          EOF
+          codesign --force --deep -s - "$stage"
+
           mkdir -p release-assets
-          ditto -c -k --sequesterRsrc --keepParent \
-            target/release/bundle/macos/vile.app \
-            "release-assets/vile_${VERSION}_macos_$(uname -m).app.zip"
-          cp target/release/bundle/macos/vile.app.tar.gz \
-            "release-assets/vile_${VERSION}_macos_$(uname -m).app.tar.gz"
-          cp target/release/bundle/macos/vile.app.tar.gz.sig \
-            "release-assets/vile_${VERSION}_macos_$(uname -m).app.tar.gz.sig"
+          ditto -c -k --sequesterRsrc --keepParent "$stage" "release-assets/vile_${VERSION}_macos_arm64.app.zip"
+          tarball="release-assets/vile_${VERSION}_macos_arm64.app.tar.gz"
+          tar -C "$RUNNER_TEMP" -czf "$tarball" vile.app
 
-      - name: Package Linux installer
-        if: runner.os == 'Linux'
-        run: |
-          mkdir -p release-assets
-          mapfile -t packages < <(find target/release/bundle/deb -maxdepth 1 -type f -name '*.deb')
-          test "${#packages[@]}" -eq 1
-          cp "${packages[0]}" "release-assets/vile_${VERSION}_linux_amd64.deb"
-          cp "${packages[0]}.sig" "release-assets/vile_${VERSION}_linux_amd64.deb.sig"
-
-      - name: Package Windows installer
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force release-assets | Out-Null
-          $installers = @(Get-ChildItem target/release/bundle/nsis -Filter '*-setup.exe')
-          if ($installers.Count -ne 1) { throw "Expected one NSIS installer; found $($installers.Count)." }
-          Copy-Item $installers[0].FullName "release-assets/vile_$($env:VERSION)_windows_x64_setup.exe"
-          Copy-Item "$($installers[0].FullName).sig" "release-assets/vile_$($env:VERSION)_windows_x64_setup.exe.sig"
+          if printf '%s' "$TAURI_SIGNING_PRIVATE_KEY" | grep -q 'untrusted comment:'; then
+            printf '%s\n' "$TAURI_SIGNING_PRIVATE_KEY" > "$RUNNER_TEMP/updater.key"
+          else
+            printf '%s' "$TAURI_SIGNING_PRIVATE_KEY" | base64 -d > "$RUNNER_TEMP/updater.key"
+          fi
+          chmod 600 "$RUNNER_TEMP/updater.key"
+          printf '%s\n' "${TAURI_SIGNING_PRIVATE_KEY_PASSWORD:-}" | minisign -S -s "$RUNNER_TEMP/updater.key" \
+            -t "timestamp:$(date +%s)\tfile:$(basename "$tarball")\tversion:${VERSION}" \
+            -m "$tarball" -x "$RUNNER_TEMP/updater.minisig"
+          base64 < "$RUNNER_TEMP/updater.minisig" | tr -d '\n' > "${tarball}.sig"
+          rm -f "$RUNNER_TEMP/updater.key"
 
       - uses: actions/upload-artifact@v7
         with:
-          name: vile-${{ matrix.bundle }}
+          name: vile-macos
+          path: release-assets/*
+          if-no-files-found: error
+          retention-days: 1
+
+  build-deb:
+    name: Build Debian package (ubuntu-24.04)
+    runs-on: ubuntu-24.04
+
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ inputs.tag }}
+
+      - name: Check the tag matches the workspace version
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          version=$(awk '/^\[workspace\.package\]/{in_ws=1;next}/^\[/{in_ws=0}in_ws&&/^version[[:space:]]*=/{gsub(/.*=[[:space:]]*"|".*/,"",$0);print $0;exit}' Cargo.toml)
+          test "v$version" = "$TAG" || { echo "Tag $TAG does not match workspace version $version."; exit 1; }
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+
+      - name: Install Linux dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential \
+            curl \
+            wget \
+            file \
+            pkg-config \
+            libssl-dev \
+            libudev-dev \
+            libfontconfig-dev \
+            libwayland-dev \
+            libx11-xcb-dev \
+            libxcb1-dev \
+            libxcb-randr0-dev \
+            libxcb-xfixes0-dev \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            libvulkan1 \
+            minisign \
+            patchelf
+
+      - uses: dtolnay/rust-toolchain@master
+      - uses: swatinem/rust-cache@v2.9.3
+
+      - run: cargo test --workspace
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Check the updater signing key is set
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: test -n "$TAURI_SIGNING_PRIVATE_KEY" || { echo "TAURI_SIGNING_PRIVATE_KEY is not set."; exit 1; }
+
+      - run: cargo build --release -p vile-desktop
+
+      - name: Build and sign .deb package
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          pkg="$RUNNER_TEMP/vile-deb"
+          rm -rf "$pkg"
+          mkdir -p "$pkg/DEBIAN" "$pkg/usr/bin" "$pkg/usr/share/applications" "$pkg/usr/share/icons/hicolor/256x256/apps"
+          install -m 755 target/release/vile-app "$pkg/usr/bin/vile-app"
+          install -m 644 crates/vile-desktop/assets/icons/128x128@2x.png "$pkg/usr/share/icons/hicolor/256x256/apps/vile.png"
+          cat >"$pkg/usr/share/applications/vile.desktop" <<EOF
+          [Desktop Entry]
+          Name=vile
+          Comment=Desktop editor for Vial keyboard layouts
+          Exec=/usr/bin/vile-app %U
+          Icon=vile
+          Terminal=false
+          Type=Application
+          Categories=Utility;
+          EOF
+          cat >"$pkg/DEBIAN/control" <<EOF
+          Package: vile
+          Version: ${VERSION}
+          Architecture: amd64
+          Maintainer: Eduardo Correa <eduardocorrea@users.noreply.github.com>
+          Depends: libc6, libfontconfig1, libudev1, libwayland-client0, libx11-xcb1, libxkbcommon0, libxkbcommon-x11-0, libvulkan1
+          Description: Desktop editor for Vial keyboard layouts
+          EOF
+          mkdir -p release-assets
+          deb="release-assets/vile_${VERSION}_linux_amd64.deb"
+          dpkg-deb --build --root-owner-group "$pkg" "$deb"
+
+          if printf '%s' "$TAURI_SIGNING_PRIVATE_KEY" | grep -q 'untrusted comment:'; then
+            printf '%s\n' "$TAURI_SIGNING_PRIVATE_KEY" > "$RUNNER_TEMP/updater.key"
+          else
+            printf '%s' "$TAURI_SIGNING_PRIVATE_KEY" | base64 -d > "$RUNNER_TEMP/updater.key"
+          fi
+          chmod 600 "$RUNNER_TEMP/updater.key"
+          printf '%s\n' "${TAURI_SIGNING_PRIVATE_KEY_PASSWORD:-}" | minisign -S -s "$RUNNER_TEMP/updater.key" \
+            -t "timestamp:$(date +%s)\tfile:$(basename "$deb")\tversion:${VERSION}" \
+            -m "$deb" -x "$RUNNER_TEMP/updater.minisig"
+          base64 -w 0 < "$RUNNER_TEMP/updater.minisig" > "${deb}.sig"
+          rm -f "$RUNNER_TEMP/updater.key"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: vile-deb
           path: release-assets/*
           if-no-files-found: error
           retention-days: 1
@@ -142,67 +225,84 @@ jobs:
         with:
           ref: ${{ inputs.tag }}
 
-      - name: Check the tag matches the app version
+      - name: Check the tag matches the workspace version
         env:
           TAG: ${{ inputs.tag }}
         run: |
-          version=$(node -p "require('./app/src-tauri/tauri.conf.json').version")
-          test "v$version" = "$TAG" || { echo "Tag $TAG does not match app version $version."; exit 1; }
+          version=$(awk '/^\[workspace\.package\]/{in_ws=1;next}/^\[/{in_ws=0}in_ws&&/^version[[:space:]]*=/{gsub(/.*=[[:space:]]*"|".*/,"",$0);print $0;exit}' Cargo.toml)
+          test "v$version" = "$TAG" || { echo "Tag $TAG does not match workspace version $version."; exit 1; }
           echo "VERSION=$version" >> "$GITHUB_ENV"
 
       - name: Install Linux dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y \
-            libwebkit2gtk-4.1-dev \
             build-essential \
             curl \
             wget \
             file \
-            libxdo-dev \
+            pkg-config \
             libssl-dev \
-            libayatana-appindicator3-dev \
-            librsvg2-dev \
             libudev-dev \
+            libfontconfig-dev \
+            libwayland-dev \
+            libx11-xcb-dev \
+            libxcb1-dev \
+            libxcb-randr0-dev \
+            libxcb-xfixes0-dev \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            libvulkan1 \
             patchelf \
             libfuse2 \
             binutils \
+            minisign \
             xvfb
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@master
+      - uses: swatinem/rust-cache@v2.9.3
 
-      - uses: actions/setup-node@v7.1.0
-        with:
-          node-version-file: .node-version
-          cache: npm
-          cache-dependency-path: app/package-lock.json
-
-      - run: npm install --global npm@12.2.1
-
-      - run: npm ci
-        working-directory: app
-      - run: npm run build
-        working-directory: app
       - name: Check the updater signing key is set
-        shell: bash
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
         run: test -n "$TAURI_SIGNING_PRIVATE_KEY" || { echo "TAURI_SIGNING_PRIVATE_KEY is not set."; exit 1; }
 
-      - run: npm run tauri -- build --bundles appimage
-        working-directory: app
+      - run: cargo build --release -p vile-desktop
+
+      - name: Package, inspect, and sign AppImage
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-
-      - name: Package and inspect AppImage
         run: |
+          appdir="$RUNNER_TEMP/vile.AppDir"
+          rm -rf "$appdir"
+          mkdir -p "$appdir/usr/bin"
+          install -m 755 target/release/vile-app "$appdir/usr/bin/vile-app"
+          install -m 644 crates/vile-desktop/assets/icons/128x128@2x.png "$appdir/vile.png"
+          cat >"$appdir/vile.desktop" <<EOF
+          [Desktop Entry]
+          Name=vile
+          Comment=Desktop editor for Vial keyboard layouts
+          Exec=vile-app %U
+          Icon=vile
+          Terminal=false
+          Type=Application
+          Categories=Utility;
+          EOF
+          cat >"$appdir/AppRun" <<'EOF'
+          #!/bin/sh
+          HERE=$(dirname "$(readlink -f "$0")")
+          exec "$HERE/usr/bin/vile-app" "$@"
+          EOF
+          chmod 755 "$appdir/AppRun"
+
+          curl -fsSL -o "$RUNNER_TEMP/appimagetool" \
+            https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x "$RUNNER_TEMP/appimagetool"
+
           mkdir -p release-assets
           appimage="$GITHUB_WORKSPACE/release-assets/vile_${VERSION}_linux_amd64.AppImage"
-          mapfile -t appimages < <(find target/release/bundle/appimage -maxdepth 1 -type f -iname '*.appimage')
-          test "${#appimages[@]}" -eq 1
-          cp "${appimages[0]}" "$appimage"
-          cp "${appimages[0]}.sig" "$appimage.sig"
+          ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 "$RUNNER_TEMP/appimagetool" "$appdir" "$appimage"
           chmod +x "$appimage"
           file "$appimage" | grep -E 'ELF 64-bit.*x86-64'
 
@@ -244,6 +344,18 @@ jobs:
             exit "$run_status"
           fi
 
+          if printf '%s' "$TAURI_SIGNING_PRIVATE_KEY" | grep -q 'untrusted comment:'; then
+            printf '%s\n' "$TAURI_SIGNING_PRIVATE_KEY" > "$RUNNER_TEMP/updater.key"
+          else
+            printf '%s' "$TAURI_SIGNING_PRIVATE_KEY" | base64 -d > "$RUNNER_TEMP/updater.key"
+          fi
+          chmod 600 "$RUNNER_TEMP/updater.key"
+          printf '%s\n' "${TAURI_SIGNING_PRIVATE_KEY_PASSWORD:-}" | minisign -S -s "$RUNNER_TEMP/updater.key" \
+            -t "timestamp:$(date +%s)\tfile:$(basename "$appimage")\tversion:${VERSION}" \
+            -m "$appimage" -x "$RUNNER_TEMP/updater.minisig"
+          base64 -w 0 < "$RUNNER_TEMP/updater.minisig" > "${appimage}.sig"
+          rm -f "$RUNNER_TEMP/updater.key"
+
       - uses: actions/upload-artifact@v7
         with:
           name: vile-appimage
@@ -253,7 +365,7 @@ jobs:
 
   publish:
     name: Publish release
-    needs: [build, appimage]
+    needs: [build-macos, build-deb, appimage]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -281,9 +393,7 @@ jobs:
             "vile_${version}_linux_amd64.deb.sig" \
             "vile_${version}_macos_arm64.app.tar.gz" \
             "vile_${version}_macos_arm64.app.tar.gz.sig" \
-            "vile_${version}_macos_arm64.app.zip" \
-            "vile_${version}_windows_x64_setup.exe" \
-            "vile_${version}_windows_x64_setup.exe.sig" | sort)
+            "vile_${version}_macos_arm64.app.zip" | sort)
           actual=$(ls -A release-assets | sort)
           if [ "$actual" != "$expected" ]; then
             printf 'Expected these release files:\n%s\nFound:\n%s\n' "$expected" "$actual"
@@ -297,8 +407,8 @@ jobs:
           TAG: ${{ inputs.tag }}
         run: |
           version="${TAG#v}"
-          sudo apt-get install -y minisign
-          node -p "require('./app/src-tauri/tauri.conf.json').plugins.updater.pubkey" | base64 -d > updater.pub
+          sudo apt-get update && sudo apt-get install -y minisign
+          python3 -c 'import re, base64; s=open("crates/vile-desktop/src/updater.rs").read(); b=re.search(r"PUBKEY_B64[^=]*=\s*\"([^\"]+)\"", s).group(1); print(base64.b64decode(b).decode(), end="")' > updater.pub
           for sig in signatures/*.sig; do
             asset=$(basename "$sig" .sig)
             base64 -d "$sig" > "$asset.minisig"
@@ -319,7 +429,7 @@ jobs:
             found { print }
           ' CHANGELOG.md > notes.md
           test -s notes.md || { echo "CHANGELOG.md has no section for $version."; exit 1; }
-          node tools/latest-json.mjs --version "$version" --notes notes.md \
+          python3 tools/latest-json.py --version "$version" --notes notes.md \
             --base-url "https://github.com/jemcorr/vile/releases/download/$TAG" \
             --assets release-assets --sigs signatures > release-assets/latest.json
 
