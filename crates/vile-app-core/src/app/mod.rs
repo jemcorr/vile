@@ -318,6 +318,8 @@ pub enum Effect {
     RevealKey(String),
     /// Open the keycode finder.
     FindKeycode,
+    /// Open the keycode picker on the "Basic" category without toggling closed.
+    OpenBasicPicker,
     /// Persist [`AppModel::settings`].
     SaveSettings,
     /// Refresh the native menu's enabled and checked state.
@@ -898,7 +900,7 @@ impl AppModel {
             Command::ToggleBaseTarget => {
                 self.ui.base_target = !self.ui.base_target;
                 if self.ui.base_target {
-                    out.push(Effect::FindKeycode);
+                    out.push(Effect::OpenBasicPicker);
                 }
             }
             Command::ToggleTriggers(index) => {
@@ -1311,6 +1313,7 @@ impl AppModel {
                     self.ui.anchor = Some(first.clone());
                     self.ui.reveal_tick += 1;
                     out.push(Effect::Focus(FocusTarget::Key(first.clone())));
+                    out.push(Effect::RevealKey(first.clone()));
                 }
             }
         }

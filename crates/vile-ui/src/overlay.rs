@@ -543,6 +543,7 @@ impl OverlayStack {
             Place::Point(at) => anchored()
                 .anchor(Anchor::TopLeft)
                 .position(at)
+                .snap_to_window_with_margin(WINDOW_MARGIN)
                 .child(panel)
                 .into_any_element(),
         }
@@ -672,7 +673,18 @@ impl OverlayStack {
                 row = row.bg(colors.selection);
             }
             if let Some(reason) = &item.disabled {
-                row = row.tooltip(Tooltip::text(reason.clone()));
+                row = row
+                    .child(
+                        div()
+                            .flex_initial()
+                            .max_w(px(180.))
+                            .min_w_0()
+                            .truncate()
+                            .text_xs()
+                            .text_color(colors.text_muted)
+                            .child(reason.clone()),
+                    )
+                    .tooltip(Tooltip::text(reason.clone()));
             } else {
                 let stack = self.clone();
                 let id = entry.id;

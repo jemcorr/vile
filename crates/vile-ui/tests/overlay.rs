@@ -392,3 +392,28 @@ fn top_right_offsets_follow_the_svelte_css() {
     assert_eq!(off(1920.), (68., 24.));
     assert_eq!(off(2560.), (68., 344.));
 }
+
+#[gpui::test]
+fn context_menu_at_window_edge_stays_inside_window(cx: &mut TestAppContext) {
+    let (root, cx) = setup(cx);
+    let stack = stack(&root, cx);
+    let win = window_bounds(cx);
+    let menu = ContextMenu::new()
+        .item(MenuItem::new("First item", |_, _| {}))
+        .item(MenuItem::new("Disabled item", |_, _| {}).disabled("Select a key first"))
+        .separator()
+        .item(MenuItem::new("Last item", |_, _| {}));
+    push(
+        &stack,
+        OverlaySpec::context_menu(point(win.right() - px(10.), win.bottom() - px(10.)), menu),
+        cx,
+    );
+    let b = panel_bounds(cx);
+    assert!(
+        b.left() >= win.left()
+            && b.top() >= win.top()
+            && b.right() <= win.right()
+            && b.bottom() <= win.bottom(),
+        "context menu {b:?} escaped window {win:?}"
+    );
+}

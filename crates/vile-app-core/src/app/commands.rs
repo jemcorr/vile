@@ -262,10 +262,24 @@ impl AppModel {
                     out.push(Effect::SaveSettings);
                 }
             }
-            // Handled by the key and menu paths, or by the view (palette, context menu, select all,
+            SelectAll => {
+                if !self.ui.canvas_panel && !self.has_drafts() {
+                    let keys = self.board_keys();
+                    self.ui.selection = keys.iter().map(|k| k.id.clone()).collect();
+                    if self.ui.cursor.is_empty() {
+                        if let Some(first) = keys.first() {
+                            self.ui.cursor = first.id.clone();
+                        }
+                        self.ui.anchor = keys.first().map(|k| k.id.clone());
+                    }
+                    self.ui.inspector_paths.clear();
+                    self.ui.base_target = false;
+                }
+            }
+            // Handled by the key and menu paths, or by the view (palette, context menu,
             // duplicate slots, regions, workspaces).
-            Palette | ContextMenu | SelectAll | DuplicateSlots | NextRegion | PreviousRegion
-            | Workspace1 | Workspace2 | Workspace3 | Workspace4 | Workspace5 | Workspace6 => {}
+            Palette | ContextMenu | DuplicateSlots | NextRegion | PreviousRegion | Workspace1
+            | Workspace2 | Workspace3 | Workspace4 | Workspace5 | Workspace6 => {}
         }
     }
 

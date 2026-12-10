@@ -768,7 +768,7 @@ fn picker_patches_the_base_when_the_base_slot_is_active() {
     let before = m.view().unwrap().layers[0][i].wire.clone();
     click(&mut m, &id, false);
     let fx = m.dispatch(Command::ToggleBaseTarget);
-    assert!(fx.contains(&Effect::FindKeycode));
+    assert!(fx.contains(&Effect::OpenBasicPicker));
     assert!(m.ui.base_target);
     assert_eq!(
         m.selected_paths(),
@@ -1858,6 +1858,26 @@ fn select_all_selects_every_key_on_the_layer() {
         m.view().unwrap().board.as_ref().unwrap().keys.len()
     );
     assert_eq!(m.ui.selection, board_ids(&m));
+}
+
+#[test]
+fn select_all_command_selects_every_key_on_the_layer() {
+    let mut m = corne();
+    m.dispatch(Command::Run(CommandId::SelectAll));
+    assert_eq!(m.ui.selection, board_ids(&m));
+    assert!(m.ui.inspector_paths.is_empty());
+}
+
+#[test]
+fn jump_to_keys_emits_reveal_and_focus() {
+    let mut m = corne();
+    let id = board_ids(&m)[0].clone();
+    let fx = m.dispatch(Command::Jump(ChangeJump::Keys {
+        layer: 0,
+        key_ids: vec![id.clone()],
+    }));
+    assert!(fx.contains(&Effect::Focus(FocusTarget::Key(id.clone()))));
+    assert!(fx.contains(&Effect::RevealKey(id)));
 }
 
 /// vitest: App.test.ts "board and editor keys > Ctrl+A inside an input leaves the selection alone"

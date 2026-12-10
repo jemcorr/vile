@@ -164,6 +164,10 @@ impl Shell {
                 let picker = self.picker.clone();
                 picker.update(cx, |p, cx| p.find_keycode(window, cx));
             }
+            Effect::OpenBasicPicker => {
+                let picker = self.picker.clone();
+                picker.update(cx, |p, cx| p.open_basic(window, cx));
+            }
             Effect::RevealKey(id) => {
                 // The board may be the one dispatching (arrows): reveal after it returns.
                 let board = self.board.downgrade();
@@ -192,7 +196,12 @@ impl Shell {
                     self.regions.focus_region(r, entry.as_ref(), window, cx);
                 }
                 FocusTarget::Key(_) => {
-                    self.regions.focus_region(RegionId::Board, None, window, cx);
+                    // Closing a modal sheet in `sync_overlays` restores prior focus; defer so the
+                    // board wins after the overlay closes.
+                    let regions = self.regions.clone();
+                    window.defer(cx, move |window, cx| {
+                        regions.focus_region(RegionId::Board, None, window, cx);
+                    });
                 }
                 FocusTarget::ReviewPrimary => {
                     // The sheet opens in `sync_overlays`, after the effects: focus then.

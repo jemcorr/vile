@@ -215,6 +215,7 @@ impl PickerView {
 
     /// The find-keycode shortcut: opens the search, or closes it when it is the open view.
     pub fn find_keycode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.kind_menu = false;
         let active = window.focused(cx);
         let previous = self.return_focus.take();
         if self.ps.find_keycode() {
@@ -229,6 +230,18 @@ impl PickerView {
         let f = self.search_focus(cx);
         window.focus(&f, cx);
         self.after_change(cx);
+    }
+
+    /// Opens the picker on the "Basic" category without toggling closed if it is already open.
+    pub fn open_basic(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.kind_menu = false;
+        if self.ps.open && !self.ps.searching && self.ps.category == "Basic" {
+            let f = self.search_focus(cx);
+            window.focus(&f, cx);
+            cx.notify();
+            return;
+        }
+        self.show("Basic", window, cx);
     }
 
     fn reset_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
