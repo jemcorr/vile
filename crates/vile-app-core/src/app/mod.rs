@@ -725,6 +725,11 @@ impl AppModel {
         &self.writes
     }
 
+    /// Shares an app-wide write guard with the model so all close and quit paths see the same state.
+    pub fn set_write_guard(&mut self, guard: WriteGuard) {
+        self.writes = guard;
+    }
+
     /// An operation runs (`busy` in the TS).
     pub fn busy(&self) -> bool {
         self.busy.is_some()

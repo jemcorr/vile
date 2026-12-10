@@ -1,9 +1,8 @@
 //! Write-to-keyboard review sheet, ported from `app/src/components/ApplySheet.svelte`
 //! and `app/src/lib/apply.ts`.
 //!
-//! SAFETY: the spike only talks to simulated keyboards. `install_simulator` must
-//! run before any device job; it hard-codes the simulator backend, so no code
-//! path here can reach real HID.
+//! Runtime device backend selection (`sim`, `VILE_REAL_HID`, release HID) lives in
+//! [`crate::backend`].
 //!
 //! Plumbing (this part): device thread setup, async review/approve, progress
 //! streaming from the device thread into the view. Rendering lives in
@@ -30,8 +29,9 @@ pub const SIM_LAYOUT: &str = concat!(
     "/../../tests/fixtures/corne_v32.vil"
 );
 
-/// Gives the device thread the simulator, never real HID. Call once at
-/// startup, before any device job.
+/// Gives the device thread the default simulator, never real HID. Used by off-screen screenshot
+/// mode (`crate::screenshots`).
+#[cfg(feature = "sim")]
 pub fn install_simulator() {
     let spec = format!("corne-owner={SIM_LAYOUT}");
     vile_device::worker::install(Box::new(move || vile_apply::backend::sim(&spec)))

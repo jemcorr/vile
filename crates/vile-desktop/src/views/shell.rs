@@ -129,7 +129,10 @@ pub struct Shell {
 
 impl Shell {
     /// A shell over `model`. Call [`Shell::start`] to run the model's start-up effects.
-    pub fn new(model: AppModel, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(mut model: AppModel, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        if let Some(writes) = cx.try_global::<crate::apply::Writes>() {
+            model.set_write_guard(writes.0.clone());
+        }
         let state = cx.new(|_| AppState { model });
         let _observe = cx.observe(&state, |_, _, cx| cx.notify());
         let board_focus = cx.focus_handle();
@@ -584,6 +587,7 @@ pub fn request_close_active(quit: bool, cx: &mut gpui::App) -> bool {
     handle
         .update(cx, |shell, window, cx| {
             if quit
+                && !shell.model(cx).writing()
                 && !shell.model(cx).view().is_some_and(|v| v.dirty)
                 && !shell.model(cx).has_drafts()
             {
@@ -712,6 +716,24 @@ impl Render for Shell {
             .on_action(cx.listener(Self::run_command))
             .on_action(cx.listener(|this, _: &WriteToKeyboard, window, cx| {
                 this.open_apply_sheet(window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &menus::CloseWindow, window, cx| {
+                if crate::apply::quit_or_restart_allowed(cx) {
+                    this.request_close(false, window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &crate::Quit, window, cx| {
+                if !crate::apply::quit_or_restart_allowed(cx) {
+                    return;
+                }
+                if !this.model(cx).writing()
+                    && !this.model(cx).view().is_some_and(|v| v.dirty)
+                    && !this.model(cx).has_drafts()
+                {
+                    cx.quit();
+                } else {
+                    this.request_close(true, window, cx);
+                }
             }))
             .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
                 this.blank_press = None;

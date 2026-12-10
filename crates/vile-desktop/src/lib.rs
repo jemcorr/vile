@@ -8,9 +8,11 @@
 //! - [`views`]: the root [`views::Shell`] and its parts.
 //! - [`effects`]: runs the `Effect`s the headless `AppModel` returns.
 //! - [`apply`]: the write-to-keyboard sheet (rebuilt in P4).
+//! - [`backend`]: device backend selection and debug/release `sim` / `VILE_REAL_HID` guards.
 //! - [`theme`]: the light and dark themes from the core colour tokens.
 
 pub mod apply;
+pub mod backend;
 pub mod effects;
 pub mod menus;
 #[cfg(feature = "screenshots")]

@@ -2164,3 +2164,28 @@ fn layer_tabs_are_clean_when_nothing_changed() {
         assert!(!m.layer_tab_title(layer).contains("changed"));
     }
 }
+
+#[test]
+fn set_write_guard_shares_write_state_and_refuses_close() {
+    use vile_app_core::guards::{WRITE_RUNNING_TEXT, WriteGuard};
+
+    let mut m = corne();
+    let guard = WriteGuard::new();
+    m.set_write_guard(guard.clone());
+    assert!(!m.writing());
+
+    let token = guard.begin();
+    assert!(m.writing());
+    let fx = m.dispatch(Command::RequestClose);
+    assert!(!fx.iter().any(|e| matches!(e, Effect::CloseWindow)));
+    assert_eq!(
+        m.toast.as_ref().map(|t| t.text.as_str()),
+        Some(WRITE_RUNNING_TEXT)
+    );
+    assert!(m.toast_visible);
+
+    drop(token);
+    assert!(!m.writing());
+    let fx = m.dispatch(Command::RequestClose);
+    assert!(fx.iter().any(|e| matches!(e, Effect::CloseWindow)));
+}

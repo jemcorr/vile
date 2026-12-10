@@ -19,9 +19,11 @@ name = "vile-app"
 path = "src/main.rs"
 
 [features]
+# Enables the simulated keyboard backend (`VILE_SIM`); forbidden in release builds by `backend.rs`.
+sim = ["vile-apply/sim"]
 # `--screenshots <dir>` renders the shell offscreen. It needs GPUI's test support, which stays out
 # of normal builds. `tests/visual.rs` runs the binary with this feature.
-screenshots = ["gpui/test-support", "gpui_platform/test-support"]
+screenshots = ["gpui/test-support", "gpui_platform/test-support", "sim"]
 
 [dependencies]
 anyhow = "=1.0.104"
@@ -32,8 +34,7 @@ gpui_platform = { workspace = true }
 log = "=0.4.35"
 unicode-segmentation = "=1.14.0"
 vile-app-core = { path = "../vile-app-core" }
-# `sim` is required for P0: the app only talks to simulated keyboards so far.
-vile-apply = { path = "../vile-apply", features = ["sim"] }
+vile-apply = { path = "../vile-apply" }
 vile-core = { path = "../vile-core" }
 vile-device = { path = "../vile-device" }
 vile-session = { path = "../vile-session" }
@@ -42,6 +43,7 @@ vile-ui = { path = "../vile-ui" }
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
 serde_json = "=1.0.154"
+vile-apply = { path = "../vile-apply", features = ["sim"] }
 
 [package.metadata.packager]
 product-name = "vile-dev"

@@ -9,7 +9,7 @@ use gpui_platform::application;
 use vile_app_core::app::AppModel;
 use vile_desktop::startup::{self, Args, PLATFORM, trace};
 use vile_desktop::views::Shell;
-use vile_desktop::{apply, effects, menus, theme};
+use vile_desktop::{backend, effects, menus, theme};
 use vile_session::Session;
 use vile_ui::controls::Assets;
 use vile_ui::text_input;
@@ -34,8 +34,7 @@ fn main() {
             std::process::exit(2);
         }
     }
-    // P0 scope: always the simulator. Real HID selection (VILE_REAL_HID, release builds) lands in WP4.1; remove this comment then.
-    apply::install_simulator();
+    backend::install().expect("device backend installs before the device thread starts");
     let started = Instant::now();
 
     let data_dir = startup::data_dir();
