@@ -19,10 +19,10 @@ use gpui::{
     SharedString, Size, StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window,
     canvas, div, point, prelude::*, px,
 };
-use vile_app_core::app::{AppModel, Command, MenuKind};
+use vile_app_core::app::{AppModel, Command, KeyTarget, MenuKind};
 use vile_app_core::focus::{NavKey, Orientation, RegionId, Roving1D};
-use vile_app_core::registry::{COMMANDS, CommandId, layer_tab_name, shortcut_label};
-use vile_ui::controls::{Button, Icon};
+use vile_app_core::registry::{COMMANDS, CommandId, KeyLike, layer_tab_name, shortcut_label};
+use vile_ui::controls::{Button, ButtonVariant, Icon};
 use vile_ui::focus::{RegionHost, focus_ring};
 use vile_ui::overlay::{ContextMenu, DIALOG_WIDTH, MenuItem, OverlayId, OverlaySpec, OverlayStack};
 use vile_ui::text_input::{TextInput, TextInputEvent};
@@ -46,6 +46,12 @@ pub struct Chrome {
     pub ribbon: Cell<Bounds<Pixels>>,
     /// The inspector card, expanded or collapsed (the pill).
     pub card: Rc<Cell<Bounds<Pixels>>>,
+    /// The floating picker bar.
+    pub picker_bar: Cell<Option<Bounds<Pixels>>>,
+    /// The open picker popup.
+    pub picker_popup: Cell<Option<Bounds<Pixels>>>,
+    /// The zoom controls in the board caption row.
+    pub zoom_controls: Cell<Option<Bounds<Pixels>>>,
 }
 
 /// Where the collapsed inspector pill goes when the ribbon reaches it (`collapsedTop` in
@@ -160,7 +166,8 @@ impl LayerBar {
         let m = k.modifiers;
         let alt_enter = k.key == "enter" && m.alt && !m.platform && !m.control && !m.shift;
         let shift_f10 = k.key == "f10" && m.shift && !m.alt && !m.platform && !m.control;
-        if alt_enter || shift_f10 {
+        let menu_key = k.key == "menu" && !m.alt && !m.control && !m.platform;
+        if alt_enter || shift_f10 || menu_key {
             cx.stop_propagation();
             self.open_menu_under(layer, window, cx);
             return;
@@ -425,18 +432,20 @@ struct RenameOpen {
     _sub: Subscription,
 }
 
-/// The overlays the model's layer menu and rename dialog map to.
+/// The overlays the model's layer menu, choose-layer dialog and rename dialog map to.
 #[derive(Default)]
 pub struct LayerOverlays {
     /// Where the next layer menu opens (window px); set just before `Command::LayerMenu`.
     pub menu_at: Option<Point<Pixels>>,
     menu: Option<OverlayId>,
+    layer_action: Option<OverlayId>,
     rename: Option<RenameOpen>,
 }
 
 impl LayerOverlays {
-    /// Opens or closes the layer menu and the rename dialog to follow `sheets.menu` and
-    /// `sheets.rename`. `fallback` gets focus when an overlay closes and the previous focus is gone.
+    /// Opens or closes the layer menu, choose-layer dialog and rename dialog to follow
+    /// `sheets.menu`, `sheets.layer_action` and `sheets.rename`. `fallback` gets focus when an
+    /// overlay closes and the previous focus is gone.
     pub fn sync(
         &mut self,
         overlays: &OverlayStack,
@@ -445,15 +454,31 @@ impl LayerOverlays {
         window: &mut Window,
         cx: &mut Context<Shell>,
     ) {
-        let (menu, rename) = {
+        let (menu, layer_action, rename) = {
             let s = &state.read(cx).model.sheets;
-            (s.menu == Some(MenuKind::Layer), s.rename.clone())
+            (
+                s.menu == Some(MenuKind::Layer),
+                s.layer_action,
+                s.rename.clone(),
+            )
         };
         let menu_open = self.menu.is_some_and(|id| overlays.contains(id));
         if menu && !menu_open {
             self.open_menu(overlays, state, fallback, window, cx);
         } else if !menu && let Some(id) = self.menu.take() {
             overlays.close(id, window, cx);
+        }
+        let action_open = self.layer_action.is_some_and(|id| overlays.contains(id));
+        match layer_action {
+            Some(action) if !action_open => {
+                self.open_layer_action(overlays, state, action, fallback, window, cx);
+            }
+            None => {
+                if let Some(id) = self.layer_action.take() {
+                    overlays.close(id, window, cx);
+                }
+            }
+            Some(_) => {}
         }
         let rename_open = self
             .rename
@@ -559,6 +584,7 @@ impl LayerOverlays {
         };
         let spec = OverlaySpec::dialog(content)
             .width(DIALOG_WIDTH)
+            .close_on_scrim(true)
             .fallback_focus(fallback.clone())
             .on_close(close_hook(
                 shell,
@@ -569,6 +595,114 @@ impl LayerOverlays {
         window.focus(&input.focus_handle(cx), cx);
         self.rename = Some(RenameOpen { id, _sub: sub });
     }
+
+    fn open_layer_action(
+        &mut self,
+        overlays: &OverlayStack,
+        state: &Entity<AppState>,
+        action: CommandId,
+        fallback: &FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<Shell>,
+    ) {
+        let labels: Vec<String> = {
+            let model = &state.read(cx).model;
+            let count = model.view().map_or(0, |v| v.layer_count);
+            let names = model.view().map(|v| &v.names);
+            (0..count).map(|i| layer_tab_name(names, i)).collect()
+        };
+        let heading = if action == CommandId::SwapLayer {
+            "Swap with layer"
+        } else {
+            "Move to layer"
+        };
+        let first_focus = cx.focus_handle().tab_stop(true);
+        let shell = cx.entity().downgrade();
+        let content = {
+            let (first_focus, shell) = (first_focus.clone(), shell.clone());
+            move |_: &mut Window, cx: &mut App| {
+                choose_layer_dialog(heading, action, &labels, &first_focus, &shell, cx)
+            }
+        };
+        let spec = OverlaySpec::dialog(content)
+            .width(DIALOG_WIDTH)
+            .close_on_scrim(true)
+            .fallback_focus(fallback.clone())
+            .on_close(close_hook(
+                shell,
+                |m| m.sheets.layer_action.is_some(),
+                dismiss_layer_action,
+            ));
+        let id = overlays.push(spec, window, cx);
+        window.focus(&first_focus, cx);
+        self.layer_action = Some(id);
+    }
+}
+
+fn dismiss_layer_action() -> Command {
+    Command::Key {
+        key: KeyLike {
+            key: "Escape".into(),
+            ctrl_key: false,
+            meta_key: false,
+            shift_key: false,
+            alt_key: false,
+        },
+        target: KeyTarget::Control,
+    }
+}
+
+fn choose_layer_dialog(
+    heading: &'static str,
+    action: CommandId,
+    labels: &[String],
+    first_focus: &FocusHandle,
+    shell: &WeakEntity<Shell>,
+    cx: &mut App,
+) -> AnyElement {
+    let theme = cx.theme().clone();
+    let (c, m) = (&theme.colors, &theme.metrics);
+    let buttons = labels.iter().enumerate().map(|(i, label)| {
+        let sh = shell.clone();
+        let mut btn = Button::new(("choose-layer", i), label.clone()).on_click(move |_, w, cx| {
+            sh.update(cx, |s, cx| s.dispatch(Command::RunArg(action, i), w, cx))
+                .ok();
+        });
+        if i == 0 {
+            btn = btn.track_focus(first_focus);
+        }
+        div()
+            .debug_selector(move || format!("choose-layer-{i}"))
+            .child(btn)
+    });
+    let cancel = {
+        let sh = shell.clone();
+        Button::new("choose-layer-cancel", "Cancel")
+            .variant(ButtonVariant::Ghost)
+            .on_click(move |_, w, cx| {
+                sh.update(cx, |s, cx| s.dispatch(dismiss_layer_action(), w, cx))
+                    .ok();
+            })
+    };
+    div()
+        .id("choose-layer-dialog")
+        .debug_selector(|| "choose-layer-dialog".into())
+        .role(Role::Dialog)
+        .aria_label("Choose layer")
+        .flex()
+        .flex_col()
+        .gap(m.space_3)
+        .p(m.space_4)
+        .text_color(c.text)
+        .child(
+            div()
+                .text_size(m.font_size_lg)
+                .font_weight(gpui::FontWeight(550.))
+                .child(heading),
+        )
+        .child(div().flex().flex_wrap().gap(m.space_2).children(buttons))
+        .child(div().flex().justify_end().child(cancel))
+        .into_any_element()
 }
 
 /// An overlay close hook that tells the model, unless the model already moved on. It runs after

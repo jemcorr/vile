@@ -137,7 +137,11 @@ pub fn binding_specs(platform: Platform, include: impl Fn(CommandId) -> bool) ->
         }
     };
     for s in SHORTCUTS.iter().filter(|s| include(s.id)) {
-        let context = predicate(s.scope, s.in_text);
+        let context = if s.id == CommandId::RenameLayer {
+            Some("!TextInput".into())
+        } else {
+            predicate(s.scope, s.in_text)
+        };
         for combo in s.combos(platform) {
             let k = gpui_keystroke(combo, platform);
             let extra = shiftless(&k);
@@ -495,6 +499,7 @@ mod tests {
                 .and_then(|s| s.context.clone())
         };
         assert_eq!(ctx(CommandId::Undo).as_deref(), Some("!TextInput"));
+        assert_eq!(ctx(CommandId::RenameLayer).as_deref(), Some("!TextInput"));
         assert_eq!(ctx(CommandId::Palette), None);
         assert_eq!(
             ctx(CommandId::ClearKeys).as_deref(),

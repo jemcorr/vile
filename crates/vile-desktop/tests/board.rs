@@ -94,7 +94,8 @@ fn selection(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Vec<String> {
 
 fn cmd() -> Modifiers {
     Modifiers {
-        platform: true,
+        platform: cfg!(target_os = "macos"),
+        control: !cfg!(target_os = "macos"),
         ..Default::default()
     }
 }
@@ -1033,4 +1034,111 @@ fn fit_restores_the_fitted_board(cx: &mut TestAppContext) {
             .fold(f32::MIN, f32::max),
     );
     assert!(r - l <= 1040.0 && r - l <= f32::from(canvas_size.width));
+}
+
+/// vitest: App.test.ts "desktop editing workflow > does not swap a key when the pointer lands in its visible gutter"
+#[gpui::test]
+fn pointer_in_gutter_does_not_swap_and_clears_swap_mark(cx: &mut TestAppContext) {
+    let (shell, vcx) = mount(cx, corne_model("gutter-swap"));
+    let ks = keys(&shell, vcx);
+    let (a, b) = (ks[0].id.clone(), ks[1].id.clone());
+    let before_a = shell.read_with(vcx, |s, cx| {
+        s.model(cx).view().unwrap().layers[0][0].wire.clone()
+    });
+    let before_b = shell.read_with(vcx, |s, cx| {
+        s.model(cx).view().unwrap().layers[0][1].wire.clone()
+    });
+    click_key(vcx, &a, Modifiers::default());
+    shell.update_in(vcx, |s, window, cx| {
+        s.dispatch(Command::Run(CommandId::SwapKeys), window, cx)
+    });
+    vcx.run_until_parked();
+    assert!(shell.read_with(vcx, |s, cx| s.model(cx).ui.swap_mark.is_some()));
+    // Midpoint between adjacent keys 0 and 1 lies in the 4 px visible gutter.
+    let b0 = bounds(vcx, &a).unwrap();
+    let b1 = bounds(vcx, &b).unwrap();
+    let gutter_pt = point((b0.right() + b1.left()) * 0.5, b0.center().y);
+    click(vcx, gutter_pt, Modifiers::default());
+    assert!(selection(&shell, vcx).is_empty());
+    assert_eq!(
+        shell.read_with(vcx, |s, cx| s.model(cx).ui.swap_mark.clone()),
+        None
+    );
+    assert_eq!(
+        shell.read_with(vcx, |s, cx| s.model(cx).view().unwrap().layers[0][0]
+            .wire
+            .clone()),
+        before_a
+    );
+    assert_eq!(
+        shell.read_with(vcx, |s, cx| s.model(cx).view().unwrap().layers[0][1]
+            .wire
+            .clone()),
+        before_b
+    );
+}
+
+#[gpui::test]
+fn space_and_shift_space_click_and_toggle_cursor_key(cx: &mut TestAppContext) {
+    let (shell, vcx) = mount(cx, corne_model("space-key"));
+    let ks = keys(&shell, vcx);
+    let a = ks[0].id.clone();
+    click_key(vcx, &a, Modifiers::default());
+    vcx.simulate_keystrokes("right");
+    vcx.run_until_parked();
+    let cur = shell.read_with(vcx, |s, cx| s.model(cx).ui.cursor.clone());
+    assert_ne!(cur, a);
+    assert_eq!(selection(&shell, vcx), vec![cur.clone()]);
+    // Shift+Space toggles the cursor key off; Space clicks it back on.
+    vcx.simulate_keystrokes("shift-space");
+    vcx.run_until_parked();
+    assert!(selection(&shell, vcx).is_empty());
+    vcx.simulate_keystrokes("space");
+    vcx.run_until_parked();
+    assert_eq!(selection(&shell, vcx), vec![cur]);
+}
+
+#[gpui::test]
+fn board_caption_zoom_buttons_step_and_fit(cx: &mut TestAppContext) {
+    let (shell, vcx) = mount(cx, corne_model("caption-zoom"));
+    assert!(vcx.debug_bounds("board-caption").is_some());
+    let zoom_in = vcx.debug_bounds("zoom-in").unwrap();
+    let zoom_out = vcx.debug_bounds("zoom-out").unwrap();
+    let zoom_fit = vcx.debug_bounds("zoom-level").unwrap();
+    assert_eq!(zoom(&shell, vcx), BoardZoom::Fit);
+    click(vcx, zoom_in.center(), Modifiers::default());
+    assert_ne!(zoom(&shell, vcx), BoardZoom::Fit);
+    let after_in = zoom(&shell, vcx);
+    click(vcx, zoom_out.center(), Modifiers::default());
+    assert_ne!(zoom(&shell, vcx), after_in);
+    click(vcx, zoom_fit.center(), Modifiers::default());
+    assert_eq!(zoom(&shell, vcx), BoardZoom::Fit);
+}
+
+#[gpui::test]
+fn select_all_and_rename_shortcuts_work_from_board_focus(cx: &mut TestAppContext) {
+    let (shell, vcx) = mount(cx, corne_model("board-shortcuts"));
+    vcx.update(|_, cx| {
+        let b =
+            vile_desktop::menus::bindings(vile_desktop::menus::current_platform(), |_| true, cx);
+        cx.bind_keys(b);
+    });
+    let ks = keys(&shell, vcx);
+    click_key(vcx, &ks[0].id, Modifiers::default());
+    let select_all = if cfg!(target_os = "macos") {
+        "cmd-a"
+    } else {
+        "ctrl-a"
+    };
+    let rename = if cfg!(target_os = "macos") {
+        "cmd-r"
+    } else {
+        "ctrl-r"
+    };
+    vcx.simulate_keystrokes(select_all);
+    vcx.run_until_parked();
+    assert_eq!(selection(&shell, vcx).len(), ks.len());
+    vcx.simulate_keystrokes(rename);
+    vcx.run_until_parked();
+    assert!(shell.read_with(vcx, |s, cx| s.model(cx).sheets.rename.is_some()));
 }

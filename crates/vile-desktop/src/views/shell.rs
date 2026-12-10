@@ -173,9 +173,13 @@ impl Shell {
             cx.new(|cx| inspector::InspectorView::new(state, shell, focus, chrome, cx))
         };
         let picker = {
-            let (state, shell, focus) =
-                (state.clone(), cx.entity().downgrade(), board_focus.clone());
-            cx.new(|cx| picker::PickerView::new(state, shell, focus, window, cx))
+            let (state, shell, focus, chrome) = (
+                state.clone(),
+                cx.entity().downgrade(),
+                board_focus.clone(),
+                chrome.clone(),
+            );
+            cx.new(|cx| picker::PickerView::new(state, shell, focus, chrome, window, cx))
         };
         regions.register(
             RegionId::Picker,

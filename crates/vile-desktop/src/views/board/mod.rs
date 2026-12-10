@@ -34,9 +34,10 @@ use vile_app_core::geometry::{
     Box as VBox, Point, REVEAL_MARGIN, RevealRect, Size, clamp_center, clamp_scale, fit_scale,
     reveal_shift, rotate, view_box_for, zoom_at,
 };
-use vile_app_core::registry::{CommandId, KeyLike};
+use vile_app_core::registry::{CommandId, KeyLike, shortcut_label};
 use vile_app_core::settings::BoardZoom;
 use vile_session::dto::BoardKeyDto;
+use vile_ui::controls::{Button, ButtonVariant, Icon};
 use vile_ui::dnd::DropTargetExt;
 use vile_ui::theme::ActiveTheme;
 use vile_ui::tooltip::Tooltip;
@@ -44,6 +45,7 @@ use vile_ui::tooltip::Tooltip;
 use super::layer_bar::{Chrome, LayerBar};
 use super::{AppState, Shell};
 use crate::menus::RunCommand;
+use crate::startup::PLATFORM;
 use hit::{Gesture, U, painted_key};
 use paint::{Scene, ViewTransform};
 
@@ -168,18 +170,27 @@ impl BoardView {
         let b = key_box(key);
         let to_x = |x: f64| f.size.w / 2.0 + (x - f.c.x) * f.s;
         let to_y = |y: f64| f.size.h / 2.0 + (y - f.c.y) * f.s;
-        // The inspector card floats over the board (`boardOccluders`): area-local rectangles.
+        // The inspector card, picker bar, popup and zoom controls float over the board
+        // (`boardOccluders`): area-local rectangles.
         let o = self.area.get().origin;
-        let card = self.chrome.card.get();
-        let occluders: Vec<RevealRect> = (card.size.width > px(0.) && card.size.height > px(0.))
-            .then(|| RevealRect {
-                l: f64::from(f32::from(card.left() - o.x)),
-                t: f64::from(f32::from(card.top() - o.y)),
-                r: f64::from(f32::from(card.right() - o.x)),
-                b: f64::from(f32::from(card.bottom() - o.y)),
+        let to_rect = |b: Bounds<Pixels>| {
+            (b.size.width > px(0.) && b.size.height > px(0.)).then(|| RevealRect {
+                l: f64::from(f32::from(b.left() - o.x)),
+                t: f64::from(f32::from(b.top() - o.y)),
+                r: f64::from(f32::from(b.right() - o.x)),
+                b: f64::from(f32::from(b.bottom() - o.y)),
             })
-            .into_iter()
-            .collect();
+        };
+        let occluders: Vec<RevealRect> = [
+            Some(self.chrome.card.get()),
+            self.chrome.picker_bar.get(),
+            self.chrome.picker_popup.get(),
+            self.chrome.zoom_controls.get(),
+        ]
+        .into_iter()
+        .flatten()
+        .filter_map(to_rect)
+        .collect();
         let shift = reveal_shift(
             RevealRect {
                 l: to_x(b.l),
@@ -287,7 +298,13 @@ impl BoardView {
         let p = self.units(e.position, cx);
         let m = e.modifiers;
         window.focus(&self.focus, cx);
-        self.gesture = Some(Gesture::press(&self.keys(cx), p, m.shift || m.platform));
+        let toggle = m.shift
+            || if cfg!(target_os = "macos") {
+                m.platform
+            } else {
+                m.control
+            };
+        self.gesture = Some(Gesture::press(&self.keys(cx), p, toggle));
         cx.stop_propagation();
         cx.notify();
     }
@@ -340,7 +357,7 @@ impl BoardView {
         ))
     }
 
-    /// Enter edits the cursor key; Alt+Enter, Shift+F10 and the Menu key open its menu.
+    /// Space clicks the cursor key, Enter edits it; Alt+Enter, Shift+F10 and Menu open its menu.
     fn key_chords(
         &mut self,
         e: &KeyDownEvent,
@@ -354,8 +371,21 @@ impl BoardView {
             return false;
         }
         let plain = !(m.control || m.platform || m.function);
+        if k.key == "space" && plain && !m.alt {
+            self.dispatch(
+                Command::ClickKey {
+                    id: cursor,
+                    toggle: m.shift,
+                },
+                window,
+                cx,
+            );
+            return true;
+        }
         if k.key == "enter" && plain && !m.alt && !m.shift {
-            self.dispatch(Command::EditKey(cursor), window, cx);
+            if !self.locked(cx) {
+                self.dispatch(Command::EditKey(cursor), window, cx);
+            }
             return true;
         }
         let menu = (k.key == "enter" && plain && m.alt)
@@ -385,7 +415,8 @@ impl BoardView {
         let p = self.units(e.position, cx);
         let keys = self.keys(cx);
         if let Some(g) = &mut self.gesture {
-            self.drop = g.move_to(&keys, p);
+            let drop = g.move_to(&keys, p);
+            self.drop = if self.locked(cx) { None } else { drop };
             cx.notify();
             return;
         }
@@ -408,11 +439,15 @@ impl BoardView {
         self.drop = None;
         let p = self.units(e.position, cx);
         let keys = self.keys(cx);
-        let edit = (!g.moved && e.click_count >= 2)
+        let locked = self.locked(cx);
+        let edit = (!g.moved && !locked && e.click_count >= 2)
             .then(|| g.key.clone())
             .flatten();
         if let Some(cmd) = g.release(&keys, p, e.modifiers.alt) {
-            self.dispatch(cmd, window, cx);
+            let moved_edit = !matches!(cmd, Command::ClickKey { .. } | Command::BlankClick);
+            if !(locked && moved_edit) {
+                self.dispatch(cmd, window, cx);
+            }
         }
         if let Some(id) = edit {
             self.dispatch(Command::EditKey(id), window, cx);
@@ -685,6 +720,152 @@ impl Render for BoardView {
         )
         .absolute()
         .size_full();
+        let (legend_label, legend_title) = {
+            let model = &self.state.read(cx).model;
+            let base = model.view().map(|v| v.diff_base.as_str()).unwrap_or("disk");
+            match base {
+                "device" => (
+                    "Differs from keyboard",
+                    format!(
+                        "A dot marks what differs from {} as last read.",
+                        model.keyboard_name()
+                    ),
+                ),
+                "git" => (
+                    "Changed since commit",
+                    format!(
+                        "A dot marks what differs from {} in the last Git commit.",
+                        model.file_name()
+                    ),
+                ),
+                _ => (
+                    "Changed since save",
+                    format!(
+                        "A dot marks what differs from {} as last saved.",
+                        model.file_name()
+                    ),
+                ),
+            }
+        };
+        let c = cx.theme().colors.clone();
+        let m = cx.theme().metrics.clone();
+        let toggle_key = if cfg!(target_os = "macos") {
+            "⌘"
+        } else {
+            "Ctrl"
+        };
+        let pct = (scale * 100.0).round() as u32;
+        let zoom_level = if zoom == BoardZoom::Fit {
+            "Fit".to_string()
+        } else {
+            format!("{pct}%")
+        };
+        let zoom_out_tip = format!(
+            "Zoom out · {}",
+            shortcut_label(CommandId::ZoomOut, PLATFORM)
+        );
+        let zoom_fit_tip = format!(
+            "Fit to window · {}",
+            shortcut_label(CommandId::ZoomFit, PLATFORM)
+        );
+        let zoom_in_tip = format!("Zoom in · {}", shortcut_label(CommandId::ZoomIn, PLATFORM));
+        let zoom_chrome = self.chrome.clone();
+        let (sh_out, sh_fit, sh_in) = (self.shell.clone(), self.shell.clone(), self.shell.clone());
+        let caption = div()
+            .id("board-caption")
+            .debug_selector(|| "board-caption".into())
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap(m.space_4)
+            .pt(m.space_2)
+            .text_size(px(10.))
+            .text_color(c.text_muted)
+            .child(
+                div()
+                    .id("board-legend")
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(m.space_2)
+                    .whitespace_nowrap()
+                    .tooltip(Tooltip::text(legend_title))
+                    .child(div().size(px(4.)).rounded_full().bg(c.changed_marker))
+                    .child(legend_label),
+            )
+            .child(div().ml_auto().child(format!(
+                "Shift- or {toggle_key}-click to add or remove · Double-click to type a keycode"
+            )))
+            .child(
+                div()
+                    .id("zoom-controls")
+                    .debug_selector(|| "zoom-controls".into())
+                    .role(Role::Group)
+                    .aria_label("Zoom")
+                    .relative()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(2.))
+                    .ml(m.space_3)
+                    .p(px(1.))
+                    .bg(c.surface_sunken)
+                    .border_1()
+                    .border_color(c.border)
+                    .rounded(px(8.))
+                    .child(
+                        div().debug_selector(|| "zoom-out".into()).child(
+                            Button::icon("zoom-out", Icon::Minus, "Zoom out")
+                                .tooltip(zoom_out_tip.clone())
+                                .disabled_when(scale <= 0.25 + 0.001, zoom_out_tip)
+                                .on_click(move |_, window, cx| {
+                                    sh_out
+                                        .update(cx, |s, cx| {
+                                            s.dispatch(Command::Run(CommandId::ZoomOut), window, cx)
+                                        })
+                                        .ok();
+                                }),
+                        ),
+                    )
+                    .child(
+                        div().debug_selector(|| "zoom-level".into()).child(
+                            Button::new("zoom-level", zoom_level)
+                                .variant(ButtonVariant::Ghost)
+                                .aria_label(format!("Zoom {pct}%. Fit to window"))
+                                .tooltip(zoom_fit_tip)
+                                .on_click(move |_, window, cx| {
+                                    sh_fit
+                                        .update(cx, |s, cx| {
+                                            s.dispatch(Command::Run(CommandId::ZoomFit), window, cx)
+                                        })
+                                        .ok();
+                                }),
+                        ),
+                    )
+                    .child(
+                        div().debug_selector(|| "zoom-in".into()).child(
+                            Button::icon("zoom-in", Icon::Plus, "Zoom in")
+                                .tooltip(zoom_in_tip.clone())
+                                .disabled_when(scale >= 4.0 - 0.001, zoom_in_tip)
+                                .on_click(move |_, window, cx| {
+                                    sh_in
+                                        .update(cx, |s, cx| {
+                                            s.dispatch(Command::Run(CommandId::ZoomIn), window, cx)
+                                        })
+                                        .ok();
+                                }),
+                        ),
+                    )
+                    .child(
+                        canvas(
+                            move |bounds, _, _| zoom_chrome.zoom_controls.set(Some(bounds)),
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .size_full(),
+                    ),
+            );
         div()
             .id("board")
             .key_context("Board")
@@ -750,5 +931,6 @@ impl Render for BoardView {
                     .child(painter)
                     .children(markers),
             )
+            .child(caption)
     }
 }

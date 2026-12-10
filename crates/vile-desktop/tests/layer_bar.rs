@@ -345,3 +345,53 @@ fn reveal_keeps_a_key_out_from_under_the_card(cx: &mut TestAppContext) {
     }
     assert!(checked > 10);
 }
+
+/// vitest: lib/regions.test.ts "entryPoint > ribbon: uses the current layer, else the first button"
+#[gpui::test]
+fn ribbon_entry_point_focuses_the_current_layer_tab(cx: &mut TestAppContext) {
+    let (shell, cx) = mount(cx, "entry-ribbon");
+    dispatch(&shell, cx, Command::SelectLayer(2));
+    dispatch(
+        &shell,
+        cx,
+        Command::FocusIn(Some(vile_app_core::focus::RegionId::Board)),
+    );
+    let tab2 = shell.read_with(cx, |s, cx| s.layer_bar.read(cx).tab_focus(2).unwrap());
+    shell.update_in(cx, |s, window, cx| {
+        s.run_effects(
+            vec![vile_app_core::app::Effect::Focus(
+                vile_app_core::app::FocusTarget::Region(vile_app_core::focus::RegionId::Ribbon),
+            )],
+            window,
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    assert!(cx.update(|w, _| tab2.is_focused(w)));
+}
+
+#[gpui::test]
+fn choose_layer_dialog_swaps_and_cancels(cx: &mut TestAppContext) {
+    let (shell, cx) = mount(cx, "choose-layer");
+    let before0 = layer_name(&shell, cx, 0);
+    let before2 = layer_name(&shell, cx, 2);
+    dispatch(&shell, cx, Command::Run(CommandId::SwapLayer));
+    assert!(cx.debug_bounds("choose-layer-dialog").is_some());
+    assert!(shell.read_with(cx, |s, cx| s.model(cx).modal_open()));
+    // Click layer 2 in the dialog.
+    let btn2 = bounds(cx, "choose-layer-2");
+    cx.simulate_click(btn2.center(), gpui::Modifiers::default());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("choose-layer-dialog").is_none());
+    assert_eq!(layer(&shell, cx), 2);
+    assert_eq!(layer_name(&shell, cx, 2), before0);
+    assert_eq!(layer_name(&shell, cx, 0), before2);
+
+    // Cancel via Escape keeps selection and closes the dialog.
+    dispatch(&shell, cx, Command::Run(CommandId::MoveLayer));
+    assert!(cx.debug_bounds("choose-layer-dialog").is_some());
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("choose-layer-dialog").is_none());
+    assert!(shell.read_with(cx, |s, cx| s.model(cx).sheets.layer_action.is_none()));
+}

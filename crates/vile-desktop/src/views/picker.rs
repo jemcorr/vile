@@ -30,6 +30,7 @@ use vile_ui::text_input::{TextInput, TextInputEvent};
 use vile_ui::theme::ActiveTheme;
 use vile_ui::tooltip::Tooltip;
 
+use super::layer_bar::Chrome;
 use super::picker_tiles::{self as tiles, GAP, MIN_TILE_W, Row};
 use super::{AppState, Shell};
 
@@ -54,6 +55,7 @@ pub struct PickerView {
     state: Entity<AppState>,
     shell: WeakEntity<Shell>,
     fallback_focus: FocusHandle,
+    chrome: Rc<Chrome>,
     ps: PickerState,
     input: Entity<TextInput>,
     _input_sub: Subscription,
@@ -92,6 +94,7 @@ impl PickerView {
         state: Entity<AppState>,
         shell: WeakEntity<Shell>,
         fallback_focus: FocusHandle,
+        chrome: Rc<Chrome>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -120,6 +123,7 @@ impl PickerView {
             state,
             shell,
             fallback_focus,
+            chrome,
             ps: PickerState::new(),
             input,
             _input_sub: sub,
@@ -253,6 +257,10 @@ impl PickerView {
     }
 
     fn after_change(&mut self, cx: &mut Context<Self>) {
+        if !self.ps.open {
+            self.popup_bounds.set(Bounds::default());
+            self.chrome.picker_popup.set(None);
+        }
         if self.synced_open != self.ps.open {
             self.synced_open = self.ps.open;
             let open = self.ps.open;
@@ -451,7 +459,21 @@ impl Render for PickerView {
             (m.view().is_some(), m.target_label(), m.ui.base_target)
         };
         if !has_view {
+            self.chrome.picker_bar.set(None);
+            self.chrome.picker_popup.set(None);
             return div().into_any_element();
+        }
+        let bar_b = self.bar_bounds.get();
+        self.chrome
+            .picker_bar
+            .set((bar_b.size.width > px(0.) && bar_b.size.height > px(0.)).then_some(bar_b));
+        if self.ps.open {
+            let pop_b = self.popup_bounds.get();
+            self.chrome
+                .picker_popup
+                .set((pop_b.size.width > px(0.) && pop_b.size.height > px(0.)).then_some(pop_b));
+        } else {
+            self.chrome.picker_popup.set(None);
         }
         let theme = cx.theme().clone();
         let (c, m) = (&theme.colors, &theme.metrics);
