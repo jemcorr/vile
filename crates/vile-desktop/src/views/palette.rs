@@ -5,10 +5,11 @@
 //! `ui.mode = "normal"`), then dispatches `Command::Run` or `Command::RunArg`.
 
 use gpui::{App, Entity, SharedString, WeakEntity, Window};
-use vile_app_core::app::{Command, KeyTarget};
+use vile_app_core::app::{AppModel, Command, KeyTarget};
 use vile_app_core::registry::{
     COMMANDS, CommandArg, CommandId, KeyLike, filter_commands, parse_layer_arg,
 };
+use vile_app_core::update::{UpdaterStatus, update_command_reason};
 use vile_ui::palette::{ArgSpec, PaletteItem, PaletteProvider, PaletteTexts};
 
 use super::toolbar::hint_keys;
@@ -36,14 +37,16 @@ pub fn escape() -> Command {
     }
 }
 
-/// Why an update command cannot run (`updateReason` in `lib/updater.svelte.ts`). The GPUI app
-/// has no updater yet (P6), so no update is ever ready. The automatic-check commands keep the
-/// registry's answer: their state has no home until the updater exists.
+/// Why an update command cannot run for idle defaults (used by static palette/menu tests).
 pub fn update_reason(id: CommandId) -> &'static str {
-    match id {
-        CommandId::RestartToUpdate => "No update is ready",
-        _ => "",
-    }
+    update_command_reason(id, UpdaterStatus::default())
+}
+
+/// Live reason an update command cannot run, combining [`crate::updater::UpdaterGlobal`],
+/// [`AppModel::settings`], and active write status.
+pub fn live_update_reason(model: &AppModel, id: CommandId, cx: &App) -> &'static str {
+    let status = crate::updater::current_status(model.settings.auto_updates, model.writing(), cx);
+    update_command_reason(id, status)
 }
 
 /// The palette texts from `Palette.svelte`.
@@ -70,7 +73,7 @@ impl PaletteProvider for Provider {
                 if !keys.is_empty() {
                     item = item.hint(keys);
                 }
-                let reason = Some(update_reason(c.id))
+                let reason = Some(live_update_reason(model, c.id, cx))
                     .filter(|r| !r.is_empty())
                     .unwrap_or_else(|| model.reason(c.id));
                 if !reason.is_empty() {

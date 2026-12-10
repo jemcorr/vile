@@ -20,6 +20,7 @@ pub mod menus;
 pub mod screenshots;
 pub mod startup;
 pub mod theme;
+pub mod updater;
 pub mod views;
 
 pub use startup::{Approve, Close, Quit, Restart, WriteToKeyboard};

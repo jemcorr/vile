@@ -7,6 +7,7 @@
 
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::time::Duration;
 
 use gpui::{
     AnyWindowHandle, Context, Entity, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent,
@@ -162,6 +163,7 @@ pub struct Shell {
     blank_press: Option<gpui::Point<Pixels>>,
     window: AnyWindowHandle,
     pub(crate) timers: Vec<(Timer, Task<()>)>,
+    pub(crate) update_timer: Option<Task<()>>,
     palette: Option<OverlayId>,
     palette_view: Option<gpui::WeakEntity<vile_ui::palette::Palette>>,
     _palette_sub: Option<Subscription>,
@@ -291,6 +293,7 @@ impl Shell {
             blank_press: None,
             window: window.window_handle(),
             timers: Vec::new(),
+            update_timer: None,
             palette: None,
             palette_view: None,
             _palette_sub: None,
@@ -303,10 +306,20 @@ impl Shell {
         shell
     }
 
-    /// Runs the model's start-up effects (the definition refresh).
+    /// Runs the model's start-up effects (the definition refresh and optional auto-update timer).
     pub fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if cx.try_global::<crate::updater::UpdaterGlobal>().is_none() {
+            cx.set_global(crate::updater::UpdaterGlobal::default());
+        }
         let fx = self.state.update(cx, |s, _| s.model.start());
         self.run_effects(fx, window, cx);
+        if self.model(cx).settings.auto_updates && crate::updater::current_support().is_ok() {
+            self.schedule_update_check(
+                Duration::from_millis(vile_app_core::update::FIRST_CHECK_MS),
+                window,
+                cx,
+            );
+        }
     }
 
     /// The model.
@@ -369,7 +382,7 @@ impl Shell {
             .unwrap_or_else(|| self.workspaces_focus.clone())
     }
 
-    fn after(&mut self, fx: Vec<Effect>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn after(&mut self, fx: Vec<Effect>, window: &mut Window, cx: &mut Context<Self>) {
         self.run_effects(fx, window, cx);
         self.sync_overlays(window, cx);
         cx.notify();

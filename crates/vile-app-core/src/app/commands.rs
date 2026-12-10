@@ -59,7 +59,10 @@ impl AppModel {
             RestartToUpdate => out.push(Effect::RequestRestart),
             AutoUpdatesOn | AutoUpdatesOff => {
                 let on = id == AutoUpdatesOn;
+                self.settings.auto_updates = on;
                 out.push(Effect::SetAutoUpdates(on));
+                out.push(Effect::SaveSettings);
+                out.push(Effect::RefreshMenu);
                 self.say(
                     if on {
                         "Automatic update checks are on"

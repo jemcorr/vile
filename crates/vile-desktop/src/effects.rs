@@ -2,14 +2,14 @@
 //! model's `on_device_read` / `on_definition_refreshed`), through `Shell::dispatch` for
 //! synchronous answers and `Shell::later` for async ones.
 //!
-//! Not wired yet, each a no-op until its WP: updates (`RestartToUpdate`, `RequestRestart`,
-//! `CheckForUpdates`, `SetAutoUpdates`: no updater in the GPUI app yet, P6), focus on feature slots (P5).
+//! Not wired yet, each a no-op until its WP: focus on feature slots (P5).
 
 use std::time::Duration;
 
 use gpui::{Context, PathPromptOptions, Window};
-use vile_app_core::app::{Command, DeviceReadKind, Effect, FocusTarget};
+use vile_app_core::app::{Command, DeviceReadKind, Effect, FocusTarget, ToastAction, ToastRun};
 use vile_app_core::focus::RegionId;
+use vile_app_core::update::{CHECK_INTERVAL_MS, UpdateNotice, UpdatePhase};
 use vile_session::DeviceDto;
 use vile_ui::jobs::spawn_job;
 use vile_ui::theme::{ActiveTheme, Appearance};
@@ -221,10 +221,46 @@ impl Shell {
                     }
                 }
             }
-            Effect::RestartToUpdate { .. }
-            | Effect::RequestRestart
-            | Effect::CheckForUpdates { .. }
-            | Effect::SetAutoUpdates(_) => {}
+            Effect::RestartToUpdate { .. } => {
+                if quit_or_restart_allowed(cx) {
+                    self.install_and_restart_update(window, cx);
+                }
+            }
+            Effect::RequestRestart => {
+                if !quit_or_restart_allowed(cx) {
+                    return;
+                }
+                let ready = cx
+                    .try_global::<crate::updater::UpdaterGlobal>()
+                    .is_some_and(|u| u.ready.is_some());
+                if !ready {
+                    return;
+                }
+                let unsaved = {
+                    let m = self.model(cx);
+                    m.view().is_some_and(|v| v.dirty) || m.has_drafts()
+                };
+                if unsaved {
+                    self.later(cx, |m| m.dispatch(Command::AskRestart));
+                } else {
+                    self.install_and_restart_update(window, cx);
+                }
+            }
+            Effect::CheckForUpdates { manual } => {
+                self.check_for_updates(manual, window, cx);
+            }
+            Effect::SetAutoUpdates(on) => {
+                if on && crate::updater::current_support().is_ok() {
+                    self.schedule_update_check(
+                        Duration::from_millis(CHECK_INTERVAL_MS),
+                        window,
+                        cx,
+                    );
+                } else {
+                    self.update_timer = None;
+                }
+                refresh_menus(self.model(cx), cx);
+            }
             Effect::FindKeycode => {
                 let picker = self.picker.clone();
                 picker.update(cx, |p, cx| p.find_keycode(window, cx));
@@ -320,8 +356,232 @@ pub fn ui_theme_mode(mode: vile_app_core::settings::ThemeMode) -> vile_ui::theme
 pub fn refresh_menus(model: &vile_app_core::app::AppModel, cx: &gpui::App) {
     cx.set_menus(menus::build_menus(
         menus::current_platform(),
-        |id| model.menu_enabled(id) && crate::views::palette::update_reason(id).is_empty(),
+        |id| {
+            model.menu_enabled(id)
+                && crate::views::palette::live_update_reason(model, id, cx).is_empty()
+        },
         |id| model.menu_checked(id),
         model.menu_blocked(),
     ));
+}
+
+impl Shell {
+    pub(crate) fn schedule_update_check(
+        &mut self,
+        delay: Duration,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.update_timer = Some(cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(delay).await;
+            this.update_in(cx, |s, window, cx| {
+                s.update_timer = None;
+                if s.model(cx).settings.auto_updates {
+                    s.check_for_updates(false, window, cx);
+                    s.schedule_update_check(Duration::from_millis(CHECK_INTERVAL_MS), window, cx);
+                }
+            })
+            .ok();
+        }));
+    }
+
+    pub(crate) fn check_for_updates(
+        &mut self,
+        manual: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Err(reason) = crate::updater::current_support() {
+            let g = cx.default_global::<crate::updater::UpdaterGlobal>();
+            g.support_reason = Some(reason);
+            refresh_menus(self.model(cx), cx);
+            if manual {
+                self.notify_toast(
+                    UpdateNotice {
+                        text: reason.into(),
+                        error: false,
+                        action: None,
+                        detail: None,
+                        sticky: false,
+                    },
+                    window,
+                    cx,
+                );
+            }
+            return;
+        }
+        {
+            let g = cx.default_global::<crate::updater::UpdaterGlobal>();
+            g.support_reason = None;
+            if matches!(g.phase, UpdatePhase::Checking | UpdatePhase::Downloading) {
+                return;
+            }
+            g.phase = UpdatePhase::Checking;
+        }
+        refresh_menus(self.model(cx), cx);
+
+        spawn_job(
+            cx,
+            "vile-check-updates",
+            |_, _| crate::updater::check_and_stage_update(env!("CARGO_PKG_VERSION")),
+            |_, _: (), _| {},
+            move |this, result, cx| {
+                this.finish_update_check(manual, result, cx);
+            },
+        );
+    }
+
+    fn finish_update_check(
+        &mut self,
+        manual: bool,
+        result: Result<Option<crate::updater::StagedUpdate>, String>,
+        cx: &mut Context<Self>,
+    ) {
+        match result {
+            Err(detail) => {
+                cx.default_global::<crate::updater::UpdaterGlobal>().phase = UpdatePhase::Error;
+                refresh_menus(self.model(cx), cx);
+                if manual {
+                    self.notify_toast_deferred(
+                        UpdateNotice {
+                            text: "Could not check for updates".into(),
+                            error: true,
+                            action: None,
+                            detail: Some(detail),
+                            sticky: false,
+                        },
+                        cx,
+                    );
+                } else {
+                    log::warn!("automatic update check failed: {detail}");
+                }
+            }
+            Ok(None) => {
+                cx.default_global::<crate::updater::UpdaterGlobal>().phase = UpdatePhase::Idle;
+                refresh_menus(self.model(cx), cx);
+                if manual {
+                    let msg = format!("vile {} is up to date", env!("CARGO_PKG_VERSION"));
+                    self.notify_toast_deferred(
+                        UpdateNotice {
+                            text: msg,
+                            error: false,
+                            action: None,
+                            detail: None,
+                            sticky: false,
+                        },
+                        cx,
+                    );
+                }
+            }
+            Ok(Some(staged)) => {
+                let ver = staged.version.clone();
+                let already_ready = {
+                    let g = cx.default_global::<crate::updater::UpdaterGlobal>();
+                    g.phase = UpdatePhase::Idle;
+                    g.ready.as_ref().is_some_and(|r| r.version == ver)
+                        || (!manual && g.announced_version.as_deref() == Some(ver.as_str()))
+                };
+                if already_ready {
+                    let _ = std::fs::remove_dir_all(&staged.staging_dir);
+                    refresh_menus(self.model(cx), cx);
+                    return;
+                }
+                {
+                    let g = cx.default_global::<crate::updater::UpdaterGlobal>();
+                    if let Some(old) = g.ready.replace(staged) {
+                        let _ = std::fs::remove_dir_all(&old.staging_dir);
+                    }
+                    g.announced_version = Some(ver.clone());
+                }
+                refresh_menus(self.model(cx), cx);
+                let msg = format!("vile {ver} is ready to install");
+                self.notify_toast_deferred(
+                    UpdateNotice {
+                        text: msg,
+                        error: false,
+                        action: Some(("Restart to update".into(), ToastRun::RestartToUpdate)),
+                        detail: None,
+                        sticky: true,
+                    },
+                    cx,
+                );
+            }
+        }
+    }
+
+    fn install_and_restart_update(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(staged) = cx
+            .default_global::<crate::updater::UpdaterGlobal>()
+            .ready
+            .take()
+        else {
+            return;
+        };
+        match crate::updater::install_staged_update(&staged) {
+            Ok(target) => {
+                if let Err(detail) = crate::updater::relaunch_app(&target) {
+                    cx.default_global::<crate::updater::UpdaterGlobal>().phase = UpdatePhase::Error;
+                    refresh_menus(self.model(cx), cx);
+                    self.notify_toast(
+                        UpdateNotice {
+                            text: "Could not restart to apply update".into(),
+                            error: true,
+                            action: None,
+                            detail: Some(detail),
+                            sticky: false,
+                        },
+                        window,
+                        cx,
+                    );
+                } else {
+                    cx.quit();
+                }
+            }
+            Err(detail) => {
+                {
+                    let g = cx.default_global::<crate::updater::UpdaterGlobal>();
+                    g.announced_version = None;
+                    g.phase = UpdatePhase::Error;
+                }
+                refresh_menus(self.model(cx), cx);
+                self.notify_toast(
+                    UpdateNotice {
+                        text: "Could not install update".into(),
+                        error: true,
+                        action: None,
+                        detail: Some(detail),
+                        sticky: false,
+                    },
+                    window,
+                    cx,
+                );
+            }
+        }
+    }
+
+    fn notify_toast(&mut self, notice: UpdateNotice, window: &mut Window, cx: &mut Context<Self>) {
+        let action = notice
+            .action
+            .map(|(label, run)| ToastAction::Run { label, run });
+        let fx = self.state.update(cx, |s, _| {
+            s.model.notify(
+                notice.text,
+                notice.error,
+                action,
+                notice.detail.unwrap_or_default(),
+                notice.sticky,
+            )
+        });
+        self.after(fx, window, cx);
+    }
+
+    fn notify_toast_deferred(&self, notice: UpdateNotice, cx: &mut Context<Self>) {
+        let action = notice
+            .action
+            .map(|(label, run)| ToastAction::Run { label, run });
+        let detail = notice.detail.unwrap_or_default();
+        self.later(cx, move |m| {
+            m.notify(notice.text, notice.error, action, detail, notice.sticky)
+        });
+    }
 }
