@@ -79,8 +79,12 @@ fn most_rotated() -> &'static str {
 }
 
 fn shoot(cx: &mut VisualTestAppContext, model: AppModel, path: &Path) {
+    shoot_sized(cx, model, path, 1100., 760.);
+}
+
+fn shoot_sized(cx: &mut VisualTestAppContext, model: AppModel, path: &Path, w: f32, h: f32) {
     let window = cx
-        .open_offscreen_window(size(px(1100.), px(760.)), |window, cx| {
+        .open_offscreen_window(size(px(w), px(h)), |window, cx| {
             cx.new(|cx| Shell::new(model, window, cx))
         })
         .expect("open window");
@@ -149,6 +153,7 @@ pub fn write(dir: &Path) {
     shortcuts_shot(&mut cx, dir);
     apply_shots(&mut cx, dir);
     p5_shots(&mut cx, dir);
+    p6_shots(&mut cx, dir);
     let mut zoomed = model();
     zoomed.dispatch(vile_app_core::app::Command::SetBoardZoom(
         vile_app_core::settings::BoardZoom::Scale(2.5),
@@ -691,4 +696,53 @@ fn p5_shots(cx: &mut VisualTestAppContext, dir: &Path) {
     );
     overlays.dispatch(Command::Run(CommandId::ToggleComboOverlay));
     shoot(cx, overlays, &dir.join("board-combo-overlays-dark.png"));
+}
+
+/// Captures dark-theme P6 screenshots: matrix view, knobs disclosure, and compact workspace.
+fn p6_shots(cx: &mut VisualTestAppContext, dir: &Path) {
+    use vile_app_core::app::Command;
+    use vile_app_core::registry::CommandId;
+
+    cx.update(|cx| vile_ui::theme::set_mode(cx, vile_ui::theme::ThemeMode::Dark));
+
+    let mut matrix = model();
+    matrix.dispatch(Command::Run(CommandId::ViewMatrix));
+    shoot(cx, matrix, &dir.join("board-matrix-dark.png"));
+
+    let mut compact = model();
+    compact.dispatch(Command::Run(CommandId::PanelCombos));
+    shoot_sized(
+        cx,
+        compact,
+        &dir.join("workspace-compact-dark.png"),
+        700.,
+        700.,
+    );
+
+    let knobs_model = profile_model("bdn9-rev2");
+    let window = cx
+        .open_offscreen_window(size(px(1100.), px(760.)), |window, cx| {
+            cx.new(|cx| Shell::new(knobs_model, window, cx))
+        })
+        .expect("open window");
+    let any: AnyWindowHandle = window.into();
+    let shell = window.root(cx).expect("shell");
+    cx.update_window(any, |_, _, cx| {
+        shell.update(cx, |s, cx| {
+            s.board.update(cx, |b, cx| b.set_knobs_open(true, cx));
+        });
+    })
+    .expect("open knobs disclosure");
+    cx.run_until_parked();
+    cx.capture_screenshot(any).expect("layout capture");
+    cx.run_until_parked();
+    let knobs_path = dir.join("board-knobs-dark.png");
+    cx.capture_screenshot(any)
+        .expect("capture")
+        .save(&knobs_path)
+        .expect("write png");
+    println!("wrote {}", knobs_path.display());
+    cx.update_window(any, |_, window, _| window.remove_window())
+        .expect("close window");
+    cx.run_until_parked();
 }

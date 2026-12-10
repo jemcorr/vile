@@ -53,6 +53,9 @@ fn render_shell_screenshots() {
         "workspace-macros-dark.png",
         "workspace-overrides-dark.png",
         "board-combo-overlays-dark.png",
+        "board-matrix-dark.png",
+        "workspace-compact-dark.png",
+        "board-knobs-dark.png",
     ] {
         let path = dir.join(name);
         let len = std::fs::metadata(&path)

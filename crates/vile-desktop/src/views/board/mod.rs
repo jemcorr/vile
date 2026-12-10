@@ -1027,6 +1027,7 @@ impl Render for BoardView {
                     .flex_col()
                     .gap(m.space_2)
                     .pt(m.space_2)
+                    .when(self.knobs_open, |d| d.pb(px(52.)))
                     .border_t_1()
                     .border_color(c.border)
                     .child(
@@ -1161,7 +1162,7 @@ impl Render for BoardView {
                     .children(markers)
                     .children(overlay_pills),
             )
-            .child(caption)
             .children(knobs)
+            .child(caption)
     }
 }
