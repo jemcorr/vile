@@ -68,6 +68,9 @@ jobs:
 
       - run: cargo test --workspace
       - run: cargo test -p vile-cli --features sim --test device
+      - run: cargo test -p vile-desktop --features sim --test backend_guard
+      - run: cargo test -p vile-desktop --features sim --test e2e_sim
+        if: runner.os != 'Windows'
       - run: cargo clippy --workspace --all-targets -- -D warnings
 
       - run: npm ci
