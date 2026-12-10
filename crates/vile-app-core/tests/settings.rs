@@ -121,6 +121,7 @@ fn round_trip_save_and_load() {
         board_zoom: BoardZoom::Scale(1.5),
         panel_side: 300.0,
         inspector_collapsed: true,
+        auto_updates: true,
     };
     save(&path, &settings).expect("save");
     assert_eq!(load(&path), settings);
@@ -128,6 +129,7 @@ fn round_trip_save_and_load() {
     assert!(text.contains("\"boardView\""));
     assert!(text.contains("\"panelSide\""));
     assert!(text.contains("\"inspectorCollapsed\""));
+    assert!(text.contains("\"autoUpdates\""));
     let _ = fs::remove_dir_all(&dir);
 }
 

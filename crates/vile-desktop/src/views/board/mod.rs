@@ -20,6 +20,7 @@ pub mod hit;
 pub mod paint;
 
 use std::cell::Cell;
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use gpui::{
@@ -29,20 +30,22 @@ use gpui::{
     StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window, canvas, div, prelude::*,
     px,
 };
-use vile_app_core::app::{Command, KeyTarget};
+use vile_app_core::app::{Command, KeyTarget, encoder_label, visible_encoder_paths};
 use vile_app_core::geometry::{
-    Box as VBox, Point, REVEAL_MARGIN, RevealRect, Size, clamp_center, clamp_scale, fit_scale,
-    reveal_shift, rotate, view_box_for, zoom_at,
+    Box as VBox, Point, REVEAL_MARGIN, RevealRect, Size, clamp_center, clamp_scale,
+    empty_matrix_cells, fit_scale, reveal_shift, rotate, view_box_for, zoom_at,
 };
 use vile_app_core::registry::{CommandId, KeyLike, shortcut_label};
-use vile_app_core::settings::BoardZoom;
+use vile_app_core::settings::{BoardView as ViewMode, BoardZoom};
 use vile_session::dto::BoardKeyDto;
-use vile_ui::controls::{Button, ButtonVariant, Icon};
+use vile_ui::controls::{Button, ButtonVariant, Disclosure, Icon};
 use vile_ui::dnd::DropTargetExt;
 use vile_ui::theme::ActiveTheme;
 use vile_ui::tooltip::Tooltip;
 
 use super::layer_bar::{Chrome, LayerBar};
+use super::workspaces::combo::field_props_for;
+use super::workspaces::field::{changed_dot, diff_has_field, render_field};
 use super::{AppState, Shell};
 use crate::menus::RunCommand;
 use crate::startup::PLATFORM;
@@ -72,6 +75,10 @@ pub struct BoardView {
     shown_zoom: Option<BoardZoom>,
     /// The zoom the pointer set last (wheel, pinch); it does not reveal.
     pointer_zoom_to: Option<BoardZoom>,
+    /// Whether the collapsible "Knobs" section below the board is expanded.
+    knobs_open: bool,
+    /// Focus handles keyed by encoder path (`encoder_layout[layer][i][dir]`), populated when open.
+    knob_handles: HashMap<String, FocusHandle>,
     _observe: Subscription,
 }
 
@@ -101,7 +108,26 @@ impl BoardView {
             pan: None,
             shown_zoom: None,
             pointer_zoom_to: None,
+            knobs_open: false,
+            knob_handles: HashMap::new(),
             _observe,
+        }
+    }
+
+    /// Expands or collapses the "Knobs" section below the board.
+    pub fn set_knobs_open(&mut self, open: bool, cx: &mut Context<Self>) {
+        if self.knobs_open != open {
+            self.knobs_open = open;
+            cx.notify();
+        }
+    }
+
+    fn ensure_knob_handles(&mut self, paths: &[String], cx: &mut Context<Self>) {
+        self.knob_handles.retain(|p, _| paths.contains(p));
+        for p in paths {
+            self.knob_handles
+                .entry(p.clone())
+                .or_insert_with(|| cx.focus_handle());
         }
     }
 
@@ -671,16 +697,23 @@ impl Render for BoardView {
                     .h(px(h as f32))
             })
             .collect();
-        let overlays = {
+        let (overlays, matrix_empties) = {
             let model = &self.state.read(cx).model;
-            if model.ui.show_combos
+            let overlays = if model.ui.show_combos
+                && model.settings.board_view == ViewMode::Keyboard
                 && let Some(v) = model.view()
                 && let Some(cells) = v.layers.get(model.ui.layer)
             {
                 vile_app_core::slots::combo_overlays(&v.combos, cells, &board_keys)
             } else {
                 Vec::new()
-            }
+            };
+            let matrix_empties = if model.settings.board_view == ViewMode::Matrix {
+                empty_matrix_cells(&board_keys)
+            } else {
+                Vec::new()
+            };
+            (overlays, matrix_empties)
         };
         let scene = Scene {
             keys,
@@ -690,6 +723,7 @@ impl Render for BoardView {
             drop: self.drop.clone(),
             marquee: self.gesture.as_ref().and_then(Gesture::marquee),
             combo_overlays: overlays.clone(),
+            matrix_empties,
         };
         let area = self.area.clone();
         let this = cx.entity().downgrade();
@@ -945,6 +979,113 @@ impl Render for BoardView {
                         .size_full(),
                     ),
             );
+        let knobs = {
+            let (encoder_paths, has_encoder_selection) = {
+                let model = &self.state.read(cx).model;
+                match model.view() {
+                    None => (Vec::new(), true),
+                    Some(v) => {
+                        let paths = visible_encoder_paths(v, model.ui.layer);
+                        let has_sel = v
+                            .board
+                            .as_ref()
+                            .and_then(|b| b.encoder_indices.as_ref())
+                            .is_some();
+                        (paths, has_sel)
+                    }
+                }
+            };
+            if encoder_paths.is_empty() {
+                None
+            } else {
+                if self.knobs_open {
+                    self.ensure_knob_handles(&encoder_paths, cx);
+                }
+                let model = &self.state.read(cx).model;
+                let view_dto = model.view();
+                let knobs_dirty = encoder_paths.iter().any(|p| diff_has_field(view_dto, p));
+                let this = cx.entity().downgrade();
+                let sh = self.shell.clone();
+                let disclosure = Disclosure::new("knobs-disclosure", "Knobs", self.knobs_open)
+                    .on_toggle(move |next, window, cx| {
+                        this.update(cx, |b, cx| {
+                            b.knobs_open = next;
+                            cx.notify();
+                        })
+                        .ok();
+                        if !next {
+                            sh.update(cx, |s, cx| {
+                                s.dispatch(Command::ClearEncoderTarget, window, cx)
+                            })
+                            .ok();
+                        }
+                    });
+                let mut section = div()
+                    .id("board-knobs")
+                    .debug_selector(|| "board-knobs".into())
+                    .flex()
+                    .flex_col()
+                    .gap(m.space_2)
+                    .pt(m.space_2)
+                    .border_t_1()
+                    .border_color(c.border)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(m.space_2)
+                            .child(
+                                div()
+                                    .debug_selector(|| "knobs-disclosure".into())
+                                    .child(disclosure),
+                            )
+                            .when(knobs_dirty, |d| {
+                                d.child(
+                                    div()
+                                        .debug_selector(|| "knobs-changed-dot".into())
+                                        .child(changed_dot(c.changed_marker, 6.)),
+                                )
+                            }),
+                    );
+                if self.knobs_open {
+                    if !has_encoder_selection {
+                        section = section.child(
+                            div()
+                                .debug_selector(|| "knobs-missing-def".into())
+                                .text_size(m.font_size_sm)
+                                .text_color(c.text_muted)
+                                .child("No knob selection in keyboard definition; showing all encoder paths."),
+                        );
+                    }
+                    let mut fields_row = div()
+                        .id("knobs-fields")
+                        .debug_selector(|| "knobs-fields".into())
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .gap(m.space_3);
+                    for (i, path) in encoder_paths.into_iter().enumerate() {
+                        if let Some(handle) = self.knob_handles.get(&path).cloned() {
+                            let label = encoder_label(&path);
+                            let props = field_props_for(
+                                format!("knob-field-{i}"),
+                                path,
+                                Some(label.clone()),
+                                label,
+                                view_dto,
+                                model,
+                                &self.shell,
+                                handle,
+                            );
+                            fields_row = fields_row.child(render_field(props, window, cx));
+                        }
+                    }
+                    section = section.child(fields_row);
+                }
+                Some(section)
+            }
+        };
         div()
             .id("board")
             .key_context("Board")
@@ -1021,5 +1162,6 @@ impl Render for BoardView {
                     .children(overlay_pills),
             )
             .child(caption)
+            .children(knobs)
     }
 }

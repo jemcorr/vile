@@ -762,8 +762,9 @@ impl WorkspacesView {
 }
 
 impl Render for WorkspacesView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_from_model(cx);
+        let stacked = f32::from(window.viewport_size().width) < 760.0;
         let panel = self.state.read(cx).model.ui.panel;
         let active_index = self.active_slot(panel);
         match panel {
@@ -814,7 +815,7 @@ impl Render for WorkspacesView {
                     model,
                     &self.shell,
                     active_index,
-                    _window,
+                    window,
                     cx,
                 )
             }
@@ -827,7 +828,7 @@ impl Render for WorkspacesView {
                     model,
                     &self.shell,
                     active_index,
-                    _window,
+                    window,
                     cx,
                 )
             }
@@ -838,7 +839,7 @@ impl Render for WorkspacesView {
                     model,
                     &self.shell,
                     active_index,
-                    _window,
+                    window,
                     cx,
                 )
             }
@@ -851,6 +852,7 @@ impl Render for WorkspacesView {
             .track_focus(&self.editor_focus)
             .flex_1()
             .min_w_0()
+            .when(stacked, |d| d.w_full())
             .max_h_full()
             .overflow_y_scroll()
             .p(m.space_4)
@@ -860,6 +862,14 @@ impl Render for WorkspacesView {
             .bg(c.surface)
             .child(editor_content)
             .into_any_element();
+
+        let slots_scroll = div()
+            .id("feature-slots-scroll")
+            .track_focus(&self.slots_focus)
+            .when(stacked, |d| d.w_full().max_h(px(240.)).flex_none())
+            .when(!stacked, |d| d.w(px(380.)).flex_none().max_h_full())
+            .overflow_y_scroll()
+            .children(list);
 
         div()
             .id("feature-workspace")
@@ -872,22 +882,21 @@ impl Render for WorkspacesView {
             .child(header)
             .child(
                 div()
+                    .id("feature-workspace-body")
+                    .debug_selector(move || {
+                        if stacked {
+                            "feature-workspace-stacked".into()
+                        } else {
+                            "feature-workspace-split".into()
+                        }
+                    })
                     .flex_1()
                     .min_h_0()
                     .flex()
-                    .flex_row()
-                    .items_start()
+                    .when(stacked, |d| d.flex_col().items_stretch())
+                    .when(!stacked, |d| d.flex_row().items_start())
                     .gap(m.space_4)
-                    .child(
-                        div()
-                            .id("feature-slots-scroll")
-                            .track_focus(&self.slots_focus)
-                            .w(px(380.))
-                            .flex_none()
-                            .max_h_full()
-                            .overflow_y_scroll()
-                            .children(list),
-                    )
+                    .child(slots_scroll)
                     .child(editor_pane),
             )
     }

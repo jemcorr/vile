@@ -103,10 +103,13 @@ pub struct Settings {
     /// Whether the inspector card is collapsed.
     #[serde(deserialize_with = "lenient")]
     pub inspector_collapsed: bool,
+    /// Whether update checks run automatically in the background.
+    #[serde(deserialize_with = "lenient")]
+    pub auto_updates: bool,
 }
 
 impl Default for Settings {
-    /// System theme, keyboard view, fit zoom, 280 side width, inspector open.
+    /// System theme, keyboard view, fit zoom, 280 side width, inspector open, auto updates off.
     fn default() -> Self {
         Settings {
             theme: ThemeMode::System,
@@ -114,6 +117,7 @@ impl Default for Settings {
             board_zoom: BoardZoom::Fit,
             panel_side: DEFAULT_PANEL_SIDE,
             inspector_collapsed: false,
+            auto_updates: false,
         }
     }
 }
@@ -181,4 +185,30 @@ pub fn load(path: &Path) -> Settings {
 pub fn save(path: &Path, s: &Settings) -> io::Result<()> {
     let text = serde_json::to_string_pretty(s).map_err(io::Error::other)?;
     vile_core::io::write_atomic(path, text.as_bytes())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn auto_updates_defaults_false_and_round_trips() {
+        let defaults = Settings::default();
+        assert!(!defaults.auto_updates);
+
+        let dir = std::env::temp_dir().join("vile-app-core-settings-auto-updates");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        let saved = Settings {
+            auto_updates: true,
+            ..defaults
+        };
+        save(&path, &saved).unwrap();
+        assert!(load(&path).auto_updates);
+
+        std::fs::write(&path, r#"{"autoUpdates":"bad"}"#).unwrap();
+        assert!(!load(&path).auto_updates);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

@@ -16,7 +16,28 @@ use super::super::picker::TileDrag;
 
 /// Returns whether the diff contains an edit at `path`.
 pub fn diff_has_field(view: Option<&ViewModel>, path: &str) -> bool {
-    view.is_some_and(|v| v.diff.iter().any(|d| d.field.as_deref() == Some(path)))
+    let Some(v) = view else {
+        return false;
+    };
+    if v.diff.iter().any(|d| d.field.as_deref() == Some(path)) {
+        return true;
+    }
+    if let Some(rest) = path.strip_prefix("encoder_layout[") {
+        let nums: Vec<usize> = rest
+            .split('[')
+            .filter_map(|p| p.split(']').next()?.parse().ok())
+            .collect();
+        if nums.len() == 3 {
+            let dir = if nums[2] == 0 { "ccw" } else { "cw" };
+            return v.diff.iter().any(|d| {
+                d.section == "encoder"
+                    && d.layer == Some(nums[0])
+                    && d.index == Some(nums[1])
+                    && d.field.as_deref() == Some(dir)
+            });
+        }
+    }
+    false
 }
 
 /// Small 6px dot used to mark modified slots and fields.

@@ -698,9 +698,10 @@ impl Render for Shell {
                 model.view().map(|v| v.warnings.clone()).unwrap_or_default(),
             )
         };
+        let viewport_w = f32::from(window.viewport_size().width);
         let toolbar = div()
             .track_focus(&self.toolbar_focus)
-            .child(toolbar::render(&state, cx));
+            .child(toolbar::render(&state, viewport_w, cx));
         let main = if !has_board {
             self.empty_state(cx).into_any_element()
         } else {

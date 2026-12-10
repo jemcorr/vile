@@ -7,7 +7,9 @@ use gpui::{
     TextAlign, TextRun, Window, point, px, quad, size,
 };
 use vile_app_core::app::AppModel;
-use vile_app_core::geometry::{self, Box as VBox, FitCap, Point, Size, fit_scale};
+use vile_app_core::geometry::{
+    self, Box as VBox, FitCap, GridPosition, Point, Size, fit_scale, matrix_label,
+};
 use vile_app_core::settings::BoardView;
 use vile_app_core::slots::ComboOverlay;
 use vile_session::dto::BoardKeyDto;
@@ -218,6 +220,8 @@ pub struct Scene {
     pub marquee: Option<(Point, Point)>,
     /// Combo overlays enabled for the current layer.
     pub combo_overlays: Vec<ComboOverlay>,
+    /// Empty matrix positions rendered in Matrix view (`row, col` grid labels).
+    pub matrix_empties: Vec<GridPosition>,
 }
 
 fn rot(key: &BoardKeyDto, p: Point) -> Point {
@@ -258,6 +262,52 @@ impl Scene {
         let c = &self.colors;
         let o = bounds.origin;
         let font = window.text_style().font();
+        if !self.matrix_empties.is_empty() {
+            let empty_fill = mix(c.surface_sunken, c.background, 0.45);
+            let mut empty_stroke = c.border;
+            empty_stroke.a *= 0.65;
+            let mut empty_text = c.text_muted;
+            empty_text.a *= 0.7;
+            let (w, h) = (U - GAP, U - GAP);
+            let wide = px((w * self.view.scale) as f32);
+            let fs = px((10.0 * self.view.scale) as f32);
+            let lh = fs * 1.25;
+            for &pos in &self.matrix_empties {
+                let x = pos.col as f64 * U + GAP;
+                let y = pos.row as f64 * U + GAP;
+                let tl = self.gp(o, Point { x: x / U, y: y / U });
+                window.paint_quad(quad(
+                    Bounds::new(tl, size(px(w as f32 * s), px(h as f32 * s))),
+                    Corners::all(px(RADIUS as f32 * s)),
+                    empty_fill,
+                    Edges::all(px(0.8 * s)),
+                    empty_stroke,
+                    BorderStyle::Solid,
+                ));
+                let label = matrix_label(pos);
+                let run = TextRun {
+                    len: label.len(),
+                    font: font.clone(),
+                    color: empty_text,
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                };
+                let shaped =
+                    window
+                        .text_system()
+                        .shape_line(SharedString::from(label), fs, &[run], None);
+                let cy = tl.y + px((h * self.view.scale / 2.0) as f32);
+                let _ = shaped.paint(
+                    point(tl.x, cy - fs * 0.6),
+                    lh,
+                    TextAlign::Center,
+                    Some(wide),
+                    window,
+                    cx,
+                );
+            }
+        }
         for k in &self.keys {
             let key = &k.key;
             let base = kind_fill(c, &k.kind);

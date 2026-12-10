@@ -9,10 +9,11 @@ use gpui::{
 };
 use vile_app_core::app::{AppModel, Command};
 use vile_app_core::changes::{change_count, change_groups};
+use vile_app_core::modes::{ChangeJump, Panel};
 use vile_app_core::registry::{
     CommandId, find_shortcut, format_shortcut, gpui_keystroke, platform_of,
 };
-use vile_app_core::settings::{ThemeMode, next_theme_mode};
+use vile_app_core::settings::{BoardView, ThemeMode, next_theme_mode};
 use vile_ui::actions::KeyHint;
 use vile_ui::controls::{Button, ButtonVariant, Icon, IconElement, Label};
 use vile_ui::theme::ActiveTheme;
@@ -64,6 +65,14 @@ pub struct ToolbarState {
     pub theme_icon: Icon,
     /// The theme the button switches to.
     pub theme_next: CommandId,
+    /// Whether the active document defines a board to switch between keyboard and matrix views.
+    pub has_board: bool,
+    /// Active board geometry mode.
+    pub board_view: BoardView,
+    /// Total changes against the comparison base.
+    pub total: usize,
+    /// Active macro draft slot (`M{n}`), if any editor holds a draft.
+    pub macro_draft: Option<usize>,
 }
 
 /// The toolbar's state for `model`.
@@ -166,6 +175,10 @@ pub fn state(model: &AppModel) -> ToolbarState {
         theme_label: theme_label.into(),
         theme_icon,
         theme_next,
+        has_board: view.is_some_and(|v| v.board.is_some()),
+        board_view: model.settings.board_view,
+        total,
+        macro_draft: model.ui.draft_macro.filter(|_| model.has_drafts()),
     }
 }
 
@@ -191,8 +204,13 @@ fn run(
 }
 
 /// The toolbar element.
-pub fn render(app: &Entity<AppState>, cx: &mut Context<Shell>) -> impl IntoElement + use<> {
+pub fn render(
+    app: &Entity<AppState>,
+    viewport_w: f32,
+    cx: &mut Context<Shell>,
+) -> impl IntoElement + use<> {
     let s = state(&app.read(cx).model);
+    let compact = viewport_w > 0.0 && viewport_w < 900.0;
     let c = cx.theme().colors.clone();
     let m = cx.theme().metrics.clone();
     let shell = cx.entity().downgrade();
@@ -210,12 +228,35 @@ pub fn render(app: &Entity<AppState>, cx: &mut Context<Shell>) -> impl IntoEleme
             })
             .ok();
     };
+    let jump_draft = s.macro_draft.map(|index| {
+        let shell = cx.entity().downgrade();
+        move |_: &gpui::ClickEvent, window: &mut gpui::Window, cx: &mut gpui::App| {
+            shell
+                .update(cx, |s, cx| {
+                    s.dispatch(
+                        Command::Jump(ChangeJump::Slot {
+                            panel: Panel::Macros,
+                            index,
+                        }),
+                        window,
+                        cx,
+                    )
+                })
+                .ok();
+        }
+    });
     let hint = |id| {
         KeyHint::new(hint_keys(id))
             .text_color(c.text_muted)
             .border_color(c.border)
     };
-    div()
+    let changes_label = if compact {
+        s.total.to_string()
+    } else {
+        s.count_text.clone()
+    };
+    let save_label = if compact { "Save" } else { "Review & save" };
+    let mut header = div()
         .id("toolbar")
         .role(Role::Toolbar)
         .aria_label("Document")
@@ -245,7 +286,9 @@ pub fn render(app: &Entity<AppState>, cx: &mut Context<Shell>) -> impl IntoEleme
                 .when_some(s.keyboard_title.clone(), |d, t| d.tooltip(Tooltip::text(t)))
                 .child(IconElement::new(Icon::File).color(c.text_muted))
                 .child(Label::new(s.file_name.clone()))
-                .child(Label::new(s.doc_type.clone()).color(c.text_muted)),
+                .when(!compact, |d| {
+                    d.child(Label::new(s.doc_type.clone()).color(c.text_muted))
+                }),
         )
         .child(
             Button::icon("undo", Icon::Undo, "Undo")
@@ -258,7 +301,79 @@ pub fn render(app: &Entity<AppState>, cx: &mut Context<Shell>) -> impl IntoEleme
                 .tooltip(s.redo.tooltip.clone())
                 .disabled_when(!s.redo.enabled(), s.redo.reason.clone())
                 .on_click(run(CommandId::Redo, cx)),
-        )
+        );
+    if s.has_board {
+        let keyboard_active = s.board_view == BoardView::Keyboard;
+        let matrix_active = s.board_view == BoardView::Matrix;
+        header = header.child(
+            div()
+                .id("board-view-toggle")
+                .debug_selector(|| "board-view-toggle".into())
+                .role(Role::Group)
+                .aria_label("Board view")
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(2.))
+                .p(px(2.))
+                .rounded(m.radius_control)
+                .border_1()
+                .border_color(c.border)
+                .bg(c.surface_sunken)
+                .child(
+                    div().debug_selector(|| "board-view-keyboard".into()).child(
+                        Button::new("board-view-keyboard", "Keyboard")
+                            .variant(if keyboard_active {
+                                ButtonVariant::Secondary
+                            } else {
+                                ButtonVariant::Ghost
+                            })
+                            .on_click(run(CommandId::ViewKeyboard, cx)),
+                    ),
+                )
+                .child(
+                    div().debug_selector(|| "board-view-matrix".into()).child(
+                        Button::new("board-view-matrix", "Matrix")
+                            .variant(if matrix_active {
+                                ButtonVariant::Secondary
+                            } else {
+                                ButtonVariant::Ghost
+                            })
+                            .on_click(run(CommandId::ViewMatrix, cx)),
+                    ),
+                ),
+        );
+    }
+    if let (Some(idx), Some(on_draft)) = (s.macro_draft, jump_draft) {
+        header = header.child(
+            div().debug_selector(|| "macro-draft-pill".into()).child(
+                Button::new("macro-draft-pill", format!("Macro draft M{idx}"))
+                    .variant(ButtonVariant::Secondary)
+                    .tooltip(format!("Open macro M{idx} to apply or discard the draft"))
+                    .on_click(on_draft),
+            ),
+        );
+    }
+    let commands_btn = Button::new("commands", "Commands")
+        .variant(ButtonVariant::Ghost)
+        .leading_icon(Icon::Command)
+        .on_click(palette);
+    let commands_btn = if compact {
+        commands_btn
+    } else {
+        commands_btn.key_hint(hint(CommandId::Palette))
+    };
+    let save_btn = Button::new("save", save_label)
+        .variant(ButtonVariant::Primary)
+        .tooltip(s.save.tooltip.clone())
+        .disabled_when(!s.save.enabled(), s.save.reason.clone())
+        .on_click(run(CommandId::Save, cx));
+    let save_btn = if compact {
+        save_btn
+    } else {
+        save_btn.key_hint(hint(CommandId::Save))
+    };
+    header
         .child(
             div()
                 .id("toolbar-spacer")
@@ -266,13 +381,7 @@ pub fn render(app: &Entity<AppState>, cx: &mut Context<Shell>) -> impl IntoEleme
                 .flex_1()
                 .h_full(),
         )
-        .child(
-            Button::new("commands", "Commands")
-                .variant(ButtonVariant::Ghost)
-                .leading_icon(Icon::Command)
-                .key_hint(hint(CommandId::Palette))
-                .on_click(palette),
-        )
+        .child(commands_btn)
         .child(
             Button::icon("theme", s.theme_icon, s.theme_label.clone())
                 .tooltip(s.theme_label.clone())
@@ -317,14 +426,7 @@ pub fn render(app: &Entity<AppState>, cx: &mut Context<Shell>) -> impl IntoEleme
                             c.text_faint
                         }),
                 )
-                .child(Label::new(s.count_text.clone())),
+                .child(Label::new(changes_label)),
         )
-        .child(
-            Button::new("save", "Review & save")
-                .variant(ButtonVariant::Primary)
-                .tooltip(s.save.tooltip.clone())
-                .key_hint(hint(CommandId::Save))
-                .disabled_when(!s.save.enabled(), s.save.reason.clone())
-                .on_click(run(CommandId::Save, cx)),
-        )
+        .child(div().debug_selector(|| "save".into()).child(save_btn))
 }

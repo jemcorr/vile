@@ -387,6 +387,8 @@ pub enum Command {
     ClearField(String),
     /// A click on a feature field: it becomes the inspector's target.
     SelectField(String),
+    /// Collapsing the knobs panel drops any active encoder target (`encoder_layout`).
+    ClearEncoderTarget,
     /// The inspector's base slot: choose the base keycode from the picker.
     ToggleBaseTarget,
     /// The combo editor's "Choose triggers on board" or "Finish" button for this combo.
@@ -931,6 +933,17 @@ impl AppModel {
             Command::SelectField(path) => {
                 self.ui.inspector_paths = vec![path];
                 self.ui.base_target = false;
+            }
+            Command::ClearEncoderTarget => {
+                if self
+                    .ui
+                    .inspector_paths
+                    .iter()
+                    .any(|p| p.starts_with("encoder_layout"))
+                {
+                    self.ui.inspector_paths.clear();
+                    self.ui.base_target = false;
+                }
             }
             Command::ToggleBaseTarget => {
                 self.ui.base_target = !self.ui.base_target;
