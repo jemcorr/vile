@@ -250,3 +250,105 @@ fn every_command_runs_without_crashing_and_escape_leaves_no_modal(cx: &mut TestA
         }
     }
 }
+
+#[test]
+fn every_registry_command_has_binding_menu_palette_or_exclusion() {
+    let bound: std::collections::HashSet<CommandId> = menus::binding_specs(Platform::Mac, |_| true)
+        .into_iter()
+        .filter_map(|s| match s.command {
+            MenuCommand::Command(id) => Some(id),
+            _ => None,
+        })
+        .collect();
+    let in_menu: std::collections::HashSet<CommandId> = menu_bar(Platform::Mac)
+        .into_iter()
+        .flat_map(|m| m.items)
+        .filter_map(|item| match item {
+            MenuItemSpec::Command {
+                command: MenuCommand::Command(id),
+                ..
+            }
+            | MenuItemSpec::Edit { command: id, .. }
+            | MenuItemSpec::Check { command: id, .. } => Some(id),
+            _ => None,
+        })
+        .collect();
+    let in_palette: std::collections::HashSet<CommandId> = COMMANDS.iter().map(|c| c.id).collect();
+    let excluded: &[CommandId] = &[];
+
+    let uncovered: Vec<CommandId> = CommandId::ALL
+        .iter()
+        .copied()
+        .filter(|id| {
+            !bound.contains(id)
+                && !in_menu.contains(id)
+                && !in_palette.contains(id)
+                && !excluded.contains(id)
+        })
+        .collect();
+    assert!(
+        uncovered.is_empty(),
+        "commands missing binding, menu item, palette entry, or exclusion: {uncovered:?}"
+    );
+}
+
+#[gpui::test]
+fn updater_palette_reasons_follow_live_global_state(cx: &mut TestAppContext) {
+    let (shell, cx) = mount(cx, "updater-palette", true);
+
+    cx.update(|_, cx| {
+        let model = shell.read(cx).model(cx);
+        assert_eq!(
+            vile_desktop::views::palette::live_update_reason(model, CommandId::RestartToUpdate, cx),
+            "No update is ready"
+        );
+        assert_eq!(
+            vile_desktop::views::palette::live_update_reason(model, CommandId::AutoUpdatesOff, cx),
+            "Automatic update checks are already off"
+        );
+        assert_eq!(
+            vile_desktop::views::palette::live_update_reason(model, CommandId::AutoUpdatesOn, cx),
+            ""
+        );
+    });
+
+    shell.update_in(cx, |s, window, cx| {
+        s.dispatch(Command::Run(CommandId::AutoUpdatesOn), window, cx);
+    });
+    cx.run_until_parked();
+
+    cx.update(|_, cx| {
+        {
+            let model = shell.read(cx).model(cx);
+            assert!(model.settings.auto_updates);
+            assert_eq!(
+                vile_desktop::views::palette::live_update_reason(
+                    model,
+                    CommandId::AutoUpdatesOn,
+                    cx
+                ),
+                "Automatic update checks are already on"
+            );
+            assert_eq!(
+                vile_desktop::views::palette::live_update_reason(
+                    model,
+                    CommandId::AutoUpdatesOff,
+                    cx
+                ),
+                ""
+            );
+        }
+
+        cx.default_global::<vile_desktop::updater::UpdaterGlobal>()
+            .ready = Some(vile_desktop::updater::StagedUpdate {
+            version: "0.9.0".into(),
+            staging_dir: std::env::temp_dir(),
+            payload_path: std::env::temp_dir(),
+        });
+        let model = shell.read(cx).model(cx);
+        assert_eq!(
+            vile_desktop::views::palette::live_update_reason(model, CommandId::RestartToUpdate, cx),
+            ""
+        );
+    });
+}

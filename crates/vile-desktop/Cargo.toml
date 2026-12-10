@@ -61,8 +61,13 @@ vile-plan = { path = "../vile-plan" }
 vile-sim = { path = "../vile-sim" }
 
 [package.metadata.packager]
-product-name = "vile-dev"
-identifier = "com.eduardocorrea.vile.dev"
+product-name = "vile"
+identifier = "com.eduardocorrea.vile"
+icons = [
+    "assets/icons/icon.icns",
+    "assets/icons/icon.ico",
+    "assets/icons/128x128@2x.png",
+]
 formats = ["app"]
 out-dir = "../../target/packager"
 binaries = [{ path = "vile-app", main = true }]
