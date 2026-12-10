@@ -15,7 +15,7 @@ fn panel_prefix(panel: Panel) -> &'static str {
         Panel::Macros => "macro",
         Panel::TapDances => "tap_dance",
         Panel::KeyOverrides => "key_override",
-        Panel::AltRepeat => "alt_repeat",
+        Panel::AltRepeat => "alt_repeat_key",
     }
 }
 

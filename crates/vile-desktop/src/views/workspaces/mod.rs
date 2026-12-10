@@ -1,11 +1,15 @@
 //! Feature workspaces (`Panel::Combos`, `Macros`, `TapDances`, `KeyOverrides`, `AltRepeat`):
 //! two-column slot list on the left, dedicated slot editor on the right.
 
+pub mod alt_repeat;
 pub mod combo;
 pub mod field;
+pub mod key_override;
+pub mod macro_editor;
 pub mod mini_board;
 pub mod slot_list;
 pub mod slot_uses;
+pub mod tap_dance;
 
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -162,6 +166,8 @@ pub struct WorkspacesView {
     field_focuses: HashMap<String, FocusHandle>,
     slot_lists: HashMap<Panel, Entity<FeatureSlotList>>,
     active_slots: HashMap<Panel, usize>,
+    macro_editor: Entity<macro_editor::MacroEditorView>,
+    tap_dance_editor: Entity<tap_dance::TapDanceEditorView>,
     _observe: Subscription,
 }
 
@@ -189,13 +195,29 @@ impl WorkspacesView {
                     let wv = wv.clone();
                     let sh = sh.clone();
                     Rc::new(move |index, creating_new, window, cx| {
-                        wv.update(cx, |this, cx| {
-                            this.select_slot(panel, index, cx);
-                            if creating_new {
-                                this.focus_editor(window, cx);
-                            }
-                        })
-                        .ok();
+                        let accepted = wv
+                            .update(cx, |this, cx| {
+                                if panel == Panel::Macros
+                                    && !this
+                                        .macro_editor
+                                        .update(cx, |m, cx| m.select_slot(index, window, cx))
+                                {
+                                    let cur = this.macro_editor.read(cx).index();
+                                    if let Some(list) = this.slot_lists.get(&Panel::Macros) {
+                                        list.update(cx, |l, cx| l.set_selected(cur, cx));
+                                    }
+                                    return false;
+                                }
+                                this.select_slot(panel, index, cx);
+                                if creating_new {
+                                    this.focus_editor(window, cx);
+                                }
+                                true
+                            })
+                            .unwrap_or(false);
+                        if !accepted {
+                            return;
+                        }
                         sh.update(cx, |s, cx| {
                             s.state.update(cx, |st, _| {
                                 st.model.ui.inspector_paths.clear();
@@ -210,6 +232,13 @@ impl WorkspacesView {
                     let wv = wv.clone();
                     Rc::new(move |index, window, cx| {
                         wv.update(cx, |this, cx| {
+                            if panel == Panel::Macros
+                                && !this
+                                    .macro_editor
+                                    .update(cx, |m, cx| m.select_slot(index, window, cx))
+                            {
+                                return;
+                            }
                             this.select_slot(panel, index, cx);
                             this.focus_editor(window, cx);
                         })
@@ -313,6 +342,15 @@ impl WorkspacesView {
             active_slots.insert(panel, 0);
         }
 
+        let macro_editor = {
+            let (st, sh) = (state.clone(), shell.clone());
+            cx.new(|cx| macro_editor::MacroEditorView::new(st, sh, cx))
+        };
+        let tap_dance_editor = {
+            let (st, sh) = (state.clone(), shell.clone());
+            cx.new(|cx| tap_dance::TapDanceEditorView::new(st, sh, cx))
+        };
+
         let _observe = cx.observe(&state, |this, _, cx| {
             this.sync_from_model(cx);
             cx.notify();
@@ -327,6 +365,8 @@ impl WorkspacesView {
             field_focuses: HashMap::new(),
             slot_lists,
             active_slots,
+            macro_editor,
+            tap_dance_editor,
             _observe,
         };
         view.sync_from_model(cx);
@@ -364,16 +404,35 @@ impl WorkspacesView {
         let model = &self.state.read(cx).model;
         let panel = model.ui.panel;
         let idx = self.active_slot(panel);
-        let first_path = match panel {
-            Panel::Combos => Some(format!("combo[{idx}][0]")),
-            Panel::TapDances => Some(format!("tap_dance[{idx}][0]")),
-            Panel::KeyOverrides => Some(format!("key_override[{idx}].trigger")),
-            Panel::AltRepeat => Some(format!("alt_repeat_key[{idx}].keycode")),
-            Panel::Macros => None,
-        };
-        first_path
-            .and_then(|p| self.field_focuses.get(&p).cloned())
-            .or_else(|| Some(self.editor_placeholder_focus.clone()))
+        match panel {
+            Panel::Combos => self
+                .field_focuses
+                .get(&format!("combo[{idx}][0]"))
+                .cloned()
+                .or_else(|| Some(self.editor_placeholder_focus.clone())),
+            Panel::Macros => Some(self.macro_editor.read(cx).entry_focus()),
+            Panel::TapDances => Some(self.tap_dance_editor.read(cx).entry_focus()),
+            Panel::KeyOverrides => self
+                .field_focuses
+                .get(&format!("key_override[{idx}].trigger"))
+                .cloned()
+                .or_else(|| Some(self.editor_placeholder_focus.clone())),
+            Panel::AltRepeat => self
+                .field_focuses
+                .get(&format!("alt_repeat_key[{idx}].keycode"))
+                .cloned()
+                .or_else(|| Some(self.editor_placeholder_focus.clone())),
+        }
+    }
+
+    /// Macro editor child entity.
+    pub fn macro_editor(&self) -> &Entity<macro_editor::MacroEditorView> {
+        &self.macro_editor
+    }
+
+    /// Tap dance editor child entity.
+    pub fn tap_dance_editor(&self) -> &Entity<tap_dance::TapDanceEditorView> {
+        &self.tap_dance_editor
     }
 
     /// Moves focus into the current panel's editor.
@@ -422,6 +481,10 @@ impl WorkspacesView {
 
     fn select_slot(&mut self, panel: Panel, index: usize, cx: &mut Context<Self>) {
         self.active_slots.insert(panel, index);
+        if panel == Panel::TapDances {
+            self.tap_dance_editor
+                .update(cx, |t, cx| t.sync_from_model(index, cx));
+        }
         cx.notify();
     }
 
@@ -461,6 +524,12 @@ impl WorkspacesView {
                 });
             }
         }
+        let mac_slot = self.active_slot(Panel::Macros);
+        self.macro_editor
+            .update(cx, |m, cx| m.sync_from_model(mac_slot, cx));
+        let td_slot = self.active_slot(Panel::TapDances);
+        self.tap_dance_editor
+            .update(cx, |t, cx| t.sync_from_model(td_slot, cx));
     }
 
     fn run_slot_action(
@@ -672,8 +741,20 @@ impl Render for WorkspacesView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let panel = self.state.read(cx).model.ui.panel;
         let active_index = self.active_slot(panel);
-        if panel == Panel::Combos {
-            self.ensure_field_handles(&combo::combo_field_paths(active_index), cx);
+        match panel {
+            Panel::Combos => {
+                self.ensure_field_handles(&combo::combo_field_paths(active_index), cx);
+            }
+            Panel::KeyOverrides => {
+                self.ensure_field_handles(
+                    &key_override::key_override_field_paths(active_index),
+                    cx,
+                );
+            }
+            Panel::AltRepeat => {
+                self.ensure_field_handles(&alt_repeat::alt_repeat_field_paths(active_index), cx);
+            }
+            Panel::Macros | Panel::TapDances => {}
         }
         let theme = cx.theme().clone();
         let (c, m) = (&theme.colors, &theme.metrics);
@@ -712,13 +793,30 @@ impl Render for WorkspacesView {
                     cx,
                 )
             }
-            _ => div()
-                .id("feature-editor-entry")
-                .track_focus(&self.editor_placeholder_focus)
-                .text_size(m.font_size_sm)
-                .text_color(c.text_muted)
-                .child(format!("{heading} · Slot {active_index}"))
-                .into_any_element(),
+            Panel::Macros => self.macro_editor.clone().into_any_element(),
+            Panel::TapDances => self.tap_dance_editor.clone().into_any_element(),
+            Panel::KeyOverrides => {
+                let model = &self.state.read(cx).model;
+                key_override::render_key_override_editor(
+                    &self.field_focuses,
+                    model,
+                    &self.shell,
+                    active_index,
+                    _window,
+                    cx,
+                )
+            }
+            Panel::AltRepeat => {
+                let model = &self.state.read(cx).model;
+                alt_repeat::render_alt_repeat_editor(
+                    &self.field_focuses,
+                    model,
+                    &self.shell,
+                    active_index,
+                    _window,
+                    cx,
+                )
+            }
         };
 
         let editor_pane: AnyElement = div()
@@ -728,6 +826,8 @@ impl Render for WorkspacesView {
             .track_focus(&self.editor_focus)
             .flex_1()
             .min_w_0()
+            .max_h_full()
+            .overflow_y_scroll()
             .p(m.space_4)
             .rounded(m.radius_panel)
             .border_1()

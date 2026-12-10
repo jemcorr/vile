@@ -801,7 +801,6 @@ impl Render for BoardView {
                 .flex()
                 .flex_row()
                 .items_center()
-                .justify_between()
                 .gap(m.space_3)
                 .px(m.space_3)
                 .py(m.space_2)
