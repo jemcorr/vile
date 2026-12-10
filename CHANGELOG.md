@@ -1,5 +1,16 @@
 # Changelog
 
+## [Unreleased]
+
+### Changed
+
+- Rewrote the desktop application in native Rust on GPUI (`vile-desktop`,
+  `vile-ui`, `vile-app-core`), replacing Tauri, WebView, Svelte, and Node.
+- Replaced browser-based PNG export with native `vile-export` rendering to
+  **PNG**, **SVG**, and **PDF**.
+- Replaced the Tauri updater plugin with a native minisign-verified updater in
+  `vile-desktop` / `vile-app-core`.
+
 ## [0.8.0] - 2026-12-06
 
 ### Added

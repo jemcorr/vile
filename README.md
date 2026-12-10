@@ -5,7 +5,7 @@ layers, review the changes, then save the file.
 
 ## Download
 
-Download the macOS Apple silicon, Linux x86_64, or Windows x64 app from the
+Download the macOS Apple silicon or Linux x86_64 app from the
 [latest release](https://github.com/jemcorr/vile/releases/latest).
 
 ## Updates
@@ -13,41 +13,39 @@ Download the macOS Apple silicon, Linux x86_64, or Windows x64 app from the
 vile can update itself. Automatic checks are off by default. To turn them on,
 open the command menu (`⌘K` or `Ctrl+K`) and choose **Updates: turn on automatic
 checks**. vile then checks about 10 seconds after launch and once a day,
-downloads a new version in the background, and offers **Restart to update**.
-Choose **Updates: turn off automatic checks** to stop. **Check for updates**
-always works.
+downloads and verifies a signed update against the pinned release key, and offers
+**Restart to update**. Choose **Updates: turn off automatic checks** to stop.
+**Check for updates** always works.
 
 Each check sends a request to github.com. The request carries your IP address
 and the updater's User-Agent. It sends no layout data.
 
-- **macOS:** keep vile in Applications. A copy run from Downloads cannot update.
-- **Linux, Debian package:** an update asks for an administrator password
-  (pkexec).
-- **Linux, AppImage:** an update replaces the AppImage file in place.
-- **Windows:** the installer window appears briefly during an update.
-
-Version 0.3.1 and older cannot update themselves. Install the release that adds
-updates once by hand. Later versions update automatically.
+- **macOS:** keep `vile.app` in `/Applications` so updates can replace the
+  bundle automatically.
+- **Tauri builds (v0.8.0 and earlier):** install the first GPUI release once
+  by hand.
 
 ## Run from source
 
-Install Node.js 26.12.1 and the Rust version in `rust-toolchain.toml` (rustup installs it). Tauri also needs system build
-dependencies for your operating system. See the [Tauri v2 prerequisites](https://v2.tauri.app/start/prerequisites/).
+Install the Rust toolchain in `rust-toolchain.toml` (rustup installs it
+automatically). On Linux, also install the system development packages for GPUI
+and HID (`build-essential`, `pkg-config`, `libssl-dev`, `libudev-dev`,
+`libfontconfig-dev`, `libwayland-dev`, `libx11-xcb-dev`, `libxcb1-dev`,
+`libxcb-randr0-dev`, `libxcb-xfixes0-dev`, `libxkbcommon-dev`,
+`libxkbcommon-x11-dev`, `libvulkan1`).
 
-From the repository root, install the app dependencies and start the desktop app:
-
-```sh
-npx --yes npm@12.2.1 --prefix app ci
-npx --yes npm@12.2.1 --prefix app run tauri -- dev --no-watch
-```
-
-To build the app for your current operating system, run:
+From the repository root, start the desktop app or build a release binary:
 
 ```sh
-npx --yes npm@12.2.1 --prefix app run tauri -- build --no-sign
+cargo run -p vile-desktop
+cargo build --release -p vile-desktop
 ```
 
-`--no-sign` skips updater signing. Only the release workflow has the signing key.
+On macOS, install the release app bundle into `/Applications/vile.app` with:
+
+```sh
+sh tools/install-local.sh
+```
 
 ## Edit a layout
 
@@ -57,8 +55,9 @@ layer controls to copy, move, or swap existing layers. The command menu (`⌘K` 
 `Ctrl+K`) lists the available actions.
 
 Edits stay in the app until you save. Review the diff, then choose **Save** or
-**Save as…**. If you name keys, vile stores them in a neighboring file with
-`.vile.json` appended to the full layout filename. For example,
+**Save as…**. You can also export the layer sheet to **PNG**, **SVG**, or
+**PDF** from the command menu. If you name keys, vile stores them in a
+neighboring file with `.vile.json` appended to the full layout filename. For example,
 `my-keymap.vil.vile.json` belongs beside `my-keymap.vil`. Keep both files when
 you move or share the layout.
 
