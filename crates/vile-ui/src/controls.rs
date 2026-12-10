@@ -372,6 +372,8 @@ impl RenderOnce for Button {
                 .aria_description(reason.clone())
                 .a11y_synthetic_children(|b| b.parent_node().set_disabled())
                 .tooltip(Tooltip::text(reason))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .into_any_element();
         }
         el = el.cursor_pointer();
@@ -388,7 +390,10 @@ impl RenderOnce for Button {
             el = el.tooltip(Tooltip::text(text));
         }
         if let Some(handler) = self.on_click {
-            el = el.on_click(move |event, window, cx| handler(event, window, cx));
+            el = el.on_click(move |event, window, cx| {
+                cx.stop_propagation();
+                handler(event, window, cx);
+            });
         }
         el.into_any_element()
     }
@@ -493,6 +498,8 @@ impl RenderOnce for Switch {
                 .aria_description(reason.clone())
                 .a11y_synthetic_children(|b| b.parent_node().set_disabled())
                 .tooltip(Tooltip::text(reason))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .into_any_element();
         }
         el = el
@@ -501,7 +508,10 @@ impl RenderOnce for Switch {
             .tab_stop(true)
             .focus_visible(|s| s.border_color(c.focus_ring));
         if let Some(handler) = self.on_toggle {
-            el = el.on_click(move |_, window, cx| handler(!on, window, cx));
+            el = el.on_click(move |_, window, cx| {
+                cx.stop_propagation();
+                handler(!on, window, cx);
+            });
         }
         el.into_any_element()
     }
@@ -630,7 +640,10 @@ impl RenderOnce for Segmented {
                 .cursor_pointer()
                 .child(Label::new(label));
             if let Some(handler) = handler.clone() {
-                option = option.on_click(move |_, window, cx| handler(index, window, cx));
+                option = option.on_click(move |_, window, cx| {
+                    cx.stop_propagation();
+                    handler(index, window, cx);
+                });
             }
             group = group.child(option);
         }
@@ -716,7 +729,10 @@ impl RenderOnce for Chip {
                 .focusable()
                 .tab_stop(true)
                 .focus_visible(|s| s.border_color(c.focus_ring))
-                .on_click(move |_, window, cx| on_remove(window, cx))
+                .on_click(move |_, window, cx| {
+                    cx.stop_propagation();
+                    on_remove(window, cx);
+                })
                 .child(
                     IconElement::new(Icon::Close)
                         .size(px(12.))
@@ -800,7 +816,10 @@ impl RenderOnce for Disclosure {
             .child(chevron)
             .child(Label::new(self.label));
         if let Some(handler) = self.on_toggle {
-            el = el.on_click(move |_, window, cx| handler(!open, window, cx));
+            el = el.on_click(move |_, window, cx| {
+                cx.stop_propagation();
+                handler(!open, window, cx);
+            });
         }
         el
     }

@@ -274,6 +274,7 @@ impl Render for LayerBar {
                 };
                 tab.tooltip(Tooltip::text(tip))
                     .on_click(move |_, window, cx| {
+                        cx.stop_propagation();
                         click
                             .update(cx, |b, cx| b.dispatch(Command::SelectLayer(i), window, cx))
                             .ok();

@@ -187,7 +187,10 @@ fn choice(ch: Choice, theme: &Theme) -> AnyElement {
         el = el.tooltip(Tooltip::text(title));
     }
     if let Some(click) = ch.click {
-        el = el.on_click(move |_, window, cx| click(window, cx));
+        el = el.on_click(move |_, window, cx| {
+            cx.stop_propagation();
+            click(window, cx);
+        });
     }
     el.into_any_element()
 }

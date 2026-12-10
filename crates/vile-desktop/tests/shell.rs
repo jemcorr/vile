@@ -2,8 +2,9 @@
 
 use std::path::PathBuf;
 
-use gpui::{Entity, TestAppContext, VisualTestContext};
-use vile_app_core::app::{AppModel, Command};
+use gpui::{Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext, px};
+use vile_app_core::app::{AppModel, Command, Toast};
+use vile_app_core::focus::RegionId;
 use vile_app_core::modes::Mode;
 use vile_app_core::registry::CommandId;
 use vile_app_core::settings::Settings;
@@ -152,4 +153,177 @@ fn palette_runs_a_command(cx: &mut TestAppContext) {
         assert_eq!(s.model(cx).ui.mode, Mode::Normal);
     });
     assert_eq!(bar(&shell, cx).count_text, "No changes");
+}
+
+// vitest-skip: lib/regions.test.ts "entryPoint > board: uses the roving key with tabindex 0" GPUI board is one focusable canvas, not per-key DOM tabindex elements
+
+/// vitest: App.test.ts "keyboard navigation fixes > removes the hidden toast's buttons from the Tab order"
+#[gpui::test]
+fn removes_hidden_toast_buttons_from_tab_order(cx: &mut TestAppContext) {
+    let (shell, cx) = mount(cx, "toast-tab-order");
+    assert!(cx.debug_bounds("toast-host").is_none());
+    shell.read_with(cx, |s, cx| {
+        assert!(!s.model(cx).regions.visible().contains(&RegionId::Toast));
+    });
+
+    shell.update_in(cx, |s, _, cx| {
+        s.state.update(cx, |st, cx| {
+            st.model.toast = Some(Toast {
+                text: "Updated".into(),
+                error: false,
+                detail: String::new(),
+                sticky: false,
+                action: None,
+                seq: 1,
+            });
+            st.model.toast_visible = true;
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("toast-host").is_some());
+    assert!(cx.debug_bounds("toast-dismiss").is_none());
+    shell.read_with(cx, |s, cx| {
+        assert!(!s.model(cx).regions.visible().contains(&RegionId::Toast));
+    });
+
+    shell.update_in(cx, |s, _, cx| {
+        s.state.update(cx, |st, cx| {
+            st.model.toast = Some(Toast {
+                text: "Read failed".into(),
+                error: true,
+                detail: String::new(),
+                sticky: true,
+                action: None,
+                seq: 2,
+            });
+            st.model.toast_visible = true;
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("toast-host").is_some());
+    assert!(cx.debug_bounds("toast-dismiss").is_some());
+    shell.read_with(cx, |s, cx| {
+        assert!(s.model(cx).regions.visible().contains(&RegionId::Toast));
+    });
+
+    dispatch(&shell, cx, Command::DismissToast);
+    assert!(cx.debug_bounds("toast-host").is_none());
+    assert!(cx.debug_bounds("toast-dismiss").is_none());
+    shell.read_with(cx, |s, cx| {
+        assert!(!s.model(cx).regions.visible().contains(&RegionId::Toast));
+    });
+}
+
+/// vitest: App.test.ts "desktop editing workflow > keeps selection through board controls, drag, and canceled background gestures"
+#[gpui::test]
+fn keeps_selection_through_board_controls_drag_and_canceled_background_gestures(
+    cx: &mut TestAppContext,
+) {
+    let (shell, cx) = mount(cx, "blank-chrome");
+    let id = first_key(&shell, cx);
+    dispatch(
+        &shell,
+        cx,
+        Command::ClickKey {
+            id: id.clone(),
+            toggle: false,
+        },
+    );
+    shell.read_with(cx, |s, cx| {
+        assert_eq!(s.model(cx).ui.selection, vec![id.clone()])
+    });
+
+    let control = cx
+        .debug_bounds("workspace-keymap")
+        .expect("workspace-keymap")
+        .center();
+    cx.simulate_mouse_down(control, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_up(control, MouseButton::Left, Modifiers::default());
+    cx.run_until_parked();
+    shell.read_with(cx, |s, cx| {
+        assert_eq!(s.model(cx).ui.selection, vec![id.clone()])
+    });
+
+    let spacer = cx
+        .debug_bounds("toolbar-spacer")
+        .expect("toolbar-spacer")
+        .center();
+    cx.simulate_mouse_down(spacer, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(
+        gpui::point(spacer.x + px(30.), spacer.y),
+        MouseButton::Left,
+        Modifiers::default(),
+    );
+    cx.simulate_mouse_up(
+        gpui::point(spacer.x + px(30.), spacer.y),
+        MouseButton::Left,
+        Modifiers::default(),
+    );
+    cx.run_until_parked();
+    shell.read_with(cx, |s, cx| {
+        assert_eq!(s.model(cx).ui.selection, vec![id.clone()])
+    });
+
+    cx.simulate_mouse_down(spacer, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_down(spacer, MouseButton::Right, Modifiers::default());
+    cx.simulate_mouse_up(spacer, MouseButton::Left, Modifiers::default());
+    cx.run_until_parked();
+    shell.read_with(cx, |s, cx| {
+        assert_eq!(s.model(cx).ui.selection, vec![id.clone()])
+    });
+
+    cx.simulate_mouse_down(spacer, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_up(
+        gpui::point(spacer.x + px(20.), spacer.y),
+        MouseButton::Left,
+        Modifiers::default(),
+    );
+    cx.run_until_parked();
+    shell.read_with(cx, |s, cx| {
+        assert_eq!(s.model(cx).ui.selection, vec![id.clone()])
+    });
+
+    cx.simulate_mouse_down(spacer, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_up(spacer, MouseButton::Left, Modifiers::default());
+    cx.run_until_parked();
+    shell.read_with(cx, |s, cx| assert!(s.model(cx).ui.selection.is_empty()));
+}
+
+#[gpui::test]
+fn region_cycle_inspector_entry_picker_escape_and_changes_dot(cx: &mut TestAppContext) {
+    let (shell, cx) = mount(cx, "regions-and-escape");
+    assert!(cx.debug_bounds("changes-dot").is_some());
+
+    dispatch(&shell, cx, Command::Menu(CommandId::NextRegion));
+    shell.update_in(cx, |s, window, cx| {
+        assert_eq!(s.model(cx).regions.current(), Some(RegionId::Inspector));
+        assert!(s.inspector.read(cx).entry_focus().is_focused(window));
+    });
+
+    dispatch(&shell, cx, Command::Menu(CommandId::NextRegion));
+    dispatch(&shell, cx, Command::Menu(CommandId::NextRegion));
+    dispatch(&shell, cx, Command::Menu(CommandId::NextRegion));
+    shell.read_with(cx, |s, cx| {
+        assert_eq!(s.model(cx).regions.current(), Some(RegionId::Workspaces));
+    });
+
+    dispatch(&shell, cx, Command::Menu(CommandId::NextRegion));
+    dispatch(&shell, cx, Command::Menu(CommandId::NextRegion));
+    shell.read_with(cx, |s, cx| {
+        assert_eq!(s.model(cx).regions.current(), Some(RegionId::Board));
+    });
+
+    let id = first_key(&shell, cx);
+    dispatch(&shell, cx, Command::ClickKey { id, toggle: false });
+    shell.update_in(cx, |s, window, cx| {
+        s.picker.update(cx, |p, cx| p.open_basic(window, cx));
+        window.focus(&s.board_focus.clone(), cx);
+    });
+    cx.run_until_parked();
+    shell.read_with(cx, |s, cx| assert!(s.picker.read(cx).is_open()));
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    shell.read_with(cx, |s, cx| assert!(!s.picker.read(cx).is_open()));
 }

@@ -5,7 +5,7 @@
 
 use gpui::{
     Context, Entity, InteractiveElement, IntoElement, ParentElement, Role,
-    StatefulInteractiveElement, Styled, div,
+    StatefulInteractiveElement, Styled, div, prelude::*, px,
 };
 use vile_app_core::app::{AppModel, Command};
 use vile_app_core::changes::{change_count, change_groups};
@@ -16,6 +16,7 @@ use vile_app_core::settings::{ThemeMode, next_theme_mode};
 use vile_ui::actions::KeyHint;
 use vile_ui::controls::{Button, ButtonVariant, Icon, IconElement, Label};
 use vile_ui::theme::ActiveTheme;
+use vile_ui::tooltip::Tooltip;
 
 use super::{AppState, Shell};
 use crate::startup::PLATFORM;
@@ -43,6 +44,8 @@ pub struct ToolbarState {
     pub file_name: String,
     /// "Read from keyboard" or "Vial layout".
     pub doc_type: String,
+    /// Metadata tooltip when the active view came from a keyboard read.
+    pub keyboard_title: Option<String>,
     /// Undo.
     pub undo: ButtonState,
     /// Redo.
@@ -84,6 +87,22 @@ pub fn state(model: &AppModel) -> ToolbarState {
     } else {
         "Vial layout"
     };
+    let keyboard_title = view.and_then(|v| v.keyboard.as_ref()).map(|k| {
+        let product = k
+            .product
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .unwrap_or("keyboard");
+        let mins = k.read_at_ms / 60_000;
+        let hour = (mins % 1440) / 60;
+        let min = mins % 60;
+        format!(
+            "Read from {product} ({}) at {hour:02}:{min:02}: {} read requests in {:.1} s. Nothing was written to it.",
+            k.path,
+            k.requests,
+            k.duration_ms as f64 / 1000.0
+        )
+    });
     let total = view.map_or(0, |v| change_count(&change_groups(v)));
     let dirty = view.is_some_and(|v| v.dirty);
     let base = view.map_or("", |v| v.diff_base.as_str());
@@ -134,6 +153,7 @@ pub fn state(model: &AppModel) -> ToolbarState {
     ToolbarState {
         file_name,
         doc_type: doc_type.into(),
+        keyboard_title,
         undo: button(CommandId::Undo, format!("Undo · {}", sc(CommandId::Undo))),
         redo: button(CommandId::Redo, format!("Redo · {}", sc(CommandId::Redo))),
         count_text: model.count_text(),
@@ -217,10 +237,12 @@ pub fn render(app: &Entity<AppState>, cx: &mut Context<Shell>) -> impl IntoEleme
         )
         .child(
             div()
+                .id("document-title")
                 .flex()
                 .flex_row()
                 .items_center()
                 .gap(m.space_1)
+                .when_some(s.keyboard_title.clone(), |d, t| d.tooltip(Tooltip::text(t)))
                 .child(IconElement::new(Icon::File).color(c.text_muted))
                 .child(Label::new(s.file_name.clone()))
                 .child(Label::new(s.doc_type.clone()).color(c.text_muted)),
@@ -237,7 +259,13 @@ pub fn render(app: &Entity<AppState>, cx: &mut Context<Shell>) -> impl IntoEleme
                 .disabled_when(!s.redo.enabled(), s.redo.reason.clone())
                 .on_click(run(CommandId::Redo, cx)),
         )
-        .child(div().flex_1())
+        .child(
+            div()
+                .id("toolbar-spacer")
+                .debug_selector(|| "toolbar-spacer".into())
+                .flex_1()
+                .h_full(),
+        )
         .child(
             Button::new("commands", "Commands")
                 .variant(ButtonVariant::Ghost)
@@ -251,10 +279,45 @@ pub fn render(app: &Entity<AppState>, cx: &mut Context<Shell>) -> impl IntoEleme
                 .on_click(run(s.theme_next, cx)),
         )
         .child(
-            Button::new("changes", s.count_text.clone())
-                .variant(ButtonVariant::Ghost)
-                .tooltip(s.count_title.clone())
-                .on_click(open_changes),
+            div()
+                .id("changes")
+                .role(Role::Button)
+                .aria_label(s.count_text.clone())
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_center()
+                .gap(m.space_2)
+                .min_h(m.control_height)
+                .px(m.space_2)
+                .py(m.space_1)
+                .border_1()
+                .border_color(gpui::transparent_black())
+                .rounded(m.radius_control)
+                .text_color(c.text)
+                .text_size(m.font_size_md)
+                .cursor_pointer()
+                .hover(move |st| st.bg(c.control))
+                .focusable()
+                .tab_stop(true)
+                .focus_visible(move |st| st.border_color(c.focus_ring))
+                .tooltip(Tooltip::text(s.count_title.clone()))
+                .on_click(move |e, w, cx| {
+                    cx.stop_propagation();
+                    open_changes(e, w, cx);
+                })
+                .child(
+                    div()
+                        .debug_selector(|| "changes-dot".into())
+                        .size(px(5.))
+                        .rounded_full()
+                        .bg(if s.dirty {
+                            c.changed_marker
+                        } else {
+                            c.text_faint
+                        }),
+                )
+                .child(Label::new(s.count_text.clone())),
         )
         .child(
             Button::new("save", "Review & save")

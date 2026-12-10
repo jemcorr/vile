@@ -10,8 +10,9 @@ use std::rc::Rc;
 
 use gpui::{
     AnyWindowHandle, Context, Entity, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent,
-    ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled, Subscription,
-    Task, Window, div, prelude::*, px,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Render, Role,
+    SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window, div, prelude::*,
+    px,
 };
 use vile_app_core::app::{AppModel, Command, Effect, KeyTarget, Timer};
 use vile_app_core::focus::RegionId;
@@ -33,12 +34,14 @@ use crate::menus;
 use crate::startup::{PLATFORM, WriteToKeyboard, trace};
 
 /// The regions that report focus to the model.
-const FOCUS_REGIONS: [RegionId; 5] = [
+const FOCUS_REGIONS: [RegionId; 7] = [
     RegionId::Board,
     RegionId::Toolbar,
+    RegionId::Workspaces,
     RegionId::Ribbon,
     RegionId::Inspector,
     RegionId::Picker,
+    RegionId::Toast,
 ];
 
 /// Tells the model which region holds focus, when it differs from what the model has: the innermost one (a region whose handle contains
@@ -106,6 +109,10 @@ pub struct Shell {
     /// The keycode picker (bar and popup).
     pub picker: Entity<picker::PickerView>,
     toolbar_focus: FocusHandle,
+    workspaces_focus: FocusHandle,
+    toast_focus: FocusHandle,
+    toast_region_visible: bool,
+    blank_press: Option<gpui::Point<Pixels>>,
     window: AnyWindowHandle,
     pub(crate) timers: Vec<(Timer, Task<()>)>,
     palette: Option<OverlayId>,
@@ -128,8 +135,12 @@ impl Shell {
         let board_focus = cx.focus_handle();
         let toolbar_focus = cx.focus_handle();
         let regions = RegionHost::new();
+        let workspaces_focus = cx.focus_handle().tab_stop(true);
+        let toast_focus = cx.focus_handle();
         regions.register(RegionId::Board, &board_focus, window, cx);
         regions.register(RegionId::Toolbar, &toolbar_focus, window, cx);
+        regions.register(RegionId::Workspaces, &workspaces_focus, window, cx);
+        regions.register(RegionId::Toast, &toast_focus, window, cx);
         let inspector_focus = cx.focus_handle();
         regions.register(RegionId::Inspector, &inspector_focus, window, cx);
         window.focus(&board_focus, cx);
@@ -205,6 +216,10 @@ impl Shell {
             regions,
             board_focus,
             toolbar_focus,
+            workspaces_focus,
+            toast_focus,
+            toast_region_visible: false,
+            blank_press: None,
             window: window.window_handle(),
             timers: Vec::new(),
             palette: None,
@@ -330,6 +345,34 @@ impl Shell {
         if applying && self.sheet.is_none() {
             self.open_apply_sheet(window, cx);
         }
+        self.sync_toast_region(cx);
+    }
+
+    fn sync_toast_region(&mut self, cx: &mut gpui::App) {
+        let m = self.model(cx);
+        let interactive = m.toast_visible
+            && !m.pending_shown()
+            && m.toast
+                .as_ref()
+                .is_some_and(|t| t.error || t.sticky || t.action.is_some());
+        if interactive == self.toast_region_visible {
+            return;
+        }
+        self.toast_region_visible = interactive;
+        let mut visible = vec![
+            RegionId::Toolbar,
+            RegionId::Workspaces,
+            RegionId::Ribbon,
+            RegionId::Board,
+            RegionId::Inspector,
+            RegionId::Picker,
+        ];
+        if interactive {
+            visible.push(RegionId::Toast);
+        }
+        self.state.update(cx, |s, _| {
+            s.model.dispatch(Command::RegionsVisible(visible))
+        });
     }
 
     /// Opens the apply sheet on the open document (the spike's sheet; P4 rebuilds it).
@@ -508,7 +551,12 @@ pub fn run_global(a: &menus::RunCommand, cx: &mut gpui::App) {
     };
     handle
         .update(cx, |shell, window, cx| {
-            if shell.modal_open(cx) && !menus::modal_allows(a) && !shell.repeats_open(a.id, cx) {
+            let save_in_review = a.id == CommandId::Save && shell.model(cx).sheets.review.is_some();
+            if shell.modal_open(cx)
+                && !menus::modal_allows(a)
+                && !save_in_review
+                && !shell.repeats_open(a.id, cx)
+            {
                 return;
             }
             shell.run_command(a, window, cx);
@@ -563,14 +611,17 @@ impl Render for Shell {
         }
         // Svelte's `focusin` handler: the model follows where focus is. GPUI's focus-in
         // listeners need an active window, so the shell reads the focus on every frame.
+        self.sync_toast_region(cx);
         report_focus(&self.regions, &self.state, window, cx);
         let c = cx.theme().colors.clone();
         let state = self.state.clone();
-        let (has_board, canvas_panel) = {
+        let (has_board, canvas_panel, busy, warnings) = {
             let model = &state.read(cx).model;
             (
                 model.view().is_some_and(|v| v.board.is_some()),
                 model.ui.canvas_panel,
+                model.busy(),
+                model.view().map(|v| v.warnings.clone()).unwrap_or_default(),
             )
         };
         let toolbar = div()
@@ -590,17 +641,23 @@ impl Render for Shell {
                     // Only Keymap: tabs for unported workspaces stay hidden until P5.
                     div()
                         .id("workspace-keymap")
+                        .debug_selector(|| "workspace-keymap".into())
                         .role(Role::Tab)
                         .aria_label("Keymap")
                         .aria_selected(!canvas_panel)
+                        .track_focus(&self.workspaces_focus)
                         .px_3()
                         .py_1()
                         .rounded_md()
+                        .border_1()
+                        .border_color(gpui::transparent_black())
+                        .focus_visible(move |s| s.border_color(c.focus_ring))
                         .cursor_pointer()
                         .when(!canvas_panel, |d| d.bg(c.control))
                         .child("Keymap")
                         .on_click(cx.listener(|this, _, window, cx| {
-                            this.dispatch(Command::Run(CommandId::PanelKeymap), window, cx)
+                            cx.stop_propagation();
+                            this.dispatch(Command::Run(CommandId::PanelKeymap), window, cx);
                         })),
                 );
             let area = if canvas_panel {
@@ -657,11 +714,42 @@ impl Render for Shell {
                 this.open_apply_sheet(window, cx)
             }))
             .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
-                if e.keystroke.key != "escape" || !this.overlays.is_empty() || this.sheet.is_some()
-                {
+                this.blank_press = None;
+                if !this.overlays.is_empty() || this.sheet.is_some() {
                     return;
                 }
-                if let Some(key) = board::key_like(e) {
+                if e.keystroke.key == "escape" {
+                    if this.picker.read(cx).is_open() {
+                        this.picker.update(cx, |p, cx| p.escape(window, cx));
+                        cx.stop_propagation();
+                        return;
+                    }
+                    if let Some(key) = board::key_like(e) {
+                        this.dispatch(
+                            Command::Key {
+                                key,
+                                target: KeyTarget::Control,
+                            },
+                            window,
+                            cx,
+                        );
+                    }
+                    return;
+                }
+                if matches!(e.keystroke.key.as_str(), "up" | "down" | "left" | "right")
+                    && !this.picker.read(cx).is_open()
+                    && !this.modal_open(cx)
+                    && !matches!(
+                        this.model(cx).regions.current(),
+                        Some(
+                            RegionId::Ribbon
+                                | RegionId::Picker
+                                | RegionId::Workspaces
+                                | RegionId::Toast
+                        )
+                    )
+                    && let Some(key) = board::key_like(e)
+                {
                     this.dispatch(
                         Command::Key {
                             key,
@@ -672,6 +760,57 @@ impl Render for Shell {
                     );
                 }
             }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, e: &MouseDownEvent, _, cx| {
+                    if e.click_count <= 1
+                        && !this.modal_open(cx)
+                        && this.overlays.is_empty()
+                        && this.sheet.is_none()
+                        && !this.picker.read(cx).is_open()
+                        && !this.model(cx).busy()
+                    {
+                        this.blank_press = Some(e.position);
+                    } else {
+                        this.blank_press = None;
+                    }
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, _, _, _| {
+                    this.blank_press = None;
+                }),
+            )
+            .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, _| {
+                if let Some(p) = this.blank_press {
+                    let dx = f32::from(e.position.x - p.x);
+                    let dy = f32::from(e.position.y - p.y);
+                    if dx.hypot(dy) > 6.0 {
+                        this.blank_press = None;
+                    }
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, e: &MouseUpEvent, window, cx| {
+                    let Some(p) = this.blank_press.take() else {
+                        return;
+                    };
+                    let dx = f32::from(e.position.x - p.x);
+                    let dy = f32::from(e.position.y - p.y);
+                    if dx.hypot(dy) <= 6.0
+                        && e.click_count <= 1
+                        && !this.modal_open(cx)
+                        && this.overlays.is_empty()
+                        && this.sheet.is_none()
+                        && !this.picker.read(cx).is_open()
+                        && !this.model(cx).busy()
+                    {
+                        this.dispatch(Command::BlankClick, window, cx);
+                    }
+                }),
+            )
             .size_full()
             .relative()
             .flex()
@@ -679,20 +818,51 @@ impl Render for Shell {
             .bg(c.background)
             .text_color(c.text)
             .text_sm()
-            .child(toolbar)
-            .child(main)
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .flex()
+                    .flex_col()
+                    .min_h_0()
+                    .child(toolbar)
+                    .child(main)
+                    .when(busy, |d| {
+                        d.child(
+                            div()
+                                .id("busy-inert")
+                                .debug_selector(|| "busy-inert".into())
+                                .absolute()
+                                .inset_0()
+                                .occlude(),
+                        )
+                    }),
+            )
+            .when(!warnings.is_empty(), |d| {
+                d.child(
+                    div()
+                        .id("core-warnings")
+                        .debug_selector(|| "core-warnings".into())
+                        .role(Role::Status)
+                        .px_4()
+                        .py_1()
+                        .text_xs()
+                        .text_color(c.warning)
+                        .child(warnings.join(" · ")),
+                )
+            })
             .when_some(notice, |d, n: SharedString| {
                 d.child(div().px_4().text_color(c.danger).child(n))
             })
             .when_some(toast, |d, t| {
                 d.child(
                     div()
+                        .id("toast-host")
+                        .debug_selector(|| "toast-host".into())
+                        .track_focus(&self.toast_focus)
                         .absolute()
-                        .bottom(px(16.))
-                        .left_0()
-                        .right_0()
-                        .flex()
-                        .justify_center()
+                        .bottom(px(24.))
+                        .right(px(24.))
                         .child(t),
                 )
             })

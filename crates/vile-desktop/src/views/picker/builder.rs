@@ -84,7 +84,10 @@ fn chip(ch: Chip, theme: &Theme) -> AnyElement {
         Some(h) => el.track_focus(&h),
         None => el.focusable().tab_stop(true),
     };
-    el = el.on_click(move |_, window, cx| click(window, cx));
+    el = el.on_click(move |_, window, cx| {
+        cx.stop_propagation();
+        click(window, cx);
+    });
     if let Some(title) = ch.title {
         el = el.tooltip(Tooltip::text(title));
     }

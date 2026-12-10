@@ -893,6 +893,14 @@ impl Render for BoardView {
                     cx.stop_propagation();
                     return;
                 }
+                if e.keystroke.key == "escape"
+                    && this
+                        .shell
+                        .upgrade()
+                        .is_some_and(|s| s.read(cx).picker.read(cx).is_open())
+                {
+                    return;
+                }
                 if this.key_chords(e, window, cx) {
                     cx.stop_propagation();
                     return;

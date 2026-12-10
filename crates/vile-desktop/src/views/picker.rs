@@ -595,9 +595,10 @@ impl Render for PickerView {
             .w(px(35.))
             .tooltip(Tooltip::text(SEARCH_BUTTON_TITLE))
             .child(IconElement::new(Icon::Search).size(px(16.)).color(c.text))
-            .on_click(
-                cx.listener(|this, _, window, cx| this.show_at(SEARCH_ANCHOR, 0, window, cx)),
-            );
+            .on_click(cx.listener(|this, _, window, cx| {
+                cx.stop_propagation();
+                this.show_at(SEARCH_ANCHOR, 0, window, cx);
+            }));
         bar = bar.child(search).child(
             div()
                 .flex_none()
@@ -617,9 +618,10 @@ impl Render for PickerView {
                     .aria_label(cat.short.clone())
                     .tooltip(Tooltip::text(cat.title.clone()))
                     .child(cat.short.clone())
-                    .on_click(
-                        cx.listener(move |this, _, window, cx| this.show_at(&name, ix, window, cx)),
-                    ),
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.show_at(&name, ix, window, cx);
+                    })),
             );
         }
         let n_buttons = (self.cats.len() + 1).min(self.handles.len());

@@ -192,7 +192,11 @@ impl Shell {
             Effect::CancelTimer(timer) => self.timers.retain(|(t, _)| *t != timer),
             Effect::Focus(target) => match target {
                 FocusTarget::Region(r) => {
-                    let entry = (r == RegionId::Picker).then(|| self.picker.read(cx).entry_focus());
+                    let entry = match r {
+                        RegionId::Picker => Some(self.picker.read(cx).entry_focus()),
+                        RegionId::Inspector => Some(self.inspector.read(cx).entry_focus()),
+                        _ => None,
+                    };
                     self.regions.focus_region(r, entry.as_ref(), window, cx);
                 }
                 FocusTarget::Key(_) => {
