@@ -2189,3 +2189,33 @@ fn set_write_guard_shares_write_state_and_refuses_close() {
     let fx = m.dispatch(Command::RequestClose);
     assert!(fx.iter().any(|e| matches!(e, Effect::CloseWindow)));
 }
+
+#[test]
+fn refresh_picker_relists_devices_when_idle() {
+    let mut m = AppModel::new("macOS", vile_app_core::settings::Settings::default());
+    let fx = m.dispatch(Command::Menu(CommandId::OpenKeyboard));
+    let Some(Effect::ListDevices { request: r1 }) = fx.into_iter().next() else {
+        panic!("expected ListDevices");
+    };
+    m.dispatch(Command::DevicesListed {
+        request: r1,
+        result: Ok(vec![]),
+    });
+    assert!(m.sheets.picker.as_ref().unwrap().devices.is_some());
+
+    let fx = m.dispatch(Command::RefreshPicker);
+    let Some(Effect::ListDevices { request: r2 }) = fx.into_iter().next() else {
+        panic!("expected second ListDevices from RefreshPicker");
+    };
+    assert_ne!(r1, r2);
+    assert!(m.sheets.picker.as_ref().unwrap().devices.is_none());
+
+    // Calling RefreshPicker again while listing is in flight does nothing.
+    assert!(m.dispatch(Command::RefreshPicker).is_empty());
+
+    m.dispatch(Command::DevicesListed {
+        request: r2,
+        result: Ok(vec![]),
+    });
+    assert!(m.sheets.picker.as_ref().unwrap().devices.is_some());
+}

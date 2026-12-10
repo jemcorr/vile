@@ -295,6 +295,22 @@ impl AppModel {
         out
     }
 
+    /// Re-lists devices while the keyboard picker is open and idle.
+    pub(super) fn refresh_picker(&mut self, out: &mut Vec<Effect>) {
+        if self.busy() {
+            return;
+        }
+        let Some(p) = &mut self.sheets.picker else {
+            return;
+        };
+        if p.devices.is_none() {
+            return;
+        }
+        p.devices = None;
+        let request = self.job(Job::PickerList);
+        out.push(Effect::ListDevices { request });
+    }
+
     fn picker_error(&mut self, e: String) {
         if let Some(p) = &mut self.sheets.picker {
             p.error = e;

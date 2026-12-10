@@ -8,6 +8,7 @@ pub mod board;
 pub mod changes_sheet;
 pub mod inspector;
 pub mod key_menu;
+pub mod keyboard_picker;
 pub mod keycode_dialog;
 pub mod layer_bar;
 pub mod palette;

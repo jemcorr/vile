@@ -456,6 +456,8 @@ pub enum Command {
     AskRestart,
     /// Pick a device in the keyboard picker.
     PickDevice(DeviceDto),
+    /// Re-list keyboards inside the open keyboard picker.
+    RefreshPicker,
     /// Close the keyboard picker.
     ClosePicker,
     /// Close the apply sheet.
@@ -979,6 +981,7 @@ impl AppModel {
             Command::UnsavedCancel => self.sheets.unsaved = None,
             Command::AskRestart => self.sheets.unsaved = Some(Guarded::Restart),
             Command::PickDevice(device) => self.read_keyboard(&device, out),
+            Command::RefreshPicker => self.refresh_picker(out),
             Command::ClosePicker => self.sheets.picker = None,
             Command::ApplyCancel => self.sheets.applying = None,
             Command::ApplyPickOther => {
