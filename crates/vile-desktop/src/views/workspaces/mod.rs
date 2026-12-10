@@ -29,7 +29,7 @@ use vile_app_core::slots::{
     first_use_jump, flat, key_override_set, key_override_text, macro_set, macro_text,
     tap_dance_set, tap_dance_text, uses_of, uses_phrase,
 };
-use vile_session::dto::{OpDto, ViewModel};
+use vile_session::dto::{ClipboardDto, OpDto, ViewModel};
 use vile_ui::overlay::OverlaySpec;
 use vile_ui::theme::ActiveTheme;
 
@@ -156,6 +156,8 @@ pub fn build_slot_items(panel: Panel, view: Option<&ViewModel>) -> Vec<SlotItem>
     }
 }
 
+type SyncKey = (Panel, Option<u64>, usize, Option<ClipboardDto>, bool);
+
 /// Hosts the active feature panel (`WorkspacesView`).
 pub struct WorkspacesView {
     state: Entity<AppState>,
@@ -166,6 +168,7 @@ pub struct WorkspacesView {
     field_focuses: HashMap<String, FocusHandle>,
     slot_lists: HashMap<Panel, Entity<FeatureSlotList>>,
     active_slots: HashMap<Panel, usize>,
+    last_sync: Option<SyncKey>,
     macro_editor: Entity<macro_editor::MacroEditorView>,
     tap_dance_editor: Entity<tap_dance::TapDanceEditorView>,
     _observe: Subscription,
@@ -352,6 +355,9 @@ impl WorkspacesView {
         };
 
         let _observe = cx.observe(&state, |this, _, cx| {
+            if !this.state.read(cx).model.ui.canvas_panel {
+                return;
+            }
             this.sync_from_model(cx);
             cx.notify();
         });
@@ -365,6 +371,7 @@ impl WorkspacesView {
             field_focuses: HashMap::new(),
             slot_lists,
             active_slots,
+            last_sync: None,
             macro_editor,
             tap_dance_editor,
             _observe,
@@ -451,6 +458,7 @@ impl WorkspacesView {
         cx: &mut Context<Self>,
     ) {
         self.select_slot(panel, index, cx);
+        self.sync_from_model(cx);
         if let Some(list) = self.slot_lists.get(&panel) {
             list.update(cx, |l, cx| {
                 l.set_selected(index, cx);
@@ -485,10 +493,14 @@ impl WorkspacesView {
             self.tap_dance_editor
                 .update(cx, |t, cx| t.sync_from_model(index, cx));
         }
+        self.last_sync = None;
         cx.notify();
     }
 
     fn sync_from_model(&mut self, cx: &mut Context<Self>) {
+        if !self.state.read(cx).model.ui.canvas_panel {
+            return;
+        }
         let revealed = self.state.update(cx, |st, _| {
             let panel = st.model.ui.panel;
             if panel == Panel::Macros {
@@ -499,37 +511,49 @@ impl WorkspacesView {
         });
         if let Some((panel, index)) = revealed {
             self.active_slots.insert(panel, index);
+            self.last_sync = None;
         }
 
-        let (view, clipboard, drafts) = {
+        let panel = self.state.read(cx).model.ui.panel;
+        let selected_hint = self.active_slots.get(&panel).copied().unwrap_or(0);
+        let key: SyncKey = {
             let model = &self.state.read(cx).model;
             (
-                model.view().cloned(),
+                panel,
+                model.view().map(|v| v.revision),
+                selected_hint,
                 model.view().and_then(|v| v.clipboard.clone()),
                 model.has_drafts(),
             )
         };
-        for panel in PANELS {
-            let items = build_slot_items(panel, view.as_ref());
-            let selected = self
-                .active_slots
-                .get(&panel)
-                .copied()
-                .unwrap_or(0)
-                .min(items.len().saturating_sub(1));
-            self.active_slots.insert(panel, selected);
-            if let Some(list) = self.slot_lists.get(&panel) {
-                list.update(cx, |l, cx| {
-                    l.sync(items, selected, clipboard.clone(), drafts, cx);
-                });
-            }
+        if self.last_sync.as_ref() == Some(&key) {
+            return;
         }
-        let mac_slot = self.active_slot(Panel::Macros);
-        self.macro_editor
-            .update(cx, |m, cx| m.sync_from_model(mac_slot, cx));
-        let td_slot = self.active_slot(Panel::TapDances);
-        self.tap_dance_editor
-            .update(cx, |t, cx| t.sync_from_model(td_slot, cx));
+        self.last_sync = Some(key.clone());
+
+        let (_, _, _, clipboard, drafts) = key;
+        let items = {
+            let view = self.state.read(cx).model.view();
+            build_slot_items(panel, view)
+        };
+        let selected = selected_hint.min(items.len().saturating_sub(1));
+        self.active_slots.insert(panel, selected);
+        if let Some(list) = self.slot_lists.get(&panel) {
+            list.update(cx, |l, cx| {
+                l.sync(items, selected, clipboard, drafts, cx);
+            });
+        }
+        match panel {
+            Panel::Macros => {
+                self.macro_editor
+                    .update(cx, |m, cx| m.sync_from_model(selected, cx));
+            }
+            Panel::TapDances => {
+                self.tap_dance_editor
+                    .update(cx, |t, cx| t.sync_from_model(selected, cx));
+            }
+            _ => {}
+        }
     }
 
     fn run_slot_action(
@@ -739,6 +763,7 @@ impl WorkspacesView {
 
 impl Render for WorkspacesView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_from_model(cx);
         let panel = self.state.read(cx).model.ui.panel;
         let active_index = self.active_slot(panel);
         match panel {
