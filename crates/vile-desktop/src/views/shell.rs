@@ -26,8 +26,8 @@ use vile_ui::theme::ActiveTheme;
 use vile_ui::toast::{Toast, ToastData};
 
 use super::{
-    board, changes_sheet, inspector, key_menu, keyboard_picker, keycode_dialog, layer_bar, palette,
-    picker, shortcuts_sheet, toolbar,
+    board, changes_sheet, inspector, journals_sheet, key_menu, keyboard_picker, keycode_dialog,
+    layer_bar, palette, picker, shortcuts_sheet, toolbar,
 };
 use crate::apply::{ApplySheet, Closed, Notice};
 use crate::menus;
@@ -102,6 +102,8 @@ pub struct Shell {
     pub changes: changes_sheet::ChangesOverlay,
     /// The keyboard picker dialog overlay.
     pub keyboard_picker: keyboard_picker::KeyboardPickerOverlay,
+    /// The recovery journals clean-up sheet overlay.
+    pub journals: journals_sheet::JournalsOverlay,
     /// The keyboard shortcuts sheet overlay.
     pub shortcuts: shortcuts_sheet::ShortcutsOverlay,
     /// Quit (not just close) when the model's close completes.
@@ -211,6 +213,7 @@ impl Shell {
             keycode_overlay: keycode_dialog::KeycodeOverlay::default(),
             changes: changes_sheet::ChangesOverlay::default(),
             keyboard_picker: keyboard_picker::KeyboardPickerOverlay::default(),
+            journals: journals_sheet::JournalsOverlay::default(),
             shortcuts: shortcuts_sheet::ShortcutsOverlay::default(),
             quitting: false,
             chrome,
@@ -343,6 +346,8 @@ impl Shell {
         self.changes
             .sync(&self.overlays, &self.state, &self.board_focus, window, cx);
         self.keyboard_picker
+            .sync(&self.overlays, &self.state, &self.board_focus, window, cx);
+        self.journals
             .sync(&self.overlays, &self.state, &self.board_focus, window, cx);
         self.shortcuts
             .sync(&self.overlays, &self.state, &self.board_focus, window, cx);

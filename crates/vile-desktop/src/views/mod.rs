@@ -7,6 +7,7 @@
 pub mod board;
 pub mod changes_sheet;
 pub mod inspector;
+pub mod journals_sheet;
 pub mod key_menu;
 pub mod keyboard_picker;
 pub mod keycode_dialog;
