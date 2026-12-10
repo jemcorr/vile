@@ -30,11 +30,11 @@ pub const PLATFORM: &str = if cfg!(target_os = "macos") {
     "Linux x86_64"
 };
 
-/// The dev bundle's identifier; its data lives under this name.
-pub const BUNDLE_ID: &str = "com.eduardocorrea.vile.dev";
+/// The app bundle's identifier; its data lives under this name.
+pub const BUNDLE_ID: &str = "com.eduardocorrea.vile";
 
-/// The app data directory of the dev bundle (`~/Library/Application Support/<BUNDLE_ID>` on
-/// macOS, `$XDG_DATA_HOME/<BUNDLE_ID>` or `~/.local/share/<BUNDLE_ID>` elsewhere).
+/// The app data directory (`~/Library/Application Support/com.eduardocorrea.vile` on
+/// macOS, `$XDG_DATA_HOME/com.eduardocorrea.vile` or `~/.local/share/com.eduardocorrea.vile` elsewhere).
 pub fn data_dir() -> Option<PathBuf> {
     let home = std::env::var_os("HOME").map(PathBuf::from);
     if cfg!(target_os = "macos") {

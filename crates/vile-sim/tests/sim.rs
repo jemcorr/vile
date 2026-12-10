@@ -256,7 +256,7 @@ fn stall_waits_then_times_out() {
 fn release_crates_do_not_depend_on_the_simulator() {
     // The app and the CLI may name vile-sim only as an optional or development
     // dependency, never as a normal one.
-    for manifest in ["../../app/src-tauri/Cargo.toml", "../vile-cli/Cargo.toml"] {
+    for manifest in ["../vile-desktop/Cargo.toml", "../vile-cli/Cargo.toml"] {
         let path = format!("{}/{manifest}", env!("CARGO_MANIFEST_DIR"));
         let text = std::fs::read_to_string(path).unwrap();
         let mut section = String::new();
