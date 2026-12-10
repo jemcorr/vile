@@ -14,6 +14,7 @@
 pub mod apply;
 pub mod backend;
 pub mod effects;
+pub mod export;
 pub mod menus;
 #[cfg(feature = "screenshots")]
 pub mod screenshots;

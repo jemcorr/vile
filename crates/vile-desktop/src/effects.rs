@@ -3,8 +3,7 @@
 //! synchronous answers and `Shell::later` for async ones.
 //!
 //! Not wired yet, each a no-op until its WP: updates (`RestartToUpdate`, `RequestRestart`,
-//! `CheckForUpdates`, `SetAutoUpdates`: no updater in the GPUI app yet, P6), focus on feature slots (P5). `ExportLayers` answers "canceled" because the PNG
-//! export pipeline is not ported to the desktop yet.
+//! `CheckForUpdates`, `SetAutoUpdates`: no updater in the GPUI app yet, P6), focus on feature slots (P5).
 
 use std::time::Duration;
 
@@ -13,6 +12,7 @@ use vile_app_core::app::{Command, DeviceReadKind, Effect, FocusTarget};
 use vile_app_core::focus::RegionId;
 use vile_session::DeviceDto;
 use vile_ui::jobs::spawn_job;
+use vile_ui::theme::{ActiveTheme, Appearance};
 
 use crate::apply::quit_or_restart_allowed;
 use crate::menus;
@@ -73,12 +73,77 @@ impl Shell {
                 })
                 .detach();
             }
-            Effect::ExportLayers { request, .. } => self.later(cx, move |m| {
-                m.dispatch(Command::Exported {
-                    request,
-                    result: Ok(None),
-                })
-            }),
+            Effect::ExportLayers { request, .. } => {
+                let dark = cx.theme().appearance == Appearance::Dark;
+                let (export_view, dir, suggested) = {
+                    let model = self.model(cx);
+                    let dir = model
+                        .view()
+                        .and_then(|v| v.path.as_deref())
+                        .and_then(|p| std::path::Path::new(p).parent())
+                        .map(std::path::Path::to_path_buf)
+                        .or_else(|| std::env::var_os("HOME").map(Into::into))
+                        .unwrap_or_default();
+                    let suggested = model
+                        .view()
+                        .map(crate::export::suggested_filename)
+                        .unwrap_or_else(|| "layout-layers.png".into());
+                    let built = match model.view() {
+                        Some(view) => {
+                            crate::export::build_export_view(view, model.settings.board_view, dark)
+                        }
+                        None => Err("Open a layout first".into()),
+                    };
+                    (built, dir, suggested)
+                };
+                match export_view {
+                    Err(e) => self.later(cx, move |m| {
+                        m.dispatch(Command::Exported {
+                            request,
+                            result: Err(e),
+                        })
+                    }),
+                    Ok(export_view) => {
+                        let rx = cx.prompt_for_new_path(&dir, Some(&suggested));
+                        cx.spawn_in(window, async move |this, cx| {
+                            let picked = rx.await.ok().and_then(Result::ok).flatten();
+                            let Some(path) = picked else {
+                                this.update_in(cx, |s, window, cx| {
+                                    s.dispatch(
+                                        Command::Exported {
+                                            request,
+                                            result: Ok(None),
+                                        },
+                                        window,
+                                        cx,
+                                    )
+                                })
+                                .ok();
+                                return;
+                            };
+                            let display_path = path.display().to_string();
+                            this.update(cx, |_, cx| {
+                                spawn_job(
+                                    cx,
+                                    "vile-export-layers",
+                                    move |_, _| {
+                                        crate::export::export_to_path(&export_view, &path)
+                                            .map(|count| Some((display_path, count)))
+                                    },
+                                    |_, _: (), _| {},
+                                    move |this, result, cx| {
+                                        this.later(cx, move |m| {
+                                            m.dispatch(Command::Exported { request, result })
+                                        })
+                                    },
+                                );
+                            })
+                            .ok();
+                        })
+                        .detach();
+                    }
+                }
+            }
             Effect::ListDevices { request } => {
                 spawn_job(
                     cx,

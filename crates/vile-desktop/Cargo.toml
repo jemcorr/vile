@@ -37,6 +37,7 @@ vile-app-core = { path = "../vile-app-core" }
 vile-apply = { path = "../vile-apply" }
 vile-core = { path = "../vile-core" }
 vile-device = { path = "../vile-device" }
+vile-export = { path = "../vile-export" }
 vile-session = { path = "../vile-session" }
 vile-ui = { path = "../vile-ui" }
 
