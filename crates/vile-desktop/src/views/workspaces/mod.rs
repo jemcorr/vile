@@ -795,14 +795,15 @@ impl Render for WorkspacesView {
                 div()
                     .id("feature-heading")
                     .role(Role::Heading)
-                    .text_size(m.font_size_lg)
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_size(px(26.))
+                    .line_height(px(30.))
+                    .font_weight(gpui::FontWeight(550.))
                     .text_color(c.text)
                     .child(heading),
             )
             .child(
                 div()
-                    .text_size(m.font_size_sm)
+                    .text_size(px(13.))
                     .text_color(c.text_muted)
                     .child(lede),
             );
@@ -867,7 +868,7 @@ impl Render for WorkspacesView {
             .id("feature-slots-scroll")
             .track_focus(&self.slots_focus)
             .when(stacked, |d| d.w_full().max_h(px(240.)).flex_none())
-            .when(!stacked, |d| d.w(px(380.)).flex_none().max_h_full())
+            .when(!stacked, |d| d.w(px(320.)).flex_none().max_h_full())
             .overflow_y_scroll()
             .children(list);
 
@@ -877,8 +878,8 @@ impl Render for WorkspacesView {
             .min_h_0()
             .flex()
             .flex_col()
-            .gap(m.space_4)
-            .p(m.space_4)
+            .gap(m.space_5)
+            .p(m.space_5)
             .child(header)
             .child(
                 div()

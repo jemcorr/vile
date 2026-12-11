@@ -14,7 +14,7 @@ use vile_session::dto::ViewModel;
 use vile_ui::controls::{Button, ButtonVariant};
 use vile_ui::theme::ActiveTheme;
 
-use super::field::{FieldProps, diff_has_field, render_field};
+use super::field::{FieldProps, FieldSize, diff_has_field, render_field};
 use super::mini_board::{MiniBoardProps, render_mini_board};
 use crate::views::Shell;
 
@@ -46,28 +46,21 @@ pub fn render_combo_editor(
 
     let rename_btn = {
         let sh = shell.clone();
-        Button::new(
-            "combo-rename",
-            if name.is_some() {
-                "Rename combo"
-            } else {
-                "Name combo"
-            },
-        )
-        .variant(ButtonVariant::Ghost)
-        .on_click(move |_, window, cx| {
-            sh.update(cx, |s, cx| {
-                s.dispatch(
-                    Command::OpenRename {
-                        kind: "combo",
-                        index,
-                    },
-                    window,
-                    cx,
-                );
+        Button::new("combo-rename", "Rename")
+            .variant(ButtonVariant::Ghost)
+            .on_click(move |_, window, cx| {
+                sh.update(cx, |s, cx| {
+                    s.dispatch(
+                        Command::OpenRename {
+                            kind: "combo",
+                            index,
+                        },
+                        window,
+                        cx,
+                    );
+                })
+                .ok();
             })
-            .ok();
-        })
     };
 
     let triggers_btn = {
@@ -75,7 +68,7 @@ pub fn render_combo_editor(
         Button::new(
             "combo-pick-triggers",
             if picking_this {
-                "Finish picking"
+                "Finish board triggers"
             } else {
                 "Choose triggers on board"
             },
@@ -93,12 +86,45 @@ pub fn render_combo_editor(
         })
     };
 
-    let heading = match &name {
-        Some(n) => format!("Combo {index} · {n}"),
-        None => format!("Combo {index}"),
-    };
+    let combo = view.and_then(|v| v.combos.iter().find(|c| c.index == index));
+    let triggers_summary = combo
+        .map(|c| {
+            let parts: Vec<String> = c
+                .keys
+                .iter()
+                .enumerate()
+                .filter(|(_, k)| k.as_str() != "KC_NO")
+                .map(|(i, k)| {
+                    view.and_then(|v| v.keycodes.get(&format!("combo[{index}][{i}]")))
+                        .map(|kv| kv.label.replace('\n', " "))
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| k.clone())
+                })
+                .collect();
+            if parts.is_empty() {
+                "No triggers".to_string()
+            } else {
+                parts.join(" + ")
+            }
+        })
+        .unwrap_or_else(|| "No triggers".to_string());
+    let output_summary = combo
+        .map(|c| {
+            let out = c.output_label.replace('\n', " ");
+            if out.is_empty() {
+                "No output".to_string()
+            } else {
+                out
+            }
+        })
+        .unwrap_or_else(|| "No output".to_string());
 
-    let mut triggers_row = div().flex().flex_row().flex_wrap().gap(m.space_3);
+    let mut keycap_row = div()
+        .flex()
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .gap(m.space_3);
     for slot in 0..4 {
         let path = format!("combo[{index}][{slot}]");
         let handle = handles
@@ -115,7 +141,7 @@ pub fn render_combo_editor(
             shell,
             handle,
         );
-        triggers_row = triggers_row.child(render_field(props, window, cx));
+        keycap_row = keycap_row.child(render_field(props, window, cx));
     }
 
     let output_path = format!("combo[{index}][4]");
@@ -137,6 +163,15 @@ pub fn render_combo_editor(
         window,
         cx,
     );
+    keycap_row = keycap_row
+        .child(
+            div()
+                .pb(px(18.))
+                .text_size(m.font_size_lg)
+                .text_color(c.text_muted)
+                .child("→"),
+        )
+        .child(output_field);
 
     let mini = {
         let data = combo_board(view, index);
@@ -154,35 +189,38 @@ pub fn render_combo_editor(
         )
     };
 
+    let title_block = div()
+        .flex()
+        .flex_col()
+        .gap(px(2.))
+        .child(
+            div()
+                .text_size(m.font_size_xs)
+                .font_weight(gpui::FontWeight(550.))
+                .text_color(c.text_muted)
+                .child(format!("Combo {index}")),
+        )
+        .when_some(name, |d, n| {
+            d.child(
+                div()
+                    .text_size(px(16.))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(c.text)
+                    .child(n),
+            )
+        });
+
     let top = div()
         .flex()
         .flex_row()
-        .items_center()
+        .items_start()
         .justify_between()
         .gap(m.space_3)
+        .child(title_block)
         .child(
             div()
-                .text_size(m.font_size_md)
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .text_color(c.text)
-                .child(heading),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(m.space_2)
-                .child(
-                    div()
-                        .debug_selector(|| "combo-rename".into())
-                        .child(rename_btn),
-                )
-                .child(
-                    div()
-                        .debug_selector(|| "combo-pick-triggers".into())
-                        .child(triggers_btn),
-                ),
+                .debug_selector(|| "combo-rename".into())
+                .child(rename_btn),
         );
 
     div()
@@ -194,19 +232,21 @@ pub fn render_combo_editor(
         .child(top)
         .child(
             div()
+                .text_size(m.font_size_md)
+                .text_color(c.text_muted)
+                .child(format!("{triggers_summary} → {output_summary}")),
+        )
+        .child(
+            div()
                 .flex()
-                .flex_col()
-                .gap(m.space_2)
+                .flex_row()
                 .child(
                     div()
-                        .text_size(m.font_size_xs)
-                        .font_weight(gpui::FontWeight::MEDIUM)
-                        .text_color(c.text_muted)
-                        .child("Trigger keys"),
-                )
-                .child(triggers_row),
+                        .debug_selector(|| "combo-pick-triggers".into())
+                        .child(triggers_btn),
+                ),
         )
-        .child(output_field)
+        .child(keycap_row)
         .child(div().pt(px(4.)).child(mini))
         .into_any_element()
 }
@@ -243,6 +283,7 @@ pub fn field_props_for(
         key,
         active,
         changed,
+        size: FieldSize::Md,
         hint: None,
         focus_handle,
         on_select: Rc::new(move |window, cx| {

@@ -4,7 +4,8 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, ElementId, FocusHandle, Hsla, InteractiveElement, IntoElement, KeyDownEvent,
-    ParentElement, Role, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
+    ParentElement, Role, SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::*,
+    px,
 };
 use vile_app_core::style::{KeycapKind, keycap_kind};
 use vile_session::dto::{KeycodeView, ViewModel};
@@ -75,6 +76,14 @@ pub type FieldAction = Rc<dyn Fn(&mut Window, &mut App)>;
 /// Keycode wire-name drop callback for keycap fields.
 pub type DropWireAction = Rc<dyn Fn(String, &mut Window, &mut App)>;
 
+/// Square keycap size (`60px` standard feature field, `46px` inside macro key rows).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FieldSize {
+    #[default]
+    Md,
+    Sm,
+}
+
 /// Inputs required to render one keycap [`render_field`] control.
 pub struct FieldProps {
     pub id: String,
@@ -84,6 +93,7 @@ pub struct FieldProps {
     pub key: Option<KeycodeView>,
     pub active: bool,
     pub changed: bool,
+    pub size: FieldSize,
     pub hint: Option<String>,
     pub focus_handle: FocusHandle,
     pub on_select: FieldAction,
@@ -92,20 +102,18 @@ pub struct FieldProps {
     pub on_drop_wire: DropWireAction,
 }
 
-/// Renders one clickable, droppable feature keycode field (`Field.svelte`).
+/// Renders one clickable, droppable feature keycode field (`Field.svelte` + `Keycap.svelte`).
 pub fn render_field(props: FieldProps, _window: &Window, cx: &App) -> AnyElement {
     let theme = cx.theme();
     let (c, m) = (&theme.colors, &theme.metrics);
+    let sm = props.size == FieldSize::Sm;
+    let box_size = if sm { px(46.) } else { px(60.) };
+    let caption_w = if sm { px(60.) } else { px(88.) };
     let empty = props.key.as_ref().is_none_or(|k| k.code == 0);
     let primary_text = match &props.key {
         Some(k) if k.code != 0 => k.label.replace('\n', " "),
-        _ => "Empty".into(),
+        _ => "No key".into(),
     };
-    let wire_text = props
-        .key
-        .as_ref()
-        .map(|k| k.wire.clone())
-        .unwrap_or_else(|| "KC_NO".into());
     let tooltip_text = match &props.key {
         Some(k) if k.code != 0 => {
             if props.changed {
@@ -134,6 +142,53 @@ pub fn render_field(props: FieldProps, _window: &Window, cx: &App) -> AnyElement
     let focus_ring = c.focus_ring;
     let drop_ring = c.accent;
 
+    let mut legend = div()
+        .w_full()
+        .h_full()
+        .px(px(4.))
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .overflow_hidden();
+    if !empty && let Some(k) = &props.key {
+        let hold = matches!(
+            keycap_kind(k.code, &k.category),
+            KeycapKind::ModTap | KeycapKind::LayerTap
+        );
+        let mut lines: Vec<&str> = k.label.split('\n').collect();
+        if hold {
+            lines.reverse();
+        }
+        for (li, line) in lines.into_iter().enumerate() {
+            let is_hold = hold && li == 0;
+            let text_sz = if is_hold {
+                px(10.)
+            } else if sm || line.chars().count() > 4 {
+                px(12.)
+            } else {
+                px(15.)
+            };
+            let line_h = if is_hold {
+                px(11.)
+            } else if sm {
+                px(13.)
+            } else {
+                px(16.)
+            };
+            let color = if is_hold { c.text_muted } else { c.key_text };
+            legend = legend.child(
+                div()
+                    .max_w_full()
+                    .text_center()
+                    .text_size(text_sz)
+                    .line_height(line_h)
+                    .text_color(color)
+                    .child(line.to_string()),
+            );
+        }
+    }
+
     let mut keycap = div()
         .id(ElementId::Name(SharedString::from(props.id.clone())))
         .debug_selector({
@@ -144,42 +199,157 @@ pub fn render_field(props: FieldProps, _window: &Window, cx: &App) -> AnyElement
         .aria_label(full_aria)
         .track_focus(&focus)
         .relative()
-        .min_w(px(88.))
-        .min_h(px(46.))
-        .px(m.space_3)
-        .py(m.space_2)
-        .rounded(m.radius_control)
+        .flex_none()
+        .size(box_size)
+        .rounded(px(7.))
         .bg(bg)
-        .border_2()
-        .border_color(if active {
-            c.accent
-        } else if props.changed {
-            c.warning
-        } else {
-            c.key_border
-        })
+        .when(active, |d| d.border_2().border_color(c.accent))
+        .when(!active, |d| d.border_1().border_color(c.key_border))
+        .when(empty, |d| d.opacity(0.4))
         .cursor_pointer()
-        .hover(|s| s.border_color(c.border_strong))
+        .hover(move |s| {
+            if active {
+                s
+            } else {
+                s.border_color(c.border_strong)
+            }
+        })
         .focus_visible(move |s| s.border_color(focus_ring))
         .tooltip(Tooltip::text(tooltip_text))
-        .flex()
-        .flex_col()
-        .items_start()
-        .justify_center()
-        .gap(px(2.))
-        .child(
+        .child(legend)
+        .on_click({
+            let focus = focus.clone();
+            let on_select = on_select.clone();
+            move |_, window, cx| {
+                cx.stop_propagation();
+                window.focus(&focus, cx);
+                on_select(window, cx);
+            }
+        })
+        .on_key_down(move |e: &KeyDownEvent, window, cx| {
+            let key = e.keystroke.key.as_str();
+            if key == "enter" || key == "space" {
+                cx.stop_propagation();
+                if active {
+                    on_edit(window, cx);
+                } else {
+                    on_select(window, cx);
+                }
+            } else if (key == "backspace" || key == "delete") && active {
+                cx.stop_propagation();
+                on_clear(window, cx);
+            }
+        })
+        .drop_target::<TileDrag>(
+            |_| true,
+            move |drag, _, window, cx| {
+                on_drop(drag.wire.clone(), window, cx);
+            },
+            gpui::StyleRefinement::default()
+                .border_2()
+                .border_color(drop_ring)
+                .rounded(px(7.)),
+        );
+
+    if props.changed {
+        keycap = keycap.child(
+            changed_dot(c.warning, 5.)
+                .absolute()
+                .top(px(4.))
+                .right(px(4.)),
+        );
+    }
+
+    let mut wrapper = div().flex().flex_col().items_center().gap(m.space_1);
+    wrapper = wrapper.child(keycap);
+    if let Some(label) = props.label {
+        wrapper = wrapper.child(
             div()
-                .text_size(m.font_size_sm)
-                .font_weight(gpui::FontWeight::MEDIUM)
-                .text_color(if empty { c.text_muted } else { c.key_text })
-                .child(primary_text),
-        )
-        .child(
-            div()
-                .font_family("Menlo")
-                .text_size(m.font_size_xxs)
+                .w(caption_w)
+                .truncate()
+                .text_center()
+                .text_size(px(if sm { 11. } else { 12. }))
                 .text_color(c.text_muted)
-                .child(wire_text),
+                .child(label),
+        );
+    }
+    if let Some(hint) = props.hint {
+        wrapper = wrapper.child(
+            div()
+                .w(caption_w)
+                .text_center()
+                .text_size(m.font_size_xs)
+                .text_color(c.text_muted)
+                .child(hint),
+        );
+    }
+    wrapper.into_any_element()
+}
+
+/// Renders an encoder/plain horizontal row (`<Field plain />` in `Field.svelte`).
+pub fn render_plain_field(props: FieldProps, _window: &Window, cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    let (c, m) = (&theme.colors, &theme.metrics);
+    let empty = props.key.as_ref().is_none_or(|k| k.code == 0);
+    let value_text = match &props.key {
+        Some(k) if !k.label.is_empty() => k.label.replace('\n', " "),
+        Some(k) if !k.description.is_empty() => k.description.clone(),
+        _ => "No key".into(),
+    };
+    let tooltip_text = match &props.key {
+        Some(k) => format!("{}\n{}", k.tooltip, k.wire),
+        None => props.path.clone(),
+    };
+    let label_text = props.label.unwrap_or_default();
+    let full_aria = format!("{}: {}", props.aria_label, value_text);
+
+    let on_select = props.on_select.clone();
+    let on_edit = props.on_edit.clone();
+    let on_clear = props.on_clear.clone();
+    let on_drop = props.on_drop_wire.clone();
+    let focus = props.focus_handle.clone();
+    let active = props.active;
+    let focus_ring = c.focus_ring;
+    let drop_ring = c.accent;
+
+    div()
+        .id(ElementId::Name(SharedString::from(props.id)))
+        .debug_selector({
+            let path = props.path;
+            move || format!("field-{path}")
+        })
+        .role(Role::Button)
+        .aria_label(full_aria)
+        .track_focus(&focus)
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(m.space_2)
+        .min_h(px(37.))
+        .px(m.space_2)
+        .py(m.space_2)
+        .rounded(m.radius_control)
+        .border_1()
+        .border_color(if active { c.accent } else { c.border_strong })
+        .bg(if active { c.selection } else { c.control })
+        .cursor_pointer()
+        .hover(move |s| s.bg(if active { c.selection } else { c.control_hover }))
+        .focus_visible(move |s| s.border_color(focus_ring))
+        .tooltip(Tooltip::text(tooltip_text))
+        .child(
+            div()
+                .text_size(m.font_size_md)
+                .text_color(c.text_muted)
+                .child(label_text),
+        )
+        .when(props.changed, |d| d.child(changed_dot(c.changed_marker, 4.)))
+        .child(
+            div()
+                .ml_auto()
+                .text_size(px(13.))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(if empty { c.text_muted } else { c.text })
+                .child(value_text),
         )
         .on_click({
             let focus = focus.clone();
@@ -213,35 +383,73 @@ pub fn render_field(props: FieldProps, _window: &Window, cx: &App) -> AnyElement
                 .border_2()
                 .border_color(drop_ring)
                 .rounded(m.radius_control),
-        );
+        )
+        .into_any_element()
+}
 
-    if props.changed {
-        keycap = keycap.child(
-            changed_dot(c.warning, 6.)
+/// Renders one clickable vertical option switch row matching `canvas.css` `.override-options`.
+#[allow(clippy::too_many_arguments)]
+pub fn option_switch_row(
+    id: ElementId,
+    selector: &'static str,
+    track_selector: Option<&'static str>,
+    label: &'static str,
+    tooltip: &'static str,
+    on: bool,
+    on_toggle: impl Fn(&mut Window, &mut App) + 'static,
+    cx: &App,
+) -> AnyElement {
+    let theme = cx.theme();
+    let (c, m) = (&theme.colors, &theme.metrics);
+    let mut track = div()
+        .relative()
+        .flex_none()
+        .w(px(27.))
+        .h(px(16.))
+        .rounded(px(10.))
+        .border_1()
+        .border_color(if on { c.accent } else { c.border_strong })
+        .bg(if on { c.selection } else { c.control })
+        .child(
+            div()
                 .absolute()
-                .top(px(5.))
-                .right(px(5.)),
+                .top(px(2.))
+                .left(if on { px(13.) } else { px(2.) })
+                .size(px(10.))
+                .rounded_full()
+                .bg(if on { c.text } else { c.text_muted }),
         );
+    if let Some(sel) = track_selector {
+        track = track.debug_selector(move || sel.into());
     }
-
-    let mut wrapper = div().flex().flex_col().items_start().gap(px(4.));
-    if let Some(label) = props.label {
-        wrapper = wrapper.child(
+    div()
+        .id(id)
+        .debug_selector(move || selector.into())
+        .role(Role::Switch)
+        .aria_label(label)
+        .aria_selected(on)
+        .w_full()
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap(m.space_3)
+        .px(m.space_2)
+        .py(px(6.))
+        .rounded(px(6.))
+        .cursor_pointer()
+        .hover(|s| s.bg(c.control_hover))
+        .when(!tooltip.is_empty(), |d| d.tooltip(Tooltip::text(tooltip)))
+        .child(
             div()
-                .text_size(m.font_size_xs)
-                .font_weight(gpui::FontWeight::MEDIUM)
-                .text_color(c.text_muted)
+                .text_size(m.font_size_md)
+                .text_color(c.text)
                 .child(label),
-        );
-    }
-    wrapper = wrapper.child(keycap);
-    if let Some(hint) = props.hint {
-        wrapper = wrapper.child(
-            div()
-                .text_size(m.font_size_xs)
-                .text_color(c.text_muted)
-                .child(hint),
-        );
-    }
-    wrapper.into_any_element()
+        )
+        .child(track)
+        .on_click(move |_, w, cx| {
+            cx.stop_propagation();
+            on_toggle(w, cx);
+        })
+        .into_any_element()
 }

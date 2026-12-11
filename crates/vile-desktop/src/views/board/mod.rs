@@ -45,7 +45,7 @@ use vile_ui::tooltip::Tooltip;
 
 use super::layer_bar::{Chrome, LayerBar};
 use super::workspaces::combo::field_props_for;
-use super::workspaces::field::{changed_dot, diff_has_field, render_field};
+use super::workspaces::field::{changed_dot, diff_has_field, render_plain_field};
 use super::{AppState, Shell};
 use crate::menus::RunCommand;
 use crate::startup::PLATFORM;
@@ -1112,7 +1112,7 @@ impl Render for BoardView {
                         .flex()
                         .flex_row()
                         .flex_wrap()
-                        .gap(m.space_3);
+                        .gap(m.space_2);
                     for (i, path) in encoder_paths.into_iter().enumerate() {
                         if let Some(handle) = self.knob_handles.get(&path).cloned() {
                             let label = encoder_label(&path);
@@ -1126,7 +1126,11 @@ impl Render for BoardView {
                                 &self.shell,
                                 handle,
                             );
-                            fields_row = fields_row.child(render_field(props, window, cx));
+                            fields_row = fields_row.child(
+                                div()
+                                    .w(px(290.))
+                                    .child(render_plain_field(props, window, cx)),
+                            );
                         }
                     }
                     section = section.child(fields_row);

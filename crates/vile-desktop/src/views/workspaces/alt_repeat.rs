@@ -11,14 +11,11 @@ use vile_app_core::bits::{
     ALT_REPEAT_OPTION_BITS, ALT_REPEAT_OPTION_LABELS, ALT_REPEAT_OPTION_TITLES, MOD_BITS,
     MOD_LABELS, has_bit, lookup, toggle_bit,
 };
-use vile_app_core::slots::SlotKind;
 use vile_session::dto::{AltRepeatDto, OpDto};
-use vile_ui::controls::Switch;
 use vile_ui::theme::ActiveTheme;
-use vile_ui::tooltip::Tooltip;
 
 use super::combo::field_props_for;
-use super::field::render_field;
+use super::field::{option_switch_row, render_field};
 use crate::views::Shell;
 
 /// Field paths used by the alt repeat editor for slot `index`.
@@ -66,6 +63,7 @@ pub fn render_alt_repeat_editor(
     let theme = cx.theme().clone();
     let (c, m) = (&theme.colors, &theme.metrics);
     let view = model.view();
+    let stacked = f32::from(window.viewport_size().width) < 760.0;
     let ar = view
         .and_then(|v| v.alt_repeat_keys.iter().find(|k| k.index == index))
         .cloned()
@@ -76,35 +74,6 @@ pub fn render_alt_repeat_editor(
             allowed_mods: 0,
             options: 0,
         });
-    let enabled = vile_app_core::slots::enabled_of(SlotKind::AltRepeat, ar.options).unwrap_or(true);
-    let enabled_bit = ALT_REPEAT_OPTION_BITS
-        .iter()
-        .find(|b| b.name == "enabled")
-        .map(|b| b.bit)
-        .unwrap_or(3);
-
-    let toggle = {
-        let cur = ar.clone();
-        let sh = shell.clone();
-        Switch::new("ar-enabled", "Enabled", enabled).on_toggle(move |next, w, cx| {
-            let mut next_ar = cur.clone();
-            next_ar.options = if next {
-                cur.options | (1 << enabled_bit)
-            } else {
-                cur.options & !(1 << enabled_bit)
-            };
-            apply_alt_repeat(
-                next_ar,
-                format!(
-                    "{} alt repeat key {index}",
-                    if next { "Enabled" } else { "Disabled" }
-                ),
-                &sh,
-                w,
-                cx,
-            );
-        })
-    };
 
     let key_path = format!("alt_repeat_key[{index}].keycode");
     let alt_path = format!("alt_repeat_key[{index}].alt_keycode");
@@ -175,12 +144,8 @@ pub fn render_alt_repeat_editor(
         );
     }
 
-    let mut option_chips = div().flex().flex_row().flex_wrap().gap(px(6.));
-    for (ix, bit) in ALT_REPEAT_OPTION_BITS
-        .iter()
-        .filter(|b| b.name != "enabled")
-        .enumerate()
-    {
+    let mut option_rows = div().flex().flex_col().gap(px(2.));
+    for (ix, bit) in ALT_REPEAT_OPTION_BITS.iter().enumerate() {
         let on = has_bit(u32::from(ar.options), bit.bit);
         let label = lookup(ALT_REPEAT_OPTION_LABELS, bit.name).unwrap_or(bit.name);
         let tip = lookup(ALT_REPEAT_OPTION_TITLES, bit.name).unwrap_or("");
@@ -188,36 +153,63 @@ pub fn render_alt_repeat_editor(
         next_ar.options = toggle_bit(u32::from(ar.options), bit.bit) as u8;
         let sh = shell.clone();
         let bit_name = bit.name;
-        option_chips = option_chips.child(
-            div()
-                .id(("ar-opt", ix))
-                .debug_selector(move || format!("ar-opt-{bit_name}"))
-                .role(Role::Button)
-                .aria_selected(on)
-                .px(m.space_2)
-                .py(px(3.))
-                .rounded(m.radius_control)
-                .border_1()
-                .border_color(if on { c.accent } else { c.border })
-                .when(on, |d| d.bg(c.selection))
-                .when(!on, |d| d.bg(c.control))
-                .cursor_pointer()
-                .when(!tip.is_empty(), |d| d.tooltip(Tooltip::text(tip)))
-                .text_size(m.font_size_xs)
-                .text_color(if on { c.text } else { c.text_muted })
-                .child(label)
-                .on_click(move |_, w, cx| {
-                    cx.stop_propagation();
-                    apply_alt_repeat(
-                        next_ar.clone(),
-                        format!("Updated alt repeat {index} options"),
-                        &sh,
-                        w,
-                        cx,
-                    );
-                }),
-        );
+        let row_selector: &'static str = match bit_name {
+            "enabled" => "ar-opt-enabled",
+            "default_to_this_alt_key" => "ar-opt-default_to_this_alt_key",
+            "bidirectional" => "ar-opt-bidirectional",
+            "ignore_mod_handedness" => "ar-opt-ignore_mod_handedness",
+            _ => Box::leak(format!("ar-opt-{bit_name}").into_boxed_str()),
+        };
+        let track_sel = (bit_name == "enabled").then_some("ar-enabled");
+        option_rows = option_rows.child(option_switch_row(
+            ("ar-opt", ix).into(),
+            row_selector,
+            track_sel,
+            label,
+            tip,
+            on,
+            move |w, cx| {
+                apply_alt_repeat(
+                    next_ar.clone(),
+                    format!("Updated alt repeat {index} options"),
+                    &sh,
+                    w,
+                    cx,
+                );
+            },
+            cx,
+        ));
     }
+
+    let left_col = div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .gap(px(4.))
+        .child(
+            div()
+                .text_size(m.font_size_xs)
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .text_color(c.text_muted)
+                .child("Allowed modifiers"),
+        )
+        .child(mods_chips);
+
+    let right_col = div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .gap(px(4.))
+        .child(
+            div()
+                .text_size(m.font_size_xs)
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .text_color(c.text_muted)
+                .child("Options"),
+        )
+        .child(option_rows);
 
     div()
         .id("alt-repeat-editor")
@@ -227,55 +219,36 @@ pub fn render_alt_repeat_editor(
         .gap(m.space_4)
         .child(
             div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .child(
-                    div()
-                        .text_size(m.font_size_md)
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(c.text)
-                        .child(format!("Alt repeat key {index}")),
-                )
-                .child(div().debug_selector(|| "ar-enabled".into()).child(toggle)),
+                .text_size(m.font_size_xs)
+                .font_weight(gpui::FontWeight(550.))
+                .text_color(c.text_muted)
+                .child(format!("Alt repeat key {index}")),
         )
         .child(
             div()
                 .flex()
                 .flex_row()
                 .flex_wrap()
+                .items_center()
                 .gap(m.space_3)
                 .child(key_field)
+                .child(
+                    div()
+                        .pb(px(18.))
+                        .text_size(m.font_size_lg)
+                        .text_color(c.text_muted)
+                        .child("→"),
+                )
                 .child(alt_field),
         )
         .child(
             div()
                 .flex()
-                .flex_col()
-                .gap(px(4.))
-                .child(
-                    div()
-                        .text_size(m.font_size_xs)
-                        .font_weight(gpui::FontWeight::MEDIUM)
-                        .text_color(c.text_muted)
-                        .child("Allowed modifiers"),
-                )
-                .child(mods_chips),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(4.))
-                .child(
-                    div()
-                        .text_size(m.font_size_xs)
-                        .font_weight(gpui::FontWeight::MEDIUM)
-                        .text_color(c.text_muted)
-                        .child("Options"),
-                )
-                .child(option_chips),
+                .when(stacked, |d| d.flex_col())
+                .when(!stacked, |d| d.flex_row().items_start())
+                .gap(m.space_5)
+                .child(left_col)
+                .child(right_col),
         )
         .into_any_element()
 }

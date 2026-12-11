@@ -129,13 +129,7 @@ pub fn heading(name: &str, cx: &App) -> AnyElement {
         .text_size(m.font_size_sm)
         .text_color(c.text_muted)
         .child(div().flex_none().child(name.to_string()))
-        .child(
-            div()
-                .flex_1()
-                .border_t_1()
-                .border_color(c.key_border)
-                .opacity(0.6),
-        )
+        .child(div().flex_1().h(px(1.)).bg(c.border).opacity(0.75))
         .into_any_element()
 }
 

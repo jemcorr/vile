@@ -762,25 +762,27 @@ impl FeatureSlotList {
         let is_drop = self.drop_over == Some(index);
         let handle = self.handles[index].clone();
         let focus_ring = c.focus_ring;
-        let hover_bg = if picked {
-            c.selection_hover
+        let hover_bg = if picked && self.picked.len() > 1 {
+            c.selection.alpha(0.85)
+        } else if !item.empty {
+            c.selection.alpha(0.75)
         } else {
-            c.control_hover
+            gpui::transparent_black()
         };
-        let bg = if picked {
-            c.selection
-        } else if active {
-            c.control
+        let bg = if picked && self.picked.len() > 1 {
+            c.selection.alpha(0.8)
+        } else if !item.empty {
+            c.selection.alpha(0.55)
         } else {
-            c.surface
+            gpui::transparent_black()
         };
-        let border_col = if is_drop || is_swap_source {
+        let has_outline = is_drop || is_swap_source || active || picked;
+        let border_col = if has_outline {
             c.accent
-        } else if active || picked {
-            c.border_strong
         } else {
-            c.border
+            gpui::transparent_black()
         };
+        let subtle_border = c.border;
 
         let label_text: SharedString = if !item.title.is_empty() {
             item.title.clone().into()
@@ -803,6 +805,38 @@ impl FeatureSlotList {
         .absolute()
         .size_full();
 
+        let summary_el = if self.kind == SlotKind::Macro && !item.empty && !item.title.is_empty() {
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .child(
+                    div()
+                        .max_w_full()
+                        .truncate()
+                        .px(px(6.))
+                        .rounded(px(4.))
+                        .bg(c.key_macro)
+                        .text_size(px(10.5))
+                        .line_height(px(17.))
+                        .text_color(c.text)
+                        .child(label_text),
+                )
+        } else {
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(px(11.))
+                .text_color(if item.empty || item.disabled {
+                    c.text_muted
+                } else {
+                    c.text
+                })
+                .child(label_text)
+        };
+
         let kind_id = self.kind.id();
         let mut cell = div()
             .id(("slot-cell", index))
@@ -820,42 +854,41 @@ impl FeatureSlotList {
             .flex_row()
             .items_center()
             .gap(m.space_2)
-            .min_h(px(36.))
-            .px(m.space_3)
+            .min_h(px(28.))
+            .px(m.space_2)
             .py(m.space_1)
-            .rounded(m.radius_control)
-            .border_1()
+            .rounded(px(6.))
+            .when(has_outline, |d| d.border_2())
+            .when(!has_outline, |d| d.border_1())
             .border_color(border_col)
             .bg(bg)
             .when(is_held, |d| d.opacity(0.45))
-            .when(!item.empty, |d| d.cursor_pointer())
-            .when(item.empty, |d| d.cursor_pointer())
-            .hover(move |s| s.bg(hover_bg))
+            .cursor_pointer()
+            .hover(move |s| {
+                let st = s.bg(hover_bg);
+                if item.empty && !has_outline {
+                    st.border_color(subtle_border)
+                } else {
+                    st
+                }
+            })
             .focus_visible(move |s| s.border_color(focus_ring))
             .tooltip(Tooltip::text(tooltip))
             .child(probe)
             .child(
                 div()
-                    .w(px(22.))
+                    .min_w(px(14.))
                     .flex_none()
-                    .font_family("Menlo")
-                    .text_size(m.font_size_xs)
-                    .text_color(c.text_muted)
-                    .child(format!("{index}")),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_size(m.font_size_sm)
-                    .text_color(if item.empty || item.disabled {
-                        c.text_muted
+                    .text_size(px(12.))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(if item.empty {
+                        c.text_muted.alpha(0.5)
                     } else {
                         c.text
                     })
-                    .child(label_text),
+                    .child(format!("{index}")),
             )
+            .child(summary_el)
             .when(item.disabled, |d| {
                 d.child(
                     div()
@@ -864,7 +897,14 @@ impl FeatureSlotList {
                         .child("Off"),
                 )
             })
-            .when(item.changed, |d| d.child(changed_dot(c.warning, 6.)))
+            .when(item.changed, |d| {
+                d.child(
+                    changed_dot(c.warning, 4.)
+                        .absolute()
+                        .top(px(4.))
+                        .right(px(4.)),
+                )
+            })
             .on_hover(cx.listener(move |this, entered: &bool, _, cx| {
                 let next = if *entered {
                     Some(index)
@@ -960,10 +1000,12 @@ impl Render for FeatureSlotList {
         }
         self.sync_tab_stops();
 
+        let theme = cx.theme().clone();
+        let (c, m) = (theme.colors, theme.metrics);
         let count = self.items.len();
         let rows = count.div_ceil(2);
-        let mut left_col = div().flex_1().min_w_0().flex().flex_col().gap(px(4.));
-        let mut right_col = div().flex_1().min_w_0().flex().flex_col().gap(px(4.));
+        let mut left_col = div().flex_1().min_w_0().flex().flex_col().gap(m.space_2);
+        let mut right_col = div().flex_1().min_w_0().flex().flex_col().gap(m.space_2);
         for (ix, item) in self.items.iter().enumerate() {
             let show_new = self.shows_new(ix);
             let cell = self.render_cell(item, show_new, cx);
@@ -982,7 +1024,12 @@ impl Render for FeatureSlotList {
             .flex()
             .flex_row()
             .items_start()
-            .gap(px(6.))
+            .gap(m.space_2)
+            .p(m.space_2)
+            .rounded(px(10.))
+            .border_1()
+            .border_color(c.border)
+            .bg(c.surface_sunken)
             .on_modifiers_changed(cx.listener(|this, e: &ModifiersChangedEvent, _, _| {
                 this.alt_held.set(e.modifiers.alt);
             }))

@@ -852,7 +852,7 @@ impl ApplySheet {
             .child(
                 div().debug_selector(|| "apply-cancel".into()).child(
                     Button::new("apply-cancel", "Cancel")
-                        .variant(ButtonVariant::Ghost)
+                        .variant(ButtonVariant::Secondary)
                         .on_click(cx.listener(|this, _, window, cx| this.cancel(window, cx))),
                 ),
             )
