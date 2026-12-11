@@ -14,7 +14,6 @@ use vile_app_core::registry::{
     CommandId, find_shortcut, format_shortcut, gpui_keystroke, platform_of,
 };
 use vile_app_core::settings::{BoardView, ThemeMode, next_theme_mode};
-use vile_ui::actions::KeyHint;
 use vile_ui::controls::{Button, ButtonVariant, Icon, IconElement, Label};
 use vile_ui::theme::ActiveTheme;
 use vile_ui::tooltip::Tooltip;
@@ -245,11 +244,6 @@ pub fn render(
                 .ok();
         }
     });
-    let hint = |id| {
-        KeyHint::new(hint_keys(id))
-            .text_color(c.text_muted)
-            .border_color(c.border)
-    };
     let changes_label = if compact {
         s.total.to_string()
     } else {
@@ -263,49 +257,132 @@ pub fn render(
         .flex()
         .flex_row()
         .items_center()
+        .h(px(60.))
         .gap(m.space_2)
-        .px(m.space_3)
-        .py(m.space_2)
+        .px(if compact { m.space_3 } else { m.space_5 })
         .border_b_1()
         .border_color(c.border)
-        .bg(c.surface)
+        .bg(c.surface_raised)
         .child(
             div()
                 .flex()
                 .flex_row()
-                .child(div().font_weight(gpui::FontWeight::BOLD).child("vile"))
-                .child(div().text_color(c.accent).child(".")),
+                .items_baseline()
+                .mr(if compact { px(8.) } else { px(20.) })
+                .text_size(px(25.))
+                .font_weight(gpui::FontWeight::BOLD)
+                .child(div().text_color(c.text).child("vile"))
+                .child(div().text_color(c.text_muted).child(".")),
         )
         .child(
             div()
                 .id("document-title")
                 .flex()
                 .flex_row()
-                .items_center()
-                .gap(m.space_1)
+                .items_baseline()
+                .gap(px(0.))
                 .when_some(s.keyboard_title.clone(), |d, t| d.tooltip(Tooltip::text(t)))
-                .child(IconElement::new(Icon::File).color(c.text_muted))
-                .child(Label::new(s.file_name.clone()))
+                .child(
+                    div()
+                        .self_center()
+                        .mr(px(8.))
+                        .child(IconElement::new(Icon::File).color(c.text_muted)),
+                )
+                .child(
+                    div()
+                        .text_size(px(13.))
+                        .font_weight(gpui::FontWeight(550.))
+                        .child(Label::new(s.file_name.clone())),
+                )
                 .when(!compact, |d| {
-                    d.child(Label::new(s.doc_type.clone()).color(c.text_muted))
+                    d.child(
+                        div()
+                            .ml(px(7.))
+                            .text_size(px(11.))
+                            .text_color(c.text_muted)
+                            .child(Label::new(s.doc_type.clone()).color(c.text_muted)),
+                    )
                 }),
         )
         .child(
-            Button::icon("undo", Icon::Undo, "Undo")
-                .tooltip(s.undo.tooltip.clone())
-                .disabled_when(!s.undo.enabled(), s.undo.reason.clone())
-                .on_click(run(CommandId::Undo, cx)),
-        )
-        .child(
-            Button::icon("redo", Icon::Redo, "Redo")
-                .tooltip(s.redo.tooltip.clone())
-                .disabled_when(!s.redo.enabled(), s.redo.reason.clone())
-                .on_click(run(CommandId::Redo, cx)),
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(m.space_1)
+                .ml(if compact { px(8.) } else { px(18.) })
+                .pl(if compact { px(8.) } else { px(16.) })
+                .border_l_1()
+                .border_color(c.border_strong)
+                .child(
+                    Button::icon("undo", Icon::Undo, "Undo")
+                        .tooltip(s.undo.tooltip.clone())
+                        .disabled_when(!s.undo.enabled(), s.undo.reason.clone())
+                        .on_click(run(CommandId::Undo, cx)),
+                )
+                .child(
+                    Button::icon("redo", Icon::Redo, "Redo")
+                        .tooltip(s.redo.tooltip.clone())
+                        .disabled_when(!s.redo.enabled(), s.redo.reason.clone())
+                        .on_click(run(CommandId::Redo, cx)),
+                ),
         );
+    if let (Some(idx), Some(on_draft)) = (s.macro_draft, jump_draft) {
+        header = header.child(
+            div().debug_selector(|| "macro-draft-pill".into()).child(
+                Button::new("macro-draft-pill", format!("Macro draft M{idx}"))
+                    .variant(ButtonVariant::Secondary)
+                    .tooltip(format!("Open macro M{idx} to apply or discard the draft"))
+                    .on_click(on_draft),
+            ),
+        );
+    }
+    let commands_btn = Button::new("commands", "Commands")
+        .variant(ButtonVariant::Ghost)
+        .leading_icon(Icon::Command)
+        .on_click(palette);
+    let commands_btn = if compact {
+        commands_btn
+    } else {
+        commands_btn.key_hint(
+            div()
+                .px(px(6.))
+                .py(px(1.))
+                .rounded(px(4.))
+                .bg(c.control)
+                .text_size(px(10.))
+                .text_color(c.text_muted)
+                .child(format_shortcut(CommandId::Palette, PLATFORM)),
+        )
+    };
+    let save_btn = Button::new("save", save_label)
+        .variant(ButtonVariant::Primary)
+        .tooltip(s.save.tooltip.clone())
+        .disabled_when(!s.save.enabled(), s.save.reason.clone())
+        .on_click(run(CommandId::Save, cx));
+    let save_btn = if compact {
+        save_btn
+    } else {
+        save_btn.key_hint(
+            div()
+                .text_size(px(10.))
+                .opacity(0.65)
+                .child(format_shortcut(CommandId::Save, PLATFORM)),
+        )
+    };
+    let mut tail = header
+        .child(
+            div()
+                .id("toolbar-spacer")
+                .debug_selector(|| "toolbar-spacer".into())
+                .flex_1()
+                .h_full(),
+        )
+        .child(commands_btn);
     if s.has_board {
         let keyboard_active = s.board_view == BoardView::Keyboard;
         let matrix_active = s.board_view == BoardView::Matrix;
-        header = header.child(
+        tail = tail.child(
             div()
                 .id("board-view-toggle")
                 .debug_selector(|| "board-view-toggle".into())
@@ -344,44 +421,7 @@ pub fn render(
                 ),
         );
     }
-    if let (Some(idx), Some(on_draft)) = (s.macro_draft, jump_draft) {
-        header = header.child(
-            div().debug_selector(|| "macro-draft-pill".into()).child(
-                Button::new("macro-draft-pill", format!("Macro draft M{idx}"))
-                    .variant(ButtonVariant::Secondary)
-                    .tooltip(format!("Open macro M{idx} to apply or discard the draft"))
-                    .on_click(on_draft),
-            ),
-        );
-    }
-    let commands_btn = Button::new("commands", "Commands")
-        .variant(ButtonVariant::Ghost)
-        .leading_icon(Icon::Command)
-        .on_click(palette);
-    let commands_btn = if compact {
-        commands_btn
-    } else {
-        commands_btn.key_hint(hint(CommandId::Palette))
-    };
-    let save_btn = Button::new("save", save_label)
-        .variant(ButtonVariant::Primary)
-        .tooltip(s.save.tooltip.clone())
-        .disabled_when(!s.save.enabled(), s.save.reason.clone())
-        .on_click(run(CommandId::Save, cx));
-    let save_btn = if compact {
-        save_btn
-    } else {
-        save_btn.key_hint(hint(CommandId::Save))
-    };
-    header
-        .child(
-            div()
-                .id("toolbar-spacer")
-                .debug_selector(|| "toolbar-spacer".into())
-                .flex_1()
-                .h_full(),
-        )
-        .child(commands_btn)
+    tail
         .child(
             Button::icon("theme", s.theme_icon, s.theme_label.clone())
                 .tooltip(s.theme_label.clone())

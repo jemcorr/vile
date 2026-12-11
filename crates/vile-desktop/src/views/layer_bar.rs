@@ -196,7 +196,8 @@ impl Render for LayerBar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let (c, m) = (&theme.colors, &theme.metrics);
-        let (count, current, tabs, title) = {
+        let viewport_w = f32::from(window.viewport_size().width);
+        let (count, current, tabs, title, right_clear) = {
             let model = &self.state.read(cx).model;
             let view = model.view();
             let count = view.map_or(0, |v| v.layer_count);
@@ -217,7 +218,15 @@ impl Render for LayerBar {
                 .filter(|n| !n.is_empty())
                 .cloned()
                 .unwrap_or_else(|| format!("Layer {current}"));
-            (count, current, tabs, title)
+            let inspector_open = !model.ui.canvas_panel
+                && model.ui.side_visible
+                && !model.settings.inspector_collapsed;
+            let right_clear = if inspector_open {
+                super::inspector::side_width(model.settings.panel_side, viewport_w) + 24.0
+            } else {
+                0.0
+            };
+            (count, current, tabs, title, right_clear)
         };
         while self.handles.len() < count {
             self.handles.push(cx.focus_handle());
@@ -416,6 +425,11 @@ impl Render for LayerBar {
                 .absolute()
                 .size_full(),
             );
+        let right_spacer = if right_clear > 0.0 {
+            div().flex_1().min_w(px(right_clear))
+        } else {
+            div().flex_1().min_w_0()
+        };
         div()
             .id("layer-bar")
             .flex()
@@ -424,7 +438,7 @@ impl Render for LayerBar {
             .gap(m.space_4)
             .child(heading)
             .child(ribbon)
-            .child(div().flex_1().min_w_0())
+            .child(right_spacer)
     }
 }
 

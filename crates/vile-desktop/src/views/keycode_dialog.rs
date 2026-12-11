@@ -9,7 +9,7 @@
 use gpui::{
     App, Context, Entity, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement,
     KeyDownEvent, ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, WeakEntity, Window, div, prelude::*, px,
+    Subscription, TextRun, WeakEntity, Window, div, prelude::*, px,
 };
 use vile_app_core::app::{AppModel, Command};
 use vile_app_core::modes::Mode;
@@ -26,8 +26,6 @@ use super::{AppState, Shell, palette};
 const WIDTH: f32 = 560.0;
 /// Height of the list (`min(40vh, 264px)`).
 const LIST_HEIGHT: f32 = 264.0;
-/// Width per character of the code column (monospace at the base size).
-const CODE_CHAR: f32 = 7.8;
 
 /// The dialog's content: title, completions, field, error and the Cancel button.
 pub struct KeycodeDialog {
@@ -175,16 +173,33 @@ impl KeycodeDialog {
 }
 
 impl Render for KeycodeDialog {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let (c, m) = (&theme.colors, &theme.metrics);
         let rows = self.core.rows();
+        let style = window.text_style();
+        let font_size = style.font_size.to_pixels(window.rem_size());
+        let mut mono = style.font();
+        mono.family = SharedString::from("Menlo");
         let code_w = rows
             .iter()
-            .map(|r| r.name.chars().count())
-            .max()
-            .unwrap_or(0) as f32
-            * CODE_CHAR;
+            .map(|r| {
+                let run = TextRun {
+                    len: r.name.len(),
+                    font: mono.clone(),
+                    color: c.text,
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                };
+                window
+                    .text_system()
+                    .shape_line(SharedString::from(r.name.clone()), font_size, &[run], None)
+                    .width
+                    + px(6.)
+            })
+            .fold(px(0.), |a, b| a.max(b))
+            .min(px(WIDTH - 96.));
         let list = rows.into_iter().enumerate().map(|(i, row)| {
             div()
                 .id(("keycode-hit", i))
@@ -199,7 +214,7 @@ impl Render for KeycodeDialog {
                 .on_click(cx.listener(move |this, _, window, cx| this.click_hit(i, window, cx)))
                 .child(
                     div()
-                        .w(px(code_w))
+                        .w(code_w)
                         .flex_none()
                         .overflow_hidden()
                         .whitespace_nowrap()

@@ -38,7 +38,7 @@ use vile_app_core::geometry::{
 use vile_app_core::registry::{CommandId, KeyLike, shortcut_label};
 use vile_app_core::settings::{BoardView as ViewMode, BoardZoom};
 use vile_session::dto::BoardKeyDto;
-use vile_ui::controls::{Button, ButtonVariant, Disclosure, Icon};
+use vile_ui::controls::{Button, ButtonVariant, Disclosure, Icon, IconElement};
 use vile_ui::dnd::DropTargetExt;
 use vile_ui::theme::ActiveTheme;
 use vile_ui::tooltip::Tooltip;
@@ -697,7 +697,7 @@ impl Render for BoardView {
                     .h(px(h as f32))
             })
             .collect();
-        let (overlays, matrix_empties) = {
+        let (overlays, is_matrix, matrix_empties) = {
             let model = &self.state.read(cx).model;
             let overlays = if model.ui.show_combos
                 && model.settings.board_view == ViewMode::Keyboard
@@ -708,12 +708,13 @@ impl Render for BoardView {
             } else {
                 Vec::new()
             };
-            let matrix_empties = if model.settings.board_view == ViewMode::Matrix {
+            let is_matrix = model.settings.board_view == ViewMode::Matrix;
+            let matrix_empties = if is_matrix {
                 empty_matrix_cells(&board_keys)
             } else {
                 Vec::new()
             };
-            (overlays, matrix_empties)
+            (overlays, is_matrix, matrix_empties)
         };
         let scene = Scene {
             keys,
@@ -723,6 +724,7 @@ impl Render for BoardView {
             drop: self.drop.clone(),
             marquee: self.gesture.as_ref().and_then(Gesture::marquee),
             combo_overlays: overlays.clone(),
+            matrix: is_matrix,
             matrix_empties,
         };
         let area = self.area.clone();
@@ -813,17 +815,17 @@ impl Render for BoardView {
                     .left(px(pt.x as f32))
                     .top(px(pt.y as f32))
                     .ml(px(-22.))
-                    .mt(px(-10.))
+                    .mt(px(-11.))
+                    .min_w(px(44.))
+                    .h(px(22.))
                     .px(px(6.))
-                    .py(px(2.))
-                    .rounded(px(99.))
-                    .border_1()
-                    .border_color(c.accent)
-                    .bg(c.surface_raised)
-                    .text_size(m.font_size_xxs)
-                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(6.))
+                    .bg(c.selection)
+                    .text_size(px(11.))
                     .text_color(c.text)
-                    .shadow_sm()
                     .child(label)
             })
             .collect();
@@ -884,6 +886,45 @@ impl Render for BoardView {
         let zoom_in_tip = format!("Zoom in · {}", shortcut_label(CommandId::ZoomIn, PLATFORM));
         let zoom_chrome = self.chrome.clone();
         let (sh_out, sh_fit, sh_in) = (self.shell.clone(), self.shell.clone(), self.shell.clone());
+        let zoom_out_disabled = scale <= 0.25 + 0.001;
+        let zoom_in_disabled = scale >= 4.0 - 0.001;
+        let zoom_icon_btn = |id: &'static str,
+                             icon: Icon,
+                             aria: &'static str,
+                             tip: String,
+                             disabled: bool,
+                             sh: WeakEntity<Shell>,
+                             cmd: CommandId| {
+            let mut btn = div()
+                .id(id)
+                .debug_selector(move || id.into())
+                .role(Role::Button)
+                .aria_label(aria)
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(px(20.))
+                .rounded(px(6.))
+                .text_color(c.text_muted)
+                .tooltip(Tooltip::text(tip))
+                .child(IconElement::new(icon).size(px(14.)).color(c.text_muted));
+            if disabled {
+                btn = btn.opacity(0.36);
+            } else {
+                btn = btn
+                    .cursor_pointer()
+                    .focusable()
+                    .tab_stop(true)
+                    .hover(move |st| st.bg(c.control_hover).text_color(c.text))
+                    .focus_visible(move |st| st.border_1().border_color(c.focus_ring))
+                    .on_click(move |_, window, cx| {
+                        cx.stop_propagation();
+                        sh.update(cx, |s, cx| s.dispatch(Command::Run(cmd), window, cx))
+                            .ok();
+                    });
+            }
+            btn
+        };
         let caption = div()
             .id("board-caption")
             .debug_selector(|| "board-caption".into())
@@ -927,49 +968,55 @@ impl Render for BoardView {
                     .border_1()
                     .border_color(c.border)
                     .rounded(px(8.))
+                    .child(zoom_icon_btn(
+                        "zoom-out",
+                        Icon::Minus,
+                        "Zoom out",
+                        zoom_out_tip,
+                        zoom_out_disabled,
+                        sh_out,
+                        CommandId::ZoomOut,
+                    ))
                     .child(
-                        div().debug_selector(|| "zoom-out".into()).child(
-                            Button::icon("zoom-out", Icon::Minus, "Zoom out")
-                                .tooltip(zoom_out_tip.clone())
-                                .disabled_when(scale <= 0.25 + 0.001, zoom_out_tip)
-                                .on_click(move |_, window, cx| {
-                                    sh_out
-                                        .update(cx, |s, cx| {
-                                            s.dispatch(Command::Run(CommandId::ZoomOut), window, cx)
-                                        })
-                                        .ok();
-                                }),
-                        ),
+                        div()
+                            .id("zoom-level")
+                            .debug_selector(|| "zoom-level".into())
+                            .role(Role::Button)
+                            .aria_label(format!("Zoom {pct}%. Fit to window"))
+                            .tooltip(Tooltip::text(zoom_fit_tip))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .min_w(px(44.))
+                            .h(px(20.))
+                            .px(m.space_2)
+                            .rounded(px(6.))
+                            .text_size(px(11.))
+                            .text_color(c.text_muted)
+                            .cursor_pointer()
+                            .focusable()
+                            .tab_stop(true)
+                            .hover(move |st| st.bg(c.control_hover).text_color(c.text))
+                            .focus_visible(move |st| st.border_1().border_color(c.focus_ring))
+                            .on_click(move |_, window, cx| {
+                                cx.stop_propagation();
+                                sh_fit
+                                    .update(cx, |s, cx| {
+                                        s.dispatch(Command::Run(CommandId::ZoomFit), window, cx)
+                                    })
+                                    .ok();
+                            })
+                            .child(zoom_level),
                     )
-                    .child(
-                        div().debug_selector(|| "zoom-level".into()).child(
-                            Button::new("zoom-level", zoom_level)
-                                .variant(ButtonVariant::Ghost)
-                                .aria_label(format!("Zoom {pct}%. Fit to window"))
-                                .tooltip(zoom_fit_tip)
-                                .on_click(move |_, window, cx| {
-                                    sh_fit
-                                        .update(cx, |s, cx| {
-                                            s.dispatch(Command::Run(CommandId::ZoomFit), window, cx)
-                                        })
-                                        .ok();
-                                }),
-                        ),
-                    )
-                    .child(
-                        div().debug_selector(|| "zoom-in".into()).child(
-                            Button::icon("zoom-in", Icon::Plus, "Zoom in")
-                                .tooltip(zoom_in_tip.clone())
-                                .disabled_when(scale >= 4.0 - 0.001, zoom_in_tip)
-                                .on_click(move |_, window, cx| {
-                                    sh_in
-                                        .update(cx, |s, cx| {
-                                            s.dispatch(Command::Run(CommandId::ZoomIn), window, cx)
-                                        })
-                                        .ok();
-                                }),
-                        ),
-                    )
+                    .child(zoom_icon_btn(
+                        "zoom-in",
+                        Icon::Plus,
+                        "Zoom in",
+                        zoom_in_tip,
+                        zoom_in_disabled,
+                        sh_in,
+                        CommandId::ZoomIn,
+                    ))
                     .child(
                         canvas(
                             move |bounds, _, _| zoom_chrome.zoom_controls.set(Some(bounds)),

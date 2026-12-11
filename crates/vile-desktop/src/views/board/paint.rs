@@ -220,6 +220,8 @@ pub struct Scene {
     pub marquee: Option<(Point, Point)>,
     /// Combo overlays enabled for the current layer.
     pub combo_overlays: Vec<ComboOverlay>,
+    /// Render Matrix view (`row, col` corner labels and dashed empty cells).
+    pub matrix: bool,
     /// Empty matrix positions rendered in Matrix view (`row, col` grid labels).
     pub matrix_empties: Vec<GridPosition>,
 }
@@ -263,14 +265,11 @@ impl Scene {
         let o = bounds.origin;
         let font = window.text_style().font();
         if !self.matrix_empties.is_empty() {
-            let empty_fill = mix(c.surface_sunken, c.background, 0.45);
             let mut empty_stroke = c.border;
-            empty_stroke.a *= 0.65;
-            let mut empty_text = c.text_muted;
-            empty_text.a *= 0.7;
+            empty_stroke.a *= 0.9;
+            let empty_text = c.text_muted;
             let (w, h) = (U - GAP, U - GAP);
-            let wide = px((w * self.view.scale) as f32);
-            let fs = px((10.0 * self.view.scale) as f32);
+            let fs = px((9.0 * self.view.scale) as f32);
             let lh = fs * 1.25;
             for &pos in &self.matrix_empties {
                 let x = pos.col as f64 * U + GAP;
@@ -279,10 +278,10 @@ impl Scene {
                 window.paint_quad(quad(
                     Bounds::new(tl, size(px(w as f32 * s), px(h as f32 * s))),
                     Corners::all(px(RADIUS as f32 * s)),
-                    empty_fill,
-                    Edges::all(px(0.8 * s)),
+                    gpui::transparent_black(),
+                    Edges::all(px(1.0 * s)),
                     empty_stroke,
-                    BorderStyle::Solid,
+                    BorderStyle::Dashed,
                 ));
                 let label = matrix_label(pos);
                 let run = TextRun {
@@ -297,12 +296,18 @@ impl Scene {
                     window
                         .text_system()
                         .shape_line(SharedString::from(label), fs, &[run], None);
-                let cy = tl.y + px((h * self.view.scale / 2.0) as f32);
+                let pos_tl = self.gp(
+                    o,
+                    Point {
+                        x: (x + 5.0) / U,
+                        y: (y + 12.0) / U,
+                    },
+                );
                 let _ = shaped.paint(
-                    point(tl.x, cy - fs * 0.6),
+                    point(pos_tl.x, pos_tl.y - fs * 0.85),
                     lh,
-                    TextAlign::Center,
-                    Some(wide),
+                    TextAlign::Left,
+                    None,
                     window,
                     cx,
                 );
@@ -432,6 +437,43 @@ impl Scene {
                     ),
                 );
                 text_line(caption, 9.0, c.text_muted, bottom.y, window, cx);
+            }
+            if self.matrix {
+                let label = matrix_label(GridPosition {
+                    row: key.row,
+                    col: key.col,
+                });
+                let fs = px((9.0 * self.view.scale) as f32);
+                let run = TextRun {
+                    len: label.len(),
+                    font: font.clone(),
+                    color: c.text_muted,
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                };
+                let shaped =
+                    window
+                        .text_system()
+                        .shape_line(SharedString::from(label), fs, &[run], None);
+                let pos_tl = self.gp(
+                    o,
+                    rot(
+                        key,
+                        Point {
+                            x: (key.x * U + GAP + 5.0) / U,
+                            y: (key.y * U + GAP + 12.0) / U,
+                        },
+                    ),
+                );
+                let _ = shaped.paint(
+                    point(pos_tl.x, pos_tl.y - fs * 0.85),
+                    fs * 1.25,
+                    TextAlign::Left,
+                    None,
+                    window,
+                    cx,
+                );
             }
             if k.changed {
                 let m = self.gp(

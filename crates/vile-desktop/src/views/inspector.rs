@@ -915,6 +915,12 @@ impl Render for InspectorView {
         }
 
         let this = cx.entity().downgrade();
+        let card_h = f32::from(self.chrome.card.get().size.height);
+        let handle_h = if card_h > 0.0 {
+            px(card_h)
+        } else {
+            px(120.)
+        };
         let handle = (!collapsed).then(|| {
             let max = side_max(viewport);
             let drag = this.clone();
@@ -924,12 +930,13 @@ impl Render for InspectorView {
             div()
                 .absolute()
                 .top(px(INSET))
-                .bottom(px(INSET + 40.))
+                .h(handle_h)
                 .right(px(width + INSET - 4.))
                 .w(px(8.))
                 .debug_selector(|| "inspector-resize".into())
                 .child(
                     ResizeHandle::new("inspector-resize", Axis::Vertical, "Resize editor panel")
+                        .quiet(true)
                         .on_drag(move |delta, window, cx| {
                             drag.update(cx, |v, cx| {
                                 let now = side_width(

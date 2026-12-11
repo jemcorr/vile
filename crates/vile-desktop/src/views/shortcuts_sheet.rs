@@ -4,8 +4,7 @@
 //! into the window's `OverlayStack`). The rows come from the core registry (`SHORTCUTS`, then
 //! `KEY_HINTS`), grouped by scope. Pressing ⌘/ again closes it (`Shell::run_command`).
 //!
-//! Difference from Svelte: the whole content scrolls inside the overlay panel, not only the list
-//! below the header.
+//! The list scrolls between a pinned header (title and filter) and pinned macOS note.
 
 use gpui::{
     App, Context, Entity, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement,
@@ -156,9 +155,10 @@ impl ShortcutsSheet {
 }
 
 impl Render for ShortcutsSheet {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let (c, m) = (&theme.colors, &theme.metrics);
+        let max_h = (window.viewport_size().height - px(60. + 8. + 24.)).max(px(240.));
         let groups = self.visible();
         let body = if groups.is_empty() {
             div()
@@ -234,8 +234,10 @@ impl Render for ShortcutsSheet {
             .role(Role::Dialog)
             .aria_label("Keyboard shortcuts")
             .w_full()
+            .max_h(max_h)
             .flex()
             .flex_col()
+            .overflow_hidden()
             .text_size(m.font_size_md)
             .text_color(c.text)
             .child(
@@ -269,7 +271,16 @@ impl Render for ShortcutsSheet {
                     )
                     .child(self.input.clone()),
             )
-            .child(div().px(m.space_4).pb(m.space_3).child(body))
+            .child(
+                div()
+                    .id("shortcuts-body")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .px(m.space_4)
+                    .pb(m.space_3)
+                    .child(body),
+            )
             .when(self.platform == Platform::Mac, |d| {
                 d.child(
                     div()

@@ -700,6 +700,7 @@ impl Render for Shell {
         self.sync_visible_regions(cx);
         report_focus(&self.regions, &self.state, window, cx);
         let c = cx.theme().colors.clone();
+        let m = cx.theme().metrics.clone();
         let state = self.state.clone();
         let (has_board, canvas_panel, panel, busy, warnings) = {
             let model = &state.read(cx).model;
@@ -726,9 +727,13 @@ impl Render for Shell {
                 .role(Role::TabList)
                 .aria_label("Workspace panels")
                 .flex()
-                .gap_1()
-                .px_3()
-                .pt_2();
+                .items_center()
+                .gap(m.space_1)
+                .p(m.space_1)
+                .bg(c.surface_sunken)
+                .border_1()
+                .border_color(c.border)
+                .rounded(px(9.));
             for (ix, (selector, label, cmd, tab_panel)) in WORKSPACE_TABS.iter().enumerate() {
                 let selected = match tab_panel {
                     None => !canvas_panel,
@@ -745,9 +750,9 @@ impl Render for Shell {
                         .aria_label(*label)
                         .aria_selected(selected)
                         .track_focus(&handle)
-                        .px_3()
-                        .py_1()
-                        .rounded_md()
+                        .px(m.space_3)
+                        .py(m.space_1)
+                        .rounded(m.radius_control)
                         .border_1()
                         .border_color(if selected {
                             c.border_strong
@@ -756,8 +761,9 @@ impl Render for Shell {
                         })
                         .focus_visible(move |s| s.border_color(c.focus_ring))
                         .cursor_pointer()
-                        .hover(|s| s.bg(c.control_hover))
+                        .hover(|s| s.bg(c.control_hover).text_color(c.text))
                         .when(selected, |d| d.bg(c.control))
+                        .text_size(px(11.))
                         .text_color(if selected { c.text } else { c.text_muted })
                         .child(*label)
                         .on_click(cx.listener(move |this, _, window, cx| {
@@ -805,11 +811,20 @@ impl Render for Shell {
                     .child(self.board.clone())
                     .into_any_element()
             };
+            let context = div()
+                .id("canvas-context")
+                .flex()
+                .items_center()
+                .px(m.space_5)
+                .py(m.space_3)
+                .border_b_1()
+                .border_color(c.border)
+                .child(tabs);
             div()
                 .flex_1()
                 .flex()
                 .flex_col()
-                .child(tabs)
+                .child(context)
                 .child(
                     div()
                         .flex_1()
@@ -1011,7 +1026,7 @@ impl Render for Shell {
                         .debug_selector(|| "toast-host".into())
                         .track_focus(&self.toast_focus)
                         .absolute()
-                        .bottom(px(24.))
+                        .bottom(px(56.))
                         .right(px(24.))
                         .child(t),
                 )
