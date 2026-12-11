@@ -916,11 +916,7 @@ impl Render for InspectorView {
 
         let this = cx.entity().downgrade();
         let card_h = f32::from(self.chrome.card.get().size.height);
-        let handle_h = if card_h > 0.0 {
-            px(card_h)
-        } else {
-            px(120.)
-        };
+        let handle_h = if card_h > 0.0 { px(card_h) } else { px(120.) };
         let handle = (!collapsed).then(|| {
             let max = side_max(viewport);
             let drag = this.clone();

@@ -6,8 +6,8 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, Context, Entity, FocusHandle, InteractiveElement, IntoElement, ParentElement,
-    Render, Role, SharedString, StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window,
-    div, prelude::*, px,
+    Render, Role, SharedString, StatefulInteractiveElement, Styled, Subscription, WeakEntity,
+    Window, div, prelude::*, px,
 };
 use vile_app_core::app::{Command, projected_macro_total};
 use vile_app_core::slots::{SlotKind, move_action};
@@ -587,7 +587,11 @@ impl Render for MacroEditorView {
                 let row_bytes = action_bytes.get(row).copied().unwrap_or(0);
                 let input = self.inputs.get(&row).map(|(e, _)| e.clone());
                 let body_el: AnyElement = if matches!(action.kind.as_str(), "text" | "delay") {
-                    let field_label = if action.kind == "text" { "Text" } else { "Delay" };
+                    let field_label = if action.kind == "text" {
+                        "Text"
+                    } else {
+                        "Delay"
+                    };
                     div()
                         .flex()
                         .flex_row()
@@ -665,12 +669,8 @@ impl Render for MacroEditorView {
                             })
                             .when(dirty, |d| d.opacity(0.4))
                             .child("−");
-                        keys_row = keys_row.child(
-                            div()
-                                .relative()
-                                .child(key_field)
-                                .child(remove_badge),
-                        );
+                        keys_row =
+                            keys_row.child(div().relative().child(key_field).child(remove_badge));
                     }
                     let add_key_ent = entity.clone();
                     let add_tile = div()

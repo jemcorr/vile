@@ -342,7 +342,9 @@ pub fn render_plain_field(props: FieldProps, _window: &Window, cx: &App) -> AnyE
                 .text_color(c.text_muted)
                 .child(label_text),
         )
-        .when(props.changed, |d| d.child(changed_dot(c.changed_marker, 4.)))
+        .when(props.changed, |d| {
+            d.child(changed_dot(c.changed_marker, 4.))
+        })
         .child(
             div()
                 .ml_auto()

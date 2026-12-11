@@ -421,52 +421,51 @@ pub fn render(
                 ),
         );
     }
-    tail
-        .child(
-            Button::icon("theme", s.theme_icon, s.theme_label.clone())
-                .tooltip(s.theme_label.clone())
-                .on_click(run(s.theme_next, cx)),
-        )
-        .child(
-            div()
-                .id("changes")
-                .role(Role::Button)
-                .aria_label(s.count_text.clone())
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_center()
-                .gap(m.space_2)
-                .min_h(m.control_height)
-                .px(m.space_2)
-                .py(m.space_1)
-                .border_1()
-                .border_color(gpui::transparent_black())
-                .rounded(m.radius_control)
-                .text_color(c.text)
-                .text_size(m.font_size_md)
-                .cursor_pointer()
-                .hover(move |st| st.bg(c.control))
-                .focusable()
-                .tab_stop(true)
-                .focus_visible(move |st| st.border_color(c.focus_ring))
-                .tooltip(Tooltip::text(s.count_title.clone()))
-                .on_click(move |e, w, cx| {
-                    cx.stop_propagation();
-                    open_changes(e, w, cx);
-                })
-                .child(
-                    div()
-                        .debug_selector(|| "changes-dot".into())
-                        .size(px(5.))
-                        .rounded_full()
-                        .bg(if s.dirty {
-                            c.changed_marker
-                        } else {
-                            c.text_faint
-                        }),
-                )
-                .child(Label::new(changes_label)),
-        )
-        .child(div().debug_selector(|| "save".into()).child(save_btn))
+    tail.child(
+        Button::icon("theme", s.theme_icon, s.theme_label.clone())
+            .tooltip(s.theme_label.clone())
+            .on_click(run(s.theme_next, cx)),
+    )
+    .child(
+        div()
+            .id("changes")
+            .role(Role::Button)
+            .aria_label(s.count_text.clone())
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_center()
+            .gap(m.space_2)
+            .min_h(m.control_height)
+            .px(m.space_2)
+            .py(m.space_1)
+            .border_1()
+            .border_color(gpui::transparent_black())
+            .rounded(m.radius_control)
+            .text_color(c.text)
+            .text_size(m.font_size_md)
+            .cursor_pointer()
+            .hover(move |st| st.bg(c.control))
+            .focusable()
+            .tab_stop(true)
+            .focus_visible(move |st| st.border_color(c.focus_ring))
+            .tooltip(Tooltip::text(s.count_title.clone()))
+            .on_click(move |e, w, cx| {
+                cx.stop_propagation();
+                open_changes(e, w, cx);
+            })
+            .child(
+                div()
+                    .debug_selector(|| "changes-dot".into())
+                    .size(px(5.))
+                    .rounded_full()
+                    .bg(if s.dirty {
+                        c.changed_marker
+                    } else {
+                        c.text_faint
+                    }),
+            )
+            .child(Label::new(changes_label)),
+    )
+    .child(div().debug_selector(|| "save".into()).child(save_btn))
 }

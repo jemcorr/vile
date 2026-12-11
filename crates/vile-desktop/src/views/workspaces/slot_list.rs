@@ -806,23 +806,18 @@ impl FeatureSlotList {
         .size_full();
 
         let summary_el = if self.kind == SlotKind::Macro && !item.empty && !item.title.is_empty() {
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .items_center()
-                .child(
-                    div()
-                        .max_w_full()
-                        .truncate()
-                        .px(px(6.))
-                        .rounded(px(4.))
-                        .bg(c.key_macro)
-                        .text_size(px(10.5))
-                        .line_height(px(17.))
-                        .text_color(c.text)
-                        .child(label_text),
-                )
+            div().flex_1().min_w_0().flex().items_center().child(
+                div()
+                    .max_w_full()
+                    .truncate()
+                    .px(px(6.))
+                    .rounded(px(4.))
+                    .bg(c.key_macro)
+                    .text_size(px(10.5))
+                    .line_height(px(17.))
+                    .text_color(c.text)
+                    .child(label_text),
+            )
         } else {
             div()
                 .flex_1()

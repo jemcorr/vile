@@ -237,14 +237,11 @@ pub fn render_combo_editor(
                 .child(format!("{triggers_summary} → {output_summary}")),
         )
         .child(
-            div()
-                .flex()
-                .flex_row()
-                .child(
-                    div()
-                        .debug_selector(|| "combo-pick-triggers".into())
-                        .child(triggers_btn),
-                ),
+            div().flex().flex_row().child(
+                div()
+                    .debug_selector(|| "combo-pick-triggers".into())
+                    .child(triggers_btn),
+            ),
         )
         .child(keycap_row)
         .child(div().pt(px(4.)).child(mini))
