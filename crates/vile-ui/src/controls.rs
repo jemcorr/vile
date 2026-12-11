@@ -877,6 +877,7 @@ pub struct ResizeHandle {
     id: ElementId,
     axis: Axis,
     label: SharedString,
+    quiet: bool,
     on_drag: Option<DeltaHandler>,
     on_reset: Option<ActionHandler>,
     on_limit: Option<LimitHandler>,
@@ -891,12 +892,19 @@ impl ResizeHandle {
             id: id.into(),
             axis,
             label: label.into(),
+            quiet: false,
             on_drag: None,
             on_reset: None,
             on_limit: None,
             on_commit: None,
             focus_handle: None,
         }
+    }
+
+    /// Hides the idle divider line, showing the accent line only on hover, focus, or drag.
+    pub fn quiet(mut self, quiet: bool) -> Self {
+        self.quiet = quiet;
+        self
     }
 
     /// Sets the size-change handler, called with pixels (see the type docs for the sign).
@@ -949,9 +957,14 @@ impl RenderOnce for ResizeHandle {
         };
 
         // The visible line is inset 3px from the 8px hit area, as in `ResizeHandle.svelte`.
+        let idle = if self.quiet {
+            gpui::transparent_black()
+        } else {
+            c.border
+        };
         let line = div()
             .absolute()
-            .bg(c.border)
+            .bg(idle)
             .group_hover("resize-handle", |s| s.bg(c.accent));
         let line = match axis {
             Axis::Vertical => line.top_0().bottom_0().left(px(3.)).right(px(3.)),
