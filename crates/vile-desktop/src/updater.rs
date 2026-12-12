@@ -1,10 +1,12 @@
 //! Self-updater backend (`PD7(b)`): manifest fetch, minisign verification against the pinned
-//! release key (`6D71B010A2A7E3D1`), safe tarball extraction, and atomic `/Applications` swap.
+//! release key (`6D71B010A2A7E3D1`), private staging, and packaged installation.
 
 use std::collections::HashMap;
+use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Once;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use base64::Engine as _;
@@ -16,7 +18,8 @@ use semver::Version;
 use serde::Deserialize;
 use tar::Archive;
 use vile_app_core::update::{
-    CHECK_TIMEOUT_MS, UNSUPPORTED_REASON, UpdatePhase, UpdaterStatus, bundle_support_reason,
+    CHECK_TIMEOUT_MS, DEBIAN_EXECUTABLE, UNSUPPORTED_REASON, UpdatePhase, UpdaterStatus,
+    bundle_support_reason, is_debian_executable,
 };
 
 /// Pinned minisign public key matching `app/src-tauri/tauri.conf.json`.
@@ -92,14 +95,51 @@ pub fn current_status(auto_checks: bool, writing: bool, cx: &App) -> UpdaterStat
 
 /// Checks whether the running binary can apply self-updates.
 pub fn current_support() -> Result<(), &'static str> {
+    install_target().map(|_| ())
+}
+
+enum InstallTarget {
+    MacBundle(PathBuf),
+    AppImage(PathBuf),
+    Debian,
+}
+
+fn install_target() -> Result<InstallTarget, &'static str> {
     let exe = std::env::current_exe().ok();
-    let has_appimage = std::env::var_os("APPIMAGE").is_some_and(|v| !v.is_empty());
+    let appimage = std::env::var_os("APPIMAGE").filter(|path| !path.is_empty());
     bundle_support_reason(
         cfg!(debug_assertions),
         std::env::consts::OS,
         exe.as_deref(),
-        has_appimage,
-    )
+        appimage.is_some(),
+    )?;
+    let exe = exe.ok_or(UNSUPPORTED_REASON)?;
+    match std::env::consts::OS {
+        "macos" => installed_app_bundle(&exe).map(InstallTarget::MacBundle),
+        "linux" => {
+            if let Some(path) = appimage.map(PathBuf::from) {
+                appimage_target_permissions(&path)
+                    .map_err(|_| "APPIMAGE must point to the installed executable AppImage")?;
+                Ok(InstallTarget::AppImage(path))
+            } else if is_debian_executable(&exe) && debian_package_owns(&exe) {
+                Ok(InstallTarget::Debian)
+            } else {
+                Err(UNSUPPORTED_REASON)
+            }
+        }
+        _ => Err(UNSUPPORTED_REASON),
+    }
+}
+
+fn debian_package_owns(exe: &Path) -> bool {
+    let Ok(out) = std::process::Command::new("/usr/bin/dpkg-query")
+        .args(["--search", "--"])
+        .arg(exe)
+        .output()
+    else {
+        return false;
+    };
+    out.status.success() && out.stdout == format!("vile: {}\n", exe.display()).as_bytes()
 }
 
 /// Ensures the `rustls` ring crypto provider is registered before any HTTPS request.
@@ -149,7 +189,7 @@ pub fn parse_version(raw: &str) -> Result<Version, String> {
 }
 
 /// Verifies that `candidate_version > current_version`, checks the minisign signature over
-/// `archive` using the pinned public key, and checks any version marker in `trusted_comment`.
+/// `archive` using the pinned public key, and requires one matching signed version marker.
 pub fn verify_archive_and_version(
     archive: &[u8],
     signature_raw: &str,
@@ -168,26 +208,42 @@ pub fn verify_archive_and_version(
     pk.verify(archive, &sig, false)
         .map_err(|e| format!("Update signature verification failed: {e}"))?;
 
-    let comment = sig.trusted_comment();
-    if let Some(rest) = comment.split("version:").nth(1) {
-        let tagged = rest.split_whitespace().next().unwrap_or("");
-        if !tagged.is_empty() && parse_version(tagged)? != candidate {
-            return Err(format!(
-                "Signed trusted comment version {tagged} does not match manifest {candidate}"
-            ));
-        }
-    }
+    verify_signed_version(sig.trusted_comment(), &candidate)?;
     Ok(candidate)
 }
 
-/// Platform keys matching Tauri updater manifests (`darwin-*` or `macos-*`).
-fn platform_keys() -> &'static [&'static str] {
-    match (std::env::consts::OS, std::env::consts::ARCH) {
-        ("macos", "aarch64") => &["darwin-aarch64", "macos-aarch64"],
-        ("macos", "x86_64") => &["darwin-x86_64", "macos-x86_64"],
-        ("linux", "x86_64") => &["linux-x86_64"],
-        ("linux", "aarch64") => &["linux-aarch64"],
-        ("windows", "x86_64") => &["windows-x86_64"],
+fn verify_signed_version(comment: &str, candidate: &Version) -> Result<(), String> {
+    // Release workflows may pass literal backslash-t separators to minisign.
+    let mut versions = comment
+        .split("\\t")
+        .flat_map(str::split_whitespace)
+        .filter_map(|field| field.strip_prefix("version:"));
+    let tagged = versions
+        .next()
+        .filter(|tag| !tag.is_empty())
+        .ok_or("Signed trusted comment is missing a version")?;
+    if versions.next().is_some() {
+        return Err("Signed trusted comment has multiple version markers".into());
+    }
+    if &parse_version(tagged)? != candidate {
+        return Err(format!(
+            "Signed trusted comment version {tagged} does not match manifest {candidate}"
+        ));
+    }
+    Ok(())
+}
+
+fn platform_keys(target: &InstallTarget, arch: &str) -> &'static [&'static str] {
+    match (target, arch) {
+        (InstallTarget::MacBundle(_), "aarch64") => {
+            &["darwin-aarch64-app", "darwin-aarch64", "macos-aarch64"]
+        }
+        (InstallTarget::MacBundle(_), "x86_64") => {
+            &["darwin-x86_64-app", "darwin-x86_64", "macos-x86_64"]
+        }
+        (InstallTarget::AppImage(_), "x86_64") => &["linux-x86_64-appimage", "linux-x86_64"],
+        (InstallTarget::AppImage(_), "aarch64") => &["linux-aarch64-appimage", "linux-aarch64"],
+        (InstallTarget::Debian, "x86_64") => &["linux-x86_64-deb"],
         _ => &[],
     }
 }
@@ -318,6 +374,7 @@ pub fn installed_app_bundle(exe: &Path) -> Result<PathBuf, &'static str> {
 /// Checks `LATEST_JSON_URL`, downloads and verifies any newer signed release for this platform,
 /// and returns [`StagedUpdate`] when a newer build is ready to install.
 pub fn check_and_stage_update(current_version: &str) -> Result<Option<StagedUpdate>, String> {
+    let target = install_target().map_err(str::to_string)?;
     install_tls_provider();
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -348,7 +405,7 @@ pub fn check_and_stage_update(current_version: &str) -> Result<Option<StagedUpda
             return Ok(None);
         }
 
-        let artifact = platform_keys()
+        let artifact = platform_keys(&target, std::env::consts::ARCH)
             .iter()
             .find_map(|key| manifest.platforms.get(*key))
             .ok_or_else(|| {
@@ -378,53 +435,202 @@ pub fn check_and_stage_update(current_version: &str) -> Result<Option<StagedUpda
             current_version,
         )?;
 
-        let staging_dir =
-            std::env::temp_dir().join(format!("vile-update-{}-{}", candidate, std::process::id()));
-        let _ = std::fs::remove_dir_all(&staging_dir);
-        let payload_path = if cfg!(target_os = "macos") {
-            extract_app_bundle(&archive, &staging_dir)?
-        } else {
-            std::fs::create_dir_all(&staging_dir)
-                .map_err(|e| format!("Create staging dir: {e}"))?;
-            let out = staging_dir.join("vile-update.bin");
-            let mut f = std::fs::File::create(&out).map_err(|e| format!("Write update: {e}"))?;
-            std::io::Write::write_all(&mut f, &archive)
-                .map_err(|e| format!("Flush update: {e}"))?;
-            out
-        };
-
-        // Sanity read check ensures the staged payload is present before we advertise readiness.
-        let _ =
-            std::fs::metadata(&payload_path).map_err(|e| format!("Missing staged payload: {e}"))?;
-
-        Ok(Some(StagedUpdate {
-            version: candidate.to_string(),
-            staging_dir,
-            payload_path,
-        }))
+        stage_update(&archive, candidate.to_string(), &target).map(Some)
     })
+}
+
+const APPIMAGE_PAYLOAD: &str = "vile.AppImage";
+const DEBIAN_PAYLOAD: &str = "vile.deb";
+
+fn stage_update(
+    archive: &[u8],
+    version: String,
+    target: &InstallTarget,
+) -> Result<StagedUpdate, String> {
+    let staging_dir = private_directory(&std::env::temp_dir())?;
+    let payload = match target {
+        InstallTarget::MacBundle(_) => extract_app_bundle(archive, &staging_dir),
+        InstallTarget::AppImage(_) if is_appimage(archive) => {
+            write_payload(&staging_dir, APPIMAGE_PAYLOAD, archive)
+        }
+        InstallTarget::Debian if is_debian_package(archive) => {
+            write_payload(&staging_dir, DEBIAN_PAYLOAD, archive)
+        }
+        _ => Err("Signed update has an invalid format for this installation".into()),
+    };
+    if payload.is_err() {
+        let _ = fs::remove_dir_all(&staging_dir);
+    }
+    Ok(StagedUpdate {
+        payload_path: payload?,
+        version,
+        staging_dir,
+    })
+}
+
+fn write_payload(dir: &Path, name: &str, archive: &[u8]) -> Result<PathBuf, String> {
+    let payload = dir.join(name);
+    fs::write(&payload, archive).map_err(|e| format!("Stage update: {e}"))?;
+    Ok(payload)
+}
+
+fn private_directory(parent: &Path) -> Result<PathBuf, String> {
+    static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    for _ in 0..128 {
+        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        let path = parent.join(format!(".vile-update-{}-{id}", std::process::id()));
+        match builder.create(&path) {
+            Ok(()) => return Ok(path),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => {
+                return Err(format!(
+                    "Create update directory in {}: {e}",
+                    parent.display()
+                ));
+            }
+        }
+    }
+    Err(format!(
+        "Could not allocate update directory in {}",
+        parent.display()
+    ))
 }
 
 /// Applies a verified [`StagedUpdate`] and returns the path to relaunch.
 pub fn install_staged_update(staged: &StagedUpdate) -> Result<PathBuf, String> {
-    current_support().map_err(str::to_string)?;
-    let exe = std::env::current_exe().map_err(|e| format!("Locate executable: {e}"))?;
-    if cfg!(target_os = "macos") {
-        let target = installed_app_bundle(&exe).map_err(str::to_string)?;
-        let staged_in_apps = target
-            .parent()
-            .unwrap_or_else(|| Path::new("/Applications"))
-            .join(format!(".vile-staged-{}.app", staged.version));
-        let _ = std::fs::remove_dir_all(&staged_in_apps);
-        copy_dir_recursive(&staged.payload_path, &staged_in_apps)?;
-        let res = swap_app_bundle(&staged_in_apps, &target);
-        let _ = std::fs::remove_dir_all(&staged.staging_dir);
-        res?;
-        Ok(target)
-    } else {
-        let _ = std::fs::remove_dir_all(&staged.staging_dir);
-        Ok(exe)
+    let result = install_target()
+        .map_err(str::to_string)
+        .and_then(|target| match target {
+            InstallTarget::MacBundle(target) => {
+                let directory = private_directory(Path::new("/Applications"))?;
+                let bundle = directory.join("vile.app");
+                let result = copy_dir_recursive(&staged.payload_path, &bundle)
+                    .and_then(|()| swap_app_bundle(&bundle, &target));
+                let _ = fs::remove_dir_all(&directory);
+                result.map(|()| target)
+            }
+            InstallTarget::AppImage(target) => {
+                install_appimage(&staged.payload_path, &target).map(|()| target)
+            }
+            InstallTarget::Debian => install_debian_package(&staged.payload_path),
+        });
+    let _ = fs::remove_dir_all(&staged.staging_dir);
+    result
+}
+
+fn is_appimage(bytes: &[u8]) -> bool {
+    // The release ships a type 2 AppImage, an ELF with this marker in its ident header.
+    bytes.len() >= 64 && bytes.starts_with(b"\x7fELF") && &bytes[8..11] == b"AI\x02"
+}
+
+fn is_debian_package(bytes: &[u8]) -> bool {
+    bytes.starts_with(b"!<arch>\ndebian-binary")
+}
+
+fn open_regular_file(path: &Path) -> Result<(File, fs::Permissions), String> {
+    let inspect_error = |e| format!("Read update file {}: {e}", path.display());
+    let metadata = fs::symlink_metadata(path).map_err(inspect_error)?;
+    if !metadata.is_file() {
+        return Err(format!("Expected a regular file at {}", path.display()));
     }
+    let file = File::open(path).map_err(inspect_error)?;
+    Ok((file, metadata.permissions()))
+}
+
+fn executable(permissions: &fs::Permissions) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        permissions.mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = permissions;
+        false
+    }
+}
+
+fn appimage_target_permissions(target: &Path) -> Result<fs::Permissions, String> {
+    if !target.is_absolute() || target.components().any(|part| part == Component::ParentDir) {
+        return Err("APPIMAGE must name an absolute path to the installed AppImage".into());
+    }
+    let (mut file, permissions) = open_regular_file(target)?;
+    let mut header = [0; 64];
+    if !executable(&permissions) || file.read_exact(&mut header).is_err() || !is_appimage(&header) {
+        return Err(format!(
+            "Invalid installed AppImage at {}",
+            target.display()
+        ));
+    }
+    Ok(permissions)
+}
+
+fn install_appimage(payload: &Path, target: &Path) -> Result<(), String> {
+    let permissions = appimage_target_permissions(target)?;
+    let (mut payload, _) = open_regular_file(payload)?;
+    let mut header = [0; 64];
+    if payload.read_exact(&mut header).is_err() || !is_appimage(&header) {
+        return Err("Invalid staged AppImage".into());
+    }
+    let parent = target
+        .parent()
+        .ok_or("AppImage path has no parent directory")?;
+    let directory = private_directory(parent)?;
+    let replacement = directory.join(APPIMAGE_PAYLOAD);
+    let result = (|| -> std::io::Result<()> {
+        use std::io::Write;
+
+        let mut file = File::create(&replacement)?;
+        file.write_all(&header)?;
+        std::io::copy(&mut payload, &mut file)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            file.set_permissions(fs::Permissions::from_mode(permissions.mode() & 0o777))?;
+        }
+        file.sync_all()?;
+        fs::rename(&replacement, target)
+    })();
+    let _ = fs::remove_dir_all(&directory);
+    result.map_err(|e| format!("Replace AppImage at {}: {e}", target.display()))
+}
+
+fn install_debian_package(payload: &Path) -> Result<PathBuf, String> {
+    let (mut file, _) = open_regular_file(payload)?;
+    let mut header = [0; 64];
+    if !payload.is_absolute()
+        || file.read_exact(&mut header).is_err()
+        || !is_debian_package(&header)
+    {
+        return Err("Invalid staged Debian package".into());
+    }
+
+    let status = std::process::Command::new("/usr/bin/pkexec")
+        .args([
+            "--disable-internal-agent",
+            "/usr/bin/dpkg",
+            "--install",
+            "--",
+        ])
+        .arg(payload)
+        .status()
+        .map_err(|e| format!("Start graphical authorization for Debian update: {e}"))?;
+    if !status.success() {
+        return Err(format!("Debian update failed: {status}"));
+    }
+
+    let target = PathBuf::from(DEBIAN_EXECUTABLE);
+    let (_, permissions) = open_regular_file(&target)?;
+    if !executable(&permissions) || !debian_package_owns(&target) {
+        return Err("Debian update did not install the vile executable".into());
+    }
+    Ok(target)
 }
 
 fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
@@ -483,6 +689,28 @@ mod tests {
 
     use super::*;
 
+    fn appimage(body: &[u8]) -> Vec<u8> {
+        let mut bytes = vec![0; 64];
+        bytes[..4].copy_from_slice(b"\x7fELF");
+        bytes[8..11].copy_from_slice(b"AI\x02");
+        bytes.extend_from_slice(body);
+        bytes
+    }
+
+    struct TestDirectory(PathBuf);
+
+    impl TestDirectory {
+        fn new() -> Self {
+            Self(private_directory(&std::env::temp_dir()).unwrap())
+        }
+    }
+
+    impl Drop for TestDirectory {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
     fn synthetic_sig() -> String {
         let mut sig_bytes = Vec::with_capacity(74);
         sig_bytes.extend_from_slice(b"ED");
@@ -520,10 +748,144 @@ mod tests {
     }
 
     #[test]
+    fn signed_version_requires_one_matching_marker() {
+        let candidate = Version::new(0, 9, 0);
+        for comment in [
+            "timestamp:1\tfile:vile.AppImage\tversion:0.9.0",
+            r"timestamp:1\tfile:vile.AppImage\tversion:v0.9.0",
+        ] {
+            assert_eq!(verify_signed_version(comment, &candidate), Ok(()));
+        }
+        for (comment, reason) in [
+            ("file:vile.AppImage", "missing a version"),
+            ("version:", "missing a version"),
+            ("version:0.9.0\tversion:0.9.0", "multiple version markers"),
+            ("version:0.9.0\tversion:", "multiple version markers"),
+            ("version:0.8.0", "does not match manifest"),
+        ] {
+            let error = verify_signed_version(comment, &candidate).unwrap_err();
+            assert!(error.contains(reason), "{comment:?}: {error}");
+        }
+    }
+
+    #[test]
+    fn staging_same_version_twice_keeps_first_payload_after_duplicate_cleanup() {
+        let target = InstallTarget::AppImage(PathBuf::new());
+        let original_bytes = appimage(b"original");
+        let original = stage_update(&original_bytes, "0.9.0".into(), &target).unwrap();
+        let original_dir = TestDirectory(original.staging_dir.clone());
+        let duplicate_bytes = appimage(b"duplicate");
+        let duplicate = stage_update(&duplicate_bytes, original.version, &target).unwrap();
+        assert_ne!(original_dir.0, duplicate.staging_dir);
+        let duplicate_dir = TestDirectory(duplicate.staging_dir);
+        assert_eq!(fs::read(&duplicate.payload_path).unwrap(), duplicate_bytes);
+        drop(duplicate_dir);
+        assert!(!duplicate.payload_path.exists());
+        assert_eq!(fs::read(&original.payload_path).unwrap(), original_bytes);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&original_dir.0).unwrap().permissions().mode();
+            assert_eq!(mode & 0o077, 0);
+        }
+    }
+
+    #[test]
+    fn linux_install_targets_select_distinct_manifest_keys_and_payload_formats() {
+        let appimage_target = InstallTarget::AppImage(PathBuf::new());
+        let debian_target = InstallTarget::Debian;
+        let appimage_keys = platform_keys(&appimage_target, "x86_64");
+        let debian_keys = platform_keys(&debian_target, "x86_64");
+        assert_eq!(appimage_keys, ["linux-x86_64-appimage", "linux-x86_64"]);
+        assert_eq!(debian_keys, ["linux-x86_64-deb"]);
+        assert!(platform_keys(&debian_target, "aarch64").is_empty());
+
+        let appimage_bytes = appimage(b"candidate");
+        let mut debian_bytes = [0; 64];
+        let debian_magic = b"!<arch>\ndebian-binary";
+        debian_bytes[..debian_magic.len()].copy_from_slice(debian_magic);
+        for (target, bytes, payload_name, other_format) in [
+            (
+                &appimage_target,
+                appimage_bytes.as_slice(),
+                "vile.AppImage",
+                debian_bytes.as_slice(),
+            ),
+            (
+                &debian_target,
+                debian_bytes.as_slice(),
+                "vile.deb",
+                appimage_bytes.as_slice(),
+            ),
+        ] {
+            let staged = stage_update(bytes, "0.9.0".into(), target).unwrap();
+            let _staging_dir = TestDirectory(staged.staging_dir);
+            assert_eq!(staged.payload_path.file_name().unwrap(), payload_name);
+            assert_eq!(fs::read(staged.payload_path).unwrap(), bytes);
+            assert!(stage_update(other_format, "0.9.0".into(), target).is_err());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn appimage_install_replaces_executable_and_preserves_its_mode() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = TestDirectory::new();
+        let target = dir.0.join("installed.AppImage");
+        let payload = dir.0.join("downloaded.AppImage");
+        let candidate = appimage(b"candidate");
+        fs::write(&target, appimage(b"installed")).unwrap();
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o751)).unwrap();
+        fs::write(&payload, &candidate).unwrap();
+        fs::set_permissions(&payload, fs::Permissions::from_mode(0o600)).unwrap();
+
+        install_appimage(&payload, &target).unwrap();
+
+        assert_eq!(fs::read(&target).unwrap(), candidate);
+        assert_eq!(
+            fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+            0o751
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn appimage_install_rejects_invalid_files_and_symlinks_without_replacement() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let dir = TestDirectory::new();
+        let target = dir.0.join("installed.AppImage");
+        let payload = dir.0.join("downloaded.AppImage");
+        let invalid = dir.0.join("invalid.AppImage");
+        let target_link = dir.0.join("target-link.AppImage");
+        let payload_link = dir.0.join("payload-link.AppImage");
+        let original = appimage(b"installed");
+        fs::write(&target, &original).unwrap();
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o751)).unwrap();
+        fs::write(&payload, appimage(b"candidate")).unwrap();
+        fs::write(&invalid, b"invalid").unwrap();
+        fs::set_permissions(&invalid, fs::Permissions::from_mode(0o755)).unwrap();
+        symlink(&target, &target_link).unwrap();
+        symlink(&payload, &payload_link).unwrap();
+
+        for (rejected_payload, rejected_target) in [
+            (&payload, &invalid),
+            (&invalid, &target),
+            (&payload, &target_link),
+            (&payload_link, &target),
+        ] {
+            assert!(install_appimage(rejected_payload, rejected_target).is_err());
+        }
+        assert_eq!(fs::read(&target).unwrap(), original);
+        assert_eq!(fs::read(&invalid).unwrap(), b"invalid");
+        assert_eq!(fs::read_link(target_link).unwrap(), target);
+    }
+
+    #[test]
     fn extract_app_bundle_unpacks_and_rejects_traversal() {
-        let tmp = std::env::temp_dir().join("vile-updater-test-extract");
-        let _ = std::fs::remove_dir_all(&tmp);
-        std::fs::create_dir_all(&tmp).unwrap();
+        let dir = TestDirectory::new();
+        let tmp = &dir.0;
 
         // Build a valid tar.gz containing `vile.app/Contents/MacOS/vile-app`.
         let mut buf = Vec::new();
@@ -564,13 +926,12 @@ mod tests {
             gz.finish().unwrap();
         }
         assert!(extract_app_bundle(&bad_buf, &tmp.join("bad")).is_err());
-        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]
     fn swap_app_bundle_replaces_target_atomically() {
-        let tmp = std::env::temp_dir().join("vile-updater-test-swap");
-        let _ = std::fs::remove_dir_all(&tmp);
+        let dir = TestDirectory::new();
+        let tmp = &dir.0;
         let staged = tmp.join(".staged.app");
         let target = tmp.join("vile.app");
         std::fs::create_dir_all(staged.join("Contents")).unwrap();
@@ -584,7 +945,6 @@ mod tests {
             std::fs::read_to_string(target.join("Contents/version")).unwrap(),
             "0.9.0"
         );
-        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]

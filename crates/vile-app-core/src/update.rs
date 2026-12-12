@@ -21,6 +21,13 @@ pub const CHECK_INTERVAL_MS: u64 = 24 * 60 * 60 * 1000;
 pub const CHECK_TIMEOUT_MS: u64 = 30_000;
 /// Reason shown when running outside a packaged distributable bundle.
 pub const UNSUPPORTED_REASON: &str = "Updates are only supported in a packaged build";
+/// Executable path used by the current Debian package.
+pub const DEBIAN_EXECUTABLE: &str = "/usr/bin/vile-app";
+
+/// Identifies executable locations used by the current and original Debian packages.
+pub fn is_debian_executable(exe: &Path) -> bool {
+    exe == Path::new(DEBIAN_EXECUTABLE) || exe == Path::new("/usr/bin/vile")
+}
 
 /// Current phase of the updater state machine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -91,13 +98,12 @@ pub fn bundle_support_reason(
             Ok(())
         }
         "linux" => {
-            if has_appimage_env {
+            if has_appimage_env || exe_path.is_some_and(is_debian_executable) {
                 Ok(())
             } else {
-                Err("Updates are only supported in the AppImage build")
+                Err(UNSUPPORTED_REASON)
             }
         }
-        "windows" => Ok(()),
         _ => Err(UNSUPPORTED_REASON),
     }
 }

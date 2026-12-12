@@ -292,6 +292,24 @@ fn manual_check_reports_unsupported_dev_build_without_checking() {
     assert_eq!(ports.notices[0].text, UNSUPPORTED_REASON);
 }
 
+#[test]
+fn self_updates_require_a_supported_install_location() {
+    for executable in ["/usr/bin/vile-app", "/usr/bin/vile"] {
+        assert!(bundle_support_reason(false, "linux", Some(Path::new(executable)), false).is_ok());
+    }
+    assert!(bundle_support_reason(false, "linux", None, true).is_ok());
+    for executable in ["/usr/local/bin/vile-app", "/usr/bin/unrelated"] {
+        assert_eq!(
+            bundle_support_reason(false, "linux", Some(Path::new(executable)), false),
+            Err(UNSUPPORTED_REASON)
+        );
+    }
+    assert_eq!(
+        bundle_support_reason(false, "windows", None, false),
+        Err(UNSUPPORTED_REASON)
+    );
+}
+
 /// vitest: lib/updater.test.ts "manual checks > work while automatic checks are off"
 #[test]
 fn manual_check_works_while_auto_checks_off() {
