@@ -1,8 +1,6 @@
 //! Runs the `Effect`s the model returns. Results go back to the model as `Command`s (or the
 //! model's `on_device_read` / `on_definition_refreshed`), through `Shell::dispatch` for
 //! synchronous answers and `Shell::later` for async ones.
-//!
-//! Not wired yet, each a no-op until its WP: focus on feature slots (P5).
 
 use std::time::Duration;
 
@@ -57,9 +55,9 @@ impl Shell {
             Effect::PickSavePath { request, suggested } => {
                 let dir = self
                     .model(cx)
-                    .view()
-                    .and_then(|v| v.path.as_deref())
-                    .and_then(|p| std::path::Path::new(p).parent())
+                    .session()
+                    .path()
+                    .and_then(std::path::Path::parent)
                     .map(std::path::Path::to_path_buf)
                     .or_else(|| std::env::var_os("HOME").map(Into::into))
                     .unwrap_or_default();
@@ -73,14 +71,13 @@ impl Shell {
                 })
                 .detach();
             }
-            Effect::ExportLayers { request, .. } => {
+            Effect::ExportLayers { request, revision } => {
                 let dark = cx.theme().appearance == Appearance::Dark;
-                let (export_view, dir, suggested) = {
+                let (export_view, generation, dir, suggested) = {
                     let model = self.model(cx);
-                    let dir = model
-                        .view()
-                        .and_then(|v| v.path.as_deref())
-                        .and_then(|p| std::path::Path::new(p).parent())
+                    let source = model.session().path();
+                    let dir = source
+                        .and_then(std::path::Path::parent)
                         .map(std::path::Path::to_path_buf)
                         .or_else(|| std::env::var_os("HOME").map(Into::into))
                         .unwrap_or_default();
@@ -89,12 +86,15 @@ impl Shell {
                         .map(crate::export::suggested_filename)
                         .unwrap_or_else(|| "layout-layers.png".into());
                     let built = match model.view() {
-                        Some(view) => {
-                            crate::export::build_export_view(view, model.settings.board_view, dark)
-                        }
+                        Some(view) => crate::export::build_export_view_with_source(
+                            view,
+                            model.settings.board_view,
+                            dark,
+                            source,
+                        ),
                         None => Err("Open a layout first".into()),
                     };
-                    (built, dir, suggested)
+                    (built, model.ui.generation, dir, suggested)
                 };
                 match export_view {
                     Err(e) => self.later(cx, move |m| {
@@ -121,8 +121,21 @@ impl Shell {
                                 .ok();
                                 return;
                             };
-                            let display_path = path.display().to_string();
-                            this.update(cx, |_, cx| {
+                            this.update_in(cx, |s, window, cx| {
+                                if let Err(error) =
+                                    s.model(cx).check_file_dialog_document(revision, generation)
+                                {
+                                    s.dispatch(
+                                        Command::Exported {
+                                            request,
+                                            result: Err(error),
+                                        },
+                                        window,
+                                        cx,
+                                    );
+                                    return;
+                                }
+                                let display_path = path.display().to_string();
                                 spawn_job(
                                     cx,
                                     "vile-export-layers",

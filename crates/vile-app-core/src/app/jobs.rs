@@ -51,15 +51,30 @@ impl AppModel {
         path: Option<PathBuf>,
         out: &mut Vec<Effect>,
     ) {
-        let Some(Job::SaveAs) = self.jobs.remove(&request) else {
+        let Some(Job::SaveAs {
+            revision,
+            generation,
+        }) = self.jobs.remove(&request)
+        else {
             return;
         };
         self.end_busy(out);
         let result = match path {
-            None => Ok(None),
-            Some(path) => self.session.save_as(&path).map(Some),
+            Some(path) if self.sheets.review.is_some() => self
+                .check_file_dialog_document(revision, generation)
+                .and_then(|()| self.session.save_as(&path))
+                .map(Some),
+            _ => Ok(None),
         };
         self.finish_save(result, out);
+    }
+
+    /// Verifies that a completed file dialog still refers to the document snapshot it opened for.
+    pub fn check_file_dialog_document(&self, revision: u64, generation: u64) -> Result<(), String> {
+        if self.ui.generation != generation || self.view.is_none() {
+            return Err("The open document changed while the file dialog was open".into());
+        }
+        self.session.check_revision(revision)
     }
 
     pub(super) fn on_exported(

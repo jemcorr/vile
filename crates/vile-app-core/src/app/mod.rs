@@ -599,7 +599,7 @@ impl Default for Ui {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Job {
     Open { discard: bool },
-    SaveAs,
+    SaveAs { revision: u64, generation: u64 },
     Export,
     PickerList,
     WriteTo { path: String },
@@ -1249,6 +1249,7 @@ impl AppModel {
         ui.drafts.clear();
         ui.draft_macro = None;
         ui.reveal_macro = None;
+        ui.reveal_slot = None;
         ui.swap_mark = None;
     }
 

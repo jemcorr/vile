@@ -5,8 +5,9 @@
 use std::path::{Path, PathBuf};
 
 use gpui::{Entity, TestAppContext, VisualTestContext};
-use vile_app_core::app::{AppModel, Command, Guarded};
+use vile_app_core::app::{AppModel, Command, Effect, Guarded};
 use vile_app_core::changes::ChangeJump;
+use vile_app_core::registry::CommandId;
 use vile_app_core::settings::Settings;
 use vile_desktop::startup::PLATFORM;
 use vile_desktop::views::Shell;
@@ -43,6 +44,13 @@ fn mount<'a>(
     cx: &'a mut TestAppContext,
     path: &Path,
 ) -> (Entity<Shell>, &'a mut VisualTestContext) {
+    static SIM: std::sync::Once = std::sync::Once::new();
+    SIM.call_once(|| {
+        vile_device::worker::install(Box::new(|| {
+            vile_apply::backend::sim(&vile_desktop::backend::default_sim_spec())
+        }))
+        .unwrap();
+    });
     let path = path.to_path_buf();
     cx.update(|cx| {
         vile_ui::text_input::bind_keys(cx);
@@ -263,6 +271,8 @@ fn open_with_unsaved_changes_cancel_keeps_state(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn open_with_unsaved_changes_discard_opens(cx: &mut TestAppContext) {
+    // Opening the file refreshes its definition on a dedicated worker thread.
+    cx.executor().allow_parking();
     let path = fixture_copy("open-discard");
     let other = other_file("open-discard-other");
     let before = std::fs::read(&path).unwrap();
@@ -285,6 +295,8 @@ fn open_with_unsaved_changes_discard_opens(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn open_with_unsaved_changes_save_saves_then_opens(cx: &mut TestAppContext) {
+    // Opening the file refreshes its definition on a dedicated worker thread.
+    cx.executor().allow_parking();
     let path = fixture_copy("open-save");
     let other = other_file("open-save-other");
     let before = std::fs::read(&path).unwrap();
@@ -326,6 +338,90 @@ fn save_as_writes_the_new_path(cx: &mut TestAppContext) {
         "the old file is untouched"
     );
     assert_eq!(current_path(&shell, cx), new.display().to_string());
+}
+
+#[gpui::test]
+fn canceling_save_as_keeps_the_pending_open_until_the_save_succeeds(cx: &mut TestAppContext) {
+    let path = fixture_copy("save-as-cancel");
+    let (shell, cx) = mount(cx, &path);
+    edit(&shell, cx);
+    key(&shell, cx, OPEN);
+    click(cx, "unsaved-save");
+    dispatch(&shell, cx, Command::ReviewSaveAs);
+    click(cx, "review-save");
+    cx.simulate_new_path_selection(|_| None);
+    cx.run_until_parked();
+
+    assert!(dirty(&shell, cx));
+    assert!(sheet_open(cx));
+    assert!(!cx.did_prompt_for_paths());
+
+    click(cx, "review-save");
+    let target = path.with_file_name("copy.vil");
+    let picked = target.clone();
+    cx.simulate_new_path_selection(move |_| Some(picked));
+    cx.run_until_parked();
+    assert!(target.exists());
+    assert!(cx.did_prompt_for_paths());
+}
+
+#[test]
+fn save_as_rechecks_the_document_after_a_definition_refresh() {
+    let path = fixture_copy("save-as-stale");
+    let (mut session, target) = (Session::new(), path.with_file_name("copy.vil"));
+    session.open_path(&path).unwrap();
+    let mut model = AppModel::with_session(session, PLATFORM, Settings::default());
+    let [Effect::RefreshDefinition { request: refresh }] = model.start()[..] else {
+        panic!("expected a definition refresh at startup");
+    };
+    model.dispatch(Command::Run(CommandId::SaveAs));
+    let request = model
+        .dispatch(Command::ConfirmSave)
+        .into_iter()
+        .find_map(|effect| match effect {
+            Effect::PickSavePath { request, .. } => Some(request),
+            _ => None,
+        })
+        .unwrap();
+
+    let (editor, _) = vile_core::Editor::open(&path).unwrap();
+    let board = vile_core::Board::matrix(editor.doc());
+    model.on_definition_refreshed(refresh, |s| s.attach_board(board, None));
+    model.dispatch(Command::SavePicked {
+        request,
+        path: Some(target.clone()),
+    });
+
+    assert!(!target.exists());
+    assert!(!model.busy());
+    let review = model.sheets.review.unwrap();
+    assert!(review.error.contains("document changed"));
+}
+
+#[gpui::test]
+fn export_does_not_write_after_the_document_identity_changes(cx: &mut TestAppContext) {
+    let path = fixture_copy("export-stale");
+    let (shell, cx) = mount(cx, &path);
+    dispatch(&shell, cx, Command::Run(CommandId::ExportPng));
+    let revision = shell.read_with(cx, |s, cx| s.model(cx).view().unwrap().revision);
+    shell.update(cx, |s, cx| {
+        s.later(cx, |model| {
+            model.ui.generation += 1;
+            Vec::new()
+        });
+    });
+    cx.run_until_parked();
+    let target = path.with_file_name("layers.png");
+    let picked = target.clone();
+    cx.simulate_new_path_selection(move |_| Some(picked));
+    cx.run_until_parked();
+
+    assert!(!target.exists());
+    shell.read_with(cx, |s, cx| {
+        let model = s.model(cx);
+        assert!(!model.busy());
+        assert_eq!(model.view().unwrap().revision, revision);
+    });
 }
 
 #[cfg(unix)]

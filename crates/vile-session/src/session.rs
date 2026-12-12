@@ -40,6 +40,11 @@ impl Session {
         Session::default()
     }
 
+    /// The open document's exact filesystem path, if it has one.
+    pub fn path(&self) -> Option<&Path> {
+        self.editor.as_ref()?.path()
+    }
+
     /// The view of the open file, or None when no file is open.
     pub fn view(&self) -> Option<ViewModel> {
         self.editor.as_ref().map(|editor| {

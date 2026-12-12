@@ -61,3 +61,26 @@ fn exports_corne_layers_to_png_svg_and_pdf() {
     names.sort();
     assert_eq!(names, vec!["corne.pdf", "corne.png", "corne.svg"]);
 }
+
+#[test]
+fn exported_layers_cannot_replace_the_open_layout() {
+    let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/corne.vil");
+    let bytes = std::fs::read(&fixture).unwrap();
+    let dir = temp_dir("open-layout");
+    std::fs::create_dir(dir.join("subdir")).unwrap();
+
+    for ext in ["png", "svg", "pdf"] {
+        let filename = format!("layout.{ext}");
+        let source = dir.join(&filename);
+        std::fs::write(&source, &bytes).unwrap();
+        let mut session = Session::new();
+        let view = session.open_path(&source).unwrap();
+        let export_view = build_export_view(&view, BoardView::Keyboard, true).unwrap();
+
+        for target in [&source, &dir.join("subdir/..").join(&filename)] {
+            let err = export_to_path(&export_view, target).unwrap_err();
+            assert!(err.contains("open layout file"), "{err}");
+            assert_eq!(std::fs::read(&source).unwrap(), bytes);
+        }
+    }
+}

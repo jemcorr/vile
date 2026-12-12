@@ -397,7 +397,10 @@ impl AppModel {
         let has_path = self.view.as_ref().is_some_and(|v| v.path.is_some());
         if review.save_as || !has_path {
             self.begin_busy(out);
-            let request = self.job(Job::SaveAs);
+            let request = self.job(Job::SaveAs {
+                revision: current,
+                generation: self.ui.generation,
+            });
             out.push(Effect::PickSavePath {
                 request,
                 suggested: "layout.vil".into(),

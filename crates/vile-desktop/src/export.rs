@@ -1,7 +1,7 @@
 //! Layer sheet export (`Effect::ExportLayers`) supporting PNG, SVG, and PDF via `vile-export`.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use vile_app_core::geometry::matrix_geometry;
 use vile_app_core::settings::BoardView;
@@ -29,13 +29,28 @@ pub fn suggested_filename(view: &ViewModel) -> String {
     format!("{stem}-layers.png")
 }
 
-/// Converts the current [`ViewModel`] snapshot into a self-contained [`LayerExportView`] ready to
+/// The layer sheet data and the source path that its output must not replace.
+pub struct ExportView {
+    layers: LayerExportView,
+    source_path: Option<PathBuf>,
+}
+
+/// Converts the current [`ViewModel`] snapshot into a self-contained export ready to
 /// render off-thread, validating that there is geometry and non-empty layers to export.
 pub fn build_export_view(
     view: &ViewModel,
     board_view: BoardView,
     dark: bool,
-) -> Result<LayerExportView, String> {
+) -> Result<ExportView, String> {
+    build_export_view_with_source(view, board_view, dark, view.path.as_deref().map(Path::new))
+}
+
+pub(crate) fn build_export_view_with_source(
+    view: &ViewModel,
+    board_view: BoardView,
+    dark: bool,
+    source_path: Option<&Path>,
+) -> Result<ExportView, String> {
     let board = view
         .board
         .as_ref()
@@ -191,15 +206,22 @@ pub fn build_export_view(
     let measure = FontMeasure::new(fontdb);
     let sheet = plan_layer_sheet(&export_view, &measure);
     sheet.validate().map_err(|e| e.to_string())?;
-    Ok(export_view)
+    Ok(ExportView {
+        layers: export_view,
+        source_path: source_path.map(Path::to_path_buf),
+    })
 }
 
 /// Renders `export_view` to `.png`, `.svg`, or `.pdf` at `path` and writes atomically.
 /// Returns the number of exported layers on success.
-pub fn export_to_path(export_view: &LayerExportView, path: &Path) -> Result<usize, String> {
+pub fn export_to_path(export_view: &ExportView, path: &Path) -> Result<usize, String> {
+    const SOURCE_CONFLICT: &str = "Choose an export path other than the open layout file";
+    if export_view.source_path.as_deref() == Some(path) {
+        return Err(SOURCE_CONFLICT.into());
+    }
     let fontdb = system_fontdb();
     let measure = FontMeasure::new(fontdb.clone());
-    let sheet = plan_layer_sheet(export_view, &measure);
+    let sheet = plan_layer_sheet(&export_view.layers, &measure);
     sheet.validate().map_err(|e| e.to_string())?;
     let layers = sheet.tiles.len();
     let list = vile_export::display::build(&sheet, &measure);
@@ -224,6 +246,16 @@ pub fn export_to_path(export_view: &LayerExportView, path: &Path) -> Result<usiz
         }
     };
 
+    // Resolve aliases immediately before writing, since rendering can take several seconds.
+    if let Some(source) = export_view.source_path.as_deref()
+        && path
+            .canonicalize()
+            .ok()
+            .zip(source.canonicalize().ok())
+            .is_some_and(|(target, layout)| target == layout)
+    {
+        return Err(SOURCE_CONFLICT.into());
+    }
     vile_core::io::write_atomic(path, &bytes).map_err(|e| e.to_string())?;
     Ok(layers)
 }
