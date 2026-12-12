@@ -91,9 +91,7 @@ fn labels(items: &[OwnedMenuItem]) -> Vec<String> {
         .collect()
 }
 
-/// Every Svelte menu item appears in Svelte's order with its label and separators. Items GPUI
-/// has no equivalent for (About, Bring All to Front) are dropped, and so is a separator left
-/// double or trailing by that.
+/// Every menu item for the platform appears in the baseline order with its label and separators.
 #[gpui::test]
 fn the_menu_bar_has_the_svelte_labels_order_and_separators(cx: &mut TestAppContext) {
     let (_shell, cx) = mount(cx, "structure", true);
@@ -107,8 +105,9 @@ fn the_menu_bar_has_the_svelte_labels_order_and_separators(cx: &mut TestAppConte
         for item in &want.items {
             let label = match item {
                 MenuItemSpec::Separator => "-".to_string(),
-                MenuItemSpec::Predefined(Predefined::About | Predefined::BringAllToFront) => {
-                    continue;
+                MenuItemSpec::Predefined(Predefined::About) => "About vile".into(),
+                MenuItemSpec::Predefined(Predefined::BringAllToFront) => {
+                    "Bring All to Front".into()
                 }
                 MenuItemSpec::Predefined(Predefined::Services) => "Services".into(),
                 MenuItemSpec::Predefined(Predefined::Hide) => "Hide vile".into(),
@@ -125,13 +124,7 @@ fn the_menu_bar_has_the_svelte_labels_order_and_separators(cx: &mut TestAppConte
                 | MenuItemSpec::Edit { label, .. }
                 | MenuItemSpec::Check { label, .. } => label.to_string(),
             };
-            if label == "-" && matches!(expect.last().map(String::as_str), None | Some("-")) {
-                continue;
-            }
             expect.push(label);
-        }
-        while expect.last().map(String::as_str) == Some("-") {
-            expect.pop();
         }
         assert_eq!(labels(&menu.items), expect, "{}", menu.name);
     }
@@ -144,6 +137,45 @@ fn the_menu_bar_has_the_svelte_labels_order_and_separators(cx: &mut TestAppConte
             "Write to Keyboard…"
         ]
     );
+}
+
+#[gpui::test]
+fn about_shows_the_running_version_on_the_main_window(cx: &mut TestAppContext) {
+    let (_, window_cx) = mount(cx, "about", false);
+    let main = window_cx.update(|window, _| {
+        window.activate_window();
+        window.window_handle()
+    });
+    window_cx.run_until_parked();
+    cx.update(|cx| {
+        assert!(cx.is_action_available(&menus::About));
+        cx.dispatch_action(&menus::About);
+    });
+    assert_eq!(
+        cx.pending_prompt(),
+        Some((
+            "vile".into(),
+            concat!("Version ", env!("CARGO_PKG_VERSION")).into()
+        ))
+    );
+    cx.simulate_prompt_answer("OK");
+    cx.update(|cx| {
+        main.update(cx, |_, window, _| window.remove_window())
+            .unwrap();
+    });
+    cx.update(|cx| assert!(!cx.is_action_available(&menus::About)));
+}
+
+#[gpui::test]
+fn bring_all_to_front_activates_the_main_window_without_a_key_window(cx: &mut TestAppContext) {
+    let (_, window_cx) = mount(cx, "front", false);
+    let main = window_cx.update(|window, _| window.window_handle());
+    window_cx.deactivate_window();
+    cx.update(|cx| {
+        assert!(cx.active_window().is_none());
+        cx.dispatch_action(&menus::BringAllToFront);
+    });
+    assert_eq!(cx.read(|cx| cx.active_window()), Some(main));
 }
 
 /// The command items of the menu are the registry commands, each once, as the TS menu lists them.

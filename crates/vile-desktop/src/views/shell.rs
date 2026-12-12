@@ -32,7 +32,7 @@ use super::{
 };
 use crate::apply::Notice;
 use crate::menus;
-use crate::startup::{PLATFORM, WriteToKeyboard, trace};
+use crate::startup::{PLATFORM, trace};
 
 /// The regions that report focus to the model.
 const FOCUS_REGIONS: [RegionId; 9] = [
@@ -857,9 +857,7 @@ impl Render for Shell {
                 }
             })
             .on_action(cx.listener(Self::run_command))
-            .on_action(cx.listener(|this, _: &WriteToKeyboard, window, cx| {
-                this.dispatch(Command::Run(CommandId::WriteKeyboard), window, cx)
-            }))
+            .on_action(|_: &menus::About, window, cx| menus::show_about(window, cx))
             .on_action(cx.listener(|this, _: &menus::CloseWindow, window, cx| {
                 if crate::apply::quit_or_restart_allowed(cx) {
                     this.request_close(false, window, cx);

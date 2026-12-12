@@ -23,4 +23,4 @@ pub mod theme;
 pub mod updater;
 pub mod views;
 
-pub use startup::{Approve, Close, Quit, Restart, WriteToKeyboard};
+pub use startup::{Approve, Close, Quit, Restart};

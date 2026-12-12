@@ -17,9 +17,7 @@ actions!(
         /// Close the apply sheet.
         Close,
         /// Approve the write in the apply sheet.
-        Approve,
-        /// Open the apply sheet on the open layout (the spike's direct path; P4 replaces it).
-        WriteToKeyboard
+        Approve
     ]
 );
 
@@ -106,11 +104,9 @@ pub fn trace(label: &str) {
     }
 }
 
-/// Bindings that are not registry shortcuts: the apply sheet's keys and the spike's direct
-/// write shortcut. Registry shortcuts come from [`crate::menus::bindings`].
+/// Apply sheet bindings. Registry shortcuts come from [`crate::menus::bindings`].
 pub fn keymap() -> Vec<KeyBinding> {
     vec![
-        KeyBinding::new("cmd-shift-k", WriteToKeyboard, None),
         KeyBinding::new("cmd-enter", Approve, Some("ApplySheet")),
         KeyBinding::new("escape", Close, Some("ApplySheet")),
     ]

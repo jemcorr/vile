@@ -19,7 +19,8 @@
 //! in. `cmd-_` for zoom out is new.
 
 use gpui::{
-    App, KeyBinding, KeyBindingContextPredicate, Menu, MenuItem, OsAction, SystemMenuType, actions,
+    App, KeyBinding, KeyBindingContextPredicate, Menu, MenuItem, OsAction, PromptButton,
+    PromptLevel, SystemMenuType, Window, actions,
 };
 use vile_app_core::menu::{
     MenuCommand, MenuItemSpec, MenuSpec, Predefined, item_enabled, menu_bar, open_during_dialogs,
@@ -55,7 +56,9 @@ actions!(
         ShowAll,
         Minimize,
         Zoom,
-        ToggleFullscreen
+        ToggleFullscreen,
+        About,
+        BringAllToFront
     ]
 );
 
@@ -222,12 +225,12 @@ fn action_item(
     }
 }
 
-/// The GPUI item for a system item, or `None` when GPUI has no equivalent (About, Bring All to
-/// Front). Labels of system items are not in the TS menu: the OS supplies them there.
-fn predefined(p: Predefined) -> Option<MenuItem> {
+/// Translate a system item and supply the label that Tauri gets from the platform.
+fn predefined(p: Predefined) -> MenuItem {
     use vile_ui::text_input as ti;
-    Some(match p {
-        Predefined::About | Predefined::BringAllToFront => return None,
+    match p {
+        Predefined::About => MenuItem::action("About vile", About),
+        Predefined::BringAllToFront => MenuItem::action("Bring All to Front", BringAllToFront),
         Predefined::Services => MenuItem::os_submenu("Services", SystemMenuType::Services),
         Predefined::Hide => MenuItem::action("Hide vile", Hide),
         Predefined::HideOthers => MenuItem::action("Hide Others", HideOthers),
@@ -241,7 +244,7 @@ fn predefined(p: Predefined) -> Option<MenuItem> {
         Predefined::Minimize => MenuItem::action("Minimize", Minimize),
         Predefined::Maximize => MenuItem::action("Zoom", Zoom),
         Predefined::Fullscreen => MenuItem::action("Enter Full Screen", ToggleFullscreen),
-    })
+    }
 }
 
 /// The GPUI menu bar from `menu_bar(platform)`. `enabled` and `checked` answer for registry
@@ -267,42 +270,26 @@ fn build_from(
     specs
         .iter()
         .map(|menu| {
-            let mut items: Vec<MenuItem> = Vec::new();
-            for item in &menu.items {
-                let built = match item {
-                    MenuItemSpec::Separator => Some(MenuItem::separator()),
-                    MenuItemSpec::Predefined(p) => predefined(*p),
-                    MenuItemSpec::Command { command, label, .. } => Some(action_item(
-                        label,
-                        *command,
-                        None,
-                        false,
-                        disabled(*command),
-                    )),
-                    MenuItemSpec::Edit { command, label, .. } => {
-                        let os = match command {
-                            CommandId::Undo => Some(OsAction::Undo),
-                            CommandId::Redo => Some(OsAction::Redo),
-                            _ => None,
-                        };
-                        let c = MenuCommand::Command(*command);
-                        Some(action_item(label, c, os, false, disabled(c)))
-                    }
-                    MenuItemSpec::Check { command, label, .. } => {
-                        let c = MenuCommand::Command(*command);
-                        Some(action_item(label, c, None, checked(*command), disabled(c)))
-                    }
-                };
-                match built {
-                    Some(MenuItem::Separator)
-                        if matches!(items.last(), None | Some(MenuItem::Separator)) => {}
-                    Some(b) => items.push(b),
-                    None => {}
+            let items = menu.items.iter().map(|item| match item {
+                MenuItemSpec::Separator => MenuItem::separator(),
+                MenuItemSpec::Predefined(p) => predefined(*p),
+                MenuItemSpec::Command { command, label, .. } => {
+                    action_item(label, *command, None, false, disabled(*command))
                 }
-            }
-            while matches!(items.last(), Some(MenuItem::Separator)) {
-                items.pop();
-            }
+                MenuItemSpec::Edit { command, label, .. } => {
+                    let os = match command {
+                        CommandId::Undo => Some(OsAction::Undo),
+                        CommandId::Redo => Some(OsAction::Redo),
+                        _ => None,
+                    };
+                    let c = MenuCommand::Command(*command);
+                    action_item(label, c, os, false, disabled(c))
+                }
+                MenuItemSpec::Check { command, label, .. } => {
+                    let c = MenuCommand::Command(*command);
+                    action_item(label, c, None, checked(*command), disabled(c))
+                }
+            });
             Menu::new(menu.text).items(items)
         })
         .collect()
@@ -316,6 +303,16 @@ pub fn install_handlers(cx: &mut App) {
     cx.on_action(|_: &Minimize, cx| with_active_window(cx, |w| w.minimize_window()));
     cx.on_action(|_: &Zoom, cx| with_active_window(cx, |w| w.zoom_window()));
     cx.on_action(|_: &ToggleFullscreen, cx| with_active_window(cx, |w| w.toggle_fullscreen()));
+    cx.on_action(|_: &BringAllToFront, cx| {
+        // The app has one main window. It may have lost key status while minimized or hidden.
+        cx.defer(|cx| {
+            let window = cx.active_window().or_else(|| cx.windows().first().copied());
+            if let Some(window) = window {
+                cx.activate(true);
+                window.update(cx, |_, w, _| w.activate_window()).ok();
+            }
+        });
+    });
     // A menu item or shortcut that no window handles (no main window, or focus outside the
     // shell's dispatch path) reaches the shell here. Its presence also makes GPUI's menu
     // validation report every `RunCommand` item enabled; disabled items use `DisabledCommand`.
@@ -329,6 +326,16 @@ pub fn install_handlers(cx: &mut App) {
         }
         with_active_window(cx, |w| w.remove_window());
     });
+}
+
+pub(crate) fn show_about(window: &mut Window, cx: &mut App) {
+    drop(window.prompt(
+        PromptLevel::Info,
+        "vile",
+        Some(concat!("Version ", env!("CARGO_PKG_VERSION"))),
+        &[PromptButton::ok("OK")],
+        cx,
+    ));
 }
 
 fn with_active_window(cx: &mut App, f: impl FnOnce(&mut gpui::Window)) {
