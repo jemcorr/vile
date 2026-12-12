@@ -12,7 +12,7 @@ use vile_app_core::geometry::{
 };
 use vile_app_core::settings::BoardView;
 use vile_app_core::slots::ComboOverlay;
-use vile_session::dto::BoardKeyDto;
+use vile_session::dto::{BoardKeyDto, KeyCellDto, ViewModel};
 use vile_ui::theme::ThemeColors;
 
 use super::hit::{GAP, RADIUS, U};
@@ -142,6 +142,29 @@ pub struct KeyPaint {
     pub cursor: bool,
 }
 
+impl KeyPaint {
+    fn new(key: &BoardKeyDto, cell: Option<&KeyCellDto>, selected: bool) -> Self {
+        let kind = cell.map_or("no", |c| c.kind.as_str()).to_string();
+        let hold = kind == "modTap" || kind == "layerTap";
+        let mut lines: Vec<String> = cell
+            .map(|c| c.label.split('\n').map(str::to_string).collect())
+            .unwrap_or_default();
+        if hold {
+            lines.reverse();
+        }
+        Self {
+            key: key.clone(),
+            lines,
+            hold,
+            caption: None,
+            kind,
+            changed: cell.is_some_and(|c| c.changed),
+            selected,
+            cursor: false,
+        }
+    }
+}
+
 /// Every key of the current layer.
 pub fn keys(model: &AppModel, keys: &[BoardKeyDto]) -> Vec<KeyPaint> {
     let cells = model.view().and_then(|v| v.layers.get(model.ui.layer));
@@ -149,26 +172,60 @@ pub fn keys(model: &AppModel, keys: &[BoardKeyDto]) -> Vec<KeyPaint> {
     keys.iter()
         .map(|key| {
             let cell = cells.and_then(|c| c.iter().find(|c| c.id == key.id));
-            let kind = cell.map_or("no", |c| c.kind.as_str()).to_string();
-            let hold = kind == "modTap" || kind == "layerTap";
-            let mut lines: Vec<String> = cell
-                .map(|c| c.label.split('\n').map(str::to_string).collect())
-                .unwrap_or_default();
-            if hold {
-                lines.reverse();
-            }
             KeyPaint {
-                key: key.clone(),
-                lines,
-                hold,
                 caption: model.key_caption(&key.id),
-                kind,
-                changed: cell.is_some_and(|c| c.changed),
-                selected: selection.contains(&key.id),
                 cursor: model.ui.cursor == key.id,
+                ..KeyPaint::new(key, cell, selection.contains(&key.id))
             }
         })
         .collect()
+}
+
+/// Read-only keycaps on a feature preview's layer.
+pub fn preview_keys(
+    view: Option<&ViewModel>,
+    layer: usize,
+    keys: &[BoardKeyDto],
+    highlight: &[String],
+) -> Vec<KeyPaint> {
+    let cells = view.and_then(|view| view.layers.get(layer));
+    keys.iter()
+        .map(|key| {
+            let cell = cells.and_then(|cells| cells.iter().find(|cell| cell.id == key.id));
+            KeyPaint::new(key, cell, highlight.contains(&key.id))
+        })
+        .collect()
+}
+
+fn key_rects(key: &BoardKeyDto) -> impl Iterator<Item = (f64, f64, f64, f64)> {
+    std::iter::once((key.x, key.y, key.w, key.h)).chain(
+        key.secondary
+            .as_ref()
+            .map(|sec| (key.x + sec.x, key.y + sec.y, sec.w, sec.h)),
+    )
+}
+
+/// The bounds of both key rectangles after rotation, in SVG units.
+pub(crate) fn key_bounds(key: &BoardKeyDto) -> VBox {
+    let mut left = f64::INFINITY;
+    let mut top = f64::INFINITY;
+    let mut right = f64::NEG_INFINITY;
+    let mut bottom = f64::NEG_INFINITY;
+    for (x, y, w, h) in key_rects(key) {
+        for (x, y) in [(x, y), (x + w, y), (x, y + h), (x + w, y + h)] {
+            let p = geometry::rotate(key, Point { x, y });
+            left = left.min(p.x);
+            top = top.min(p.y);
+            right = right.max(p.x);
+            bottom = bottom.max(p.y);
+        }
+    }
+    VBox {
+        x: left * U,
+        y: top * U,
+        w: (right - left) * U,
+        h: (bottom - top) * U,
+    }
 }
 
 /// The keycap fill for a kind id (`.kind-*` rules).
@@ -331,11 +388,7 @@ impl Scene {
             } else {
                 (c.key_border, 0.9)
             };
-            let mut rects = vec![(key.x, key.y, key.w, key.h)];
-            if let Some(sec) = &key.secondary {
-                rects.push((key.x + sec.x, key.y + sec.y, sec.w, sec.h));
-            }
-            for (x, y, w, h) in rects {
+            for (x, y, w, h) in key_rects(key) {
                 let (x, y, w, h) = (x * U + GAP, y * U + GAP, w * U - GAP, h * U - GAP);
                 if key.r == 0.0 {
                     let a = self.gp(o, Point { x: x / U, y: y / U });

@@ -8,6 +8,7 @@ use gpui::{
     TestAppContext, VisualTestContext, Window, div,
 };
 use vile_app_core::slots::{MiniBoardData, SlotKind, combo_board};
+use vile_desktop::views::board::paint::preview_keys;
 use vile_desktop::views::workspaces::mini_board::{
     MiniBoardProps, UsesMiniBoard, mini_board_header, render_mini_board,
 };
@@ -126,6 +127,12 @@ fn combo_mini_board_highlights_layer_0_keys_that_match_the_triggers(cx: &mut Tes
     assert_eq!(data.layer, 0);
     assert!(data.highlight.contains(&q_id));
     assert!(data.highlight.contains(&w_id));
+    let board = view.board.as_ref().unwrap();
+    let keys = preview_keys(Some(&view), data.layer, &board.keys, &data.highlight);
+    let q = keys.iter().find(|key| key.key.id == q_id).unwrap();
+    assert_eq!(q.lines, ["Q"]);
+    assert_eq!(q.kind, "basic");
+    assert!(q.selected);
     let sel_q: &'static str = Box::leak(format!("combo-mini-board-hit-{q_id}").into_boxed_str());
     let sel_w: &'static str = Box::leak(format!("combo-mini-board-hit-{w_id}").into_boxed_str());
     assert!(vcx.debug_bounds(sel_q).is_some());
@@ -174,7 +181,7 @@ fn uses_mini_board_shows_slot_used_only_on_layer_0_without_switcher(cx: &mut Tes
     });
     assert!(vcx.debug_bounds("uses-mini-board").is_some());
     assert!(vcx.debug_bounds("uses-mini-board-layers").is_none());
-    assert!(mini_board_header(Some(&view), 0).starts_with("Layer 0"));
+    assert_eq!(mini_board_header(Some(&view), 0), "Layer 0 · Base");
 }
 
 /// vitest: components/MiniBoard.test.ts "uses mini board > opens on the first use's layer and switches between the layers that hold one"
@@ -199,23 +206,36 @@ fn uses_mini_board_opens_on_first_use_layer_and_switches_layers(cx: &mut TestApp
         })
         .unwrap();
 
-    let (h, vcx) = mount_uses(cx, SlotKind::Macro, 8, view);
+    let (h, vcx) = mount_uses(cx, SlotKind::Macro, 8, view.clone());
     h.read_with(vcx, |s, cx| {
         let u = s.inner.read(cx);
         assert_eq!(u.layers(), vec![1, 2]);
         assert_eq!(u.active_layer(), Some(1));
-        assert_eq!(u.data().unwrap().highlight, vec![k0.clone()]);
+        let data = u.data().unwrap();
+        assert_eq!(data.highlight, vec![k0.clone()]);
+        let board = view.board.as_ref().unwrap();
+        let keys = preview_keys(Some(&view), data.layer, &board.keys, &data.highlight);
+        assert_eq!(keys[0].lines, ["M8"]);
+        assert_eq!(keys[0].kind, "macro");
+        assert!(keys[0].selected);
     });
     assert!(vcx.debug_bounds("uses-mini-board-layers").is_some());
 
-    h.update_in(vcx, |s, _, cx| {
-        s.inner.update(cx, |u, cx| u.set_layer(2, cx));
-    });
+    let layer_2 = vcx.debug_bounds("uses-mini-board-layer-2").unwrap();
+    vcx.simulate_click(layer_2.center(), gpui::Modifiers::default());
     vcx.run_until_parked();
     h.read_with(vcx, |s, cx| {
         let u = s.inner.read(cx);
         assert_eq!(u.active_layer(), Some(2));
-        assert_eq!(u.data().unwrap().highlight, vec![k1.clone()]);
+        let data = u.data().unwrap();
+        assert_eq!(data.highlight, vec![k1.clone()]);
+        let board = view.board.as_ref().unwrap();
+        let keys = preview_keys(Some(&view), data.layer, &board.keys, &data.highlight);
+        assert_ne!(keys[0].lines, ["M8"]);
+        assert!(!keys[0].selected);
+        assert_eq!(keys[1].lines, ["M8"]);
+        assert_eq!(keys[1].kind, "macro");
+        assert!(keys[1].selected);
     });
 }
 

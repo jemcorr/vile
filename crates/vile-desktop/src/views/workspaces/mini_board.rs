@@ -4,74 +4,29 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, Context, InteractiveElement, IntoElement, ParentElement, Render, Role,
-    SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::*, px,
+    SharedString, StatefulInteractiveElement, Styled, Window, canvas, div, prelude::*, px,
+    relative,
 };
-use vile_app_core::geometry::{Point, rotate};
+use vile_app_core::geometry::Box as ViewBox;
 use vile_app_core::slots::{MiniBoardData, SlotKind, use_layers, uses_board, uses_of};
-use vile_session::dto::{BoardDto, BoardKeyDto, ViewModel};
+use vile_session::dto::{BoardDto, ViewModel};
 use vile_ui::theme::ActiveTheme;
 
-/// Maximum mini-board width and key-unit pixel scale.
-const MAX_W: f64 = 240.0;
-const MAX_H: f64 = 110.0;
+use crate::views::board::{
+    hit::GAP,
+    paint::{Scene, ViewTransform, key_bounds, preview_keys},
+};
 
-struct MiniBounds {
-    min_x: f64,
-    min_y: f64,
-    scale: f64,
-    width: f64,
-    height: f64,
-}
-
-fn board_bounds(keys: &[BoardKeyDto]) -> MiniBounds {
-    if keys.is_empty() {
-        return MiniBounds {
-            min_x: 0.0,
-            min_y: 0.0,
-            scale: 12.0,
-            width: 0.0,
-            height: 0.0,
-        };
-    }
-    let mut min_x = f64::INFINITY;
-    let mut min_y = f64::INFINITY;
-    let mut max_x = f64::NEG_INFINITY;
-    let mut max_y = f64::NEG_INFINITY;
-    for k in keys {
-        for (px, py) in [
-            (k.x, k.y),
-            (k.x + k.w, k.y),
-            (k.x, k.y + k.h),
-            (k.x + k.w, k.y + k.h),
-        ] {
-            let r = rotate(k, Point { x: px, y: py });
-            min_x = min_x.min(r.x);
-            min_y = min_y.min(r.y);
-            max_x = max_x.max(r.x);
-            max_y = max_y.max(r.y);
-        }
-    }
-    let span_w = (max_x - min_x).max(1.0);
-    let span_h = (max_y - min_y).max(1.0);
-    let scale = (MAX_W / span_w).min(MAX_H / span_h).min(18.0);
-    MiniBounds {
-        min_x,
-        min_y,
-        scale,
-        width: span_w * scale,
-        height: span_h * scale,
-    }
-}
-
-/// Formats the header text `"Layer {n}"` or `"Layer {n} · {name}"`.
+/// Formats the header text with the custom or default layer name.
 pub fn mini_board_header(view: Option<&ViewModel>, layer: usize) -> String {
     let name = view
         .and_then(|v| v.names.layers.get(&layer))
-        .map(String::as_str)
-        .filter(|n| !n.is_empty());
+        .filter(|n| !n.is_empty())
+        .map(String::as_str);
     match name {
         Some(n) => format!("Layer {layer} · {n}"),
-        None => format!("Layer {layer}"),
+        None if layer == 0 => "Layer 0 · Base".to_string(),
+        None => format!("Layer {layer} · L{layer}"),
     }
 }
 
@@ -135,58 +90,9 @@ pub fn render_mini_board(props: MiniBoardProps<'_>, cx: &App) -> AnyElement {
         switcher = Some(row);
     }
 
-    let canvas_el = match props.board {
-        Some(board) if !board.keys.is_empty() => {
-            let bb = board_bounds(&board.keys);
-            let mut box_div = div()
-                .id(SharedString::from(format!("{}-keys", props.id_prefix)))
-                .relative()
-                .w(px(bb.width as f32))
-                .h(px(bb.height as f32));
-            for (ix, key) in board.keys.iter().enumerate() {
-                let highlighted = props.data.highlight.contains(&key.id);
-                let top_left = rotate(
-                    key,
-                    Point {
-                        x: key.x + key.w / 2.0,
-                        y: key.y + key.h / 2.0,
-                    },
-                );
-                let w = ((key.w - 0.14).max(0.25) * bb.scale) as f32;
-                let h = ((key.h - 0.14).max(0.25) * bb.scale) as f32;
-                let left = ((top_left.x - bb.min_x) * bb.scale) as f32 - w / 2.0;
-                let top = ((top_left.y - bb.min_y) * bb.scale) as f32 - h / 2.0;
-                let key_id = key.id.clone();
-                let prefix = props.id_prefix.to_string();
-                box_div = box_div.child(
-                    div()
-                        .id(("mini-key", ix))
-                        .debug_selector(move || {
-                            if highlighted {
-                                format!("{prefix}-hit-{key_id}")
-                            } else {
-                                format!("{prefix}-key-{key_id}")
-                            }
-                        })
-                        .absolute()
-                        .left(px(left))
-                        .top(px(top))
-                        .w(px(w))
-                        .h(px(h))
-                        .rounded(px(2.))
-                        .border_1()
-                        .border_color(if highlighted { c.accent } else { c.border })
-                        .bg(if highlighted {
-                            c.accent
-                        } else {
-                            c.surface_sunken
-                        }),
-                );
-            }
-            Some(box_div)
-        }
-        _ => None,
-    };
+    let board = props
+        .board
+        .and_then(|board| render_board(&props, board, cx));
 
     div()
         .id(SharedString::from(props.id_prefix.to_string()))
@@ -196,38 +102,113 @@ pub fn render_mini_board(props: MiniBoardProps<'_>, cx: &App) -> AnyElement {
         })
         .flex()
         .flex_col()
-        .gap(m.space_2)
-        .p(m.space_3)
-        .rounded(m.radius_control)
-        .border_1()
-        .border_color(c.border)
-        .bg(c.surface_sunken)
+        .min_w_0()
+        .pt(m.space_3)
+        .border_t_1()
+        .border_color(c.key_border)
         .child(
             div()
                 .flex()
                 .flex_row()
+                .flex_wrap()
                 .items_center()
                 .justify_between()
                 .gap(m.space_2)
+                .text_size(m.font_size_sm)
+                .text_color(c.text_muted)
+                .when(switcher.is_none(), |d| {
+                    d.child(
+                        div()
+                            .id(SharedString::from(format!("{}-header", props.id_prefix)))
+                            .child(header_text),
+                    )
+                })
+                .children(switcher)
                 .child(
                     div()
-                        .id(SharedString::from(format!("{}-header", props.id_prefix)))
-                        .text_size(m.font_size_xs)
-                        .font_weight(gpui::FontWeight::MEDIUM)
-                        .text_color(c.text)
-                        .child(header_text),
-                )
-                .children(switcher),
+                        .id(SharedString::from(format!("{}-note", props.id_prefix)))
+                        .child(props.data.note.clone()),
+                ),
         )
-        .children(canvas_el)
-        .child(
-            div()
-                .id(SharedString::from(format!("{}-note", props.id_prefix)))
-                .text_size(m.font_size_xs)
-                .text_color(c.text_muted)
-                .child(props.data.note.clone()),
-        )
+        .children(board)
         .into_any_element()
+}
+
+fn render_board(props: &MiniBoardProps<'_>, board: &BoardDto, cx: &App) -> Option<AnyElement> {
+    let key_boxes: Vec<_> = board.keys.iter().map(key_bounds).collect();
+    let mut view_box = key_boxes.iter().copied().reduce(|a, b| {
+        let x = a.x.min(b.x);
+        let y = a.y.min(b.y);
+        ViewBox {
+            x,
+            y,
+            w: (a.x + a.w).max(b.x + b.w) - x,
+            h: (a.y + a.h).max(b.y + b.h) - y,
+        }
+    })?;
+    view_box.w += GAP;
+    view_box.h += GAP;
+
+    let keys = preview_keys(
+        props.view,
+        props.data.layer,
+        &board.keys,
+        &props.data.highlight,
+    );
+    let markers = cfg!(debug_assertions)
+        .then(|| {
+            key_boxes.iter().zip(&keys).map(|(b, key)| {
+                let part = if key.selected { "hit" } else { "key" };
+                div()
+                    .debug_selector(|| format!("{}-{part}-{}", props.id_prefix, key.key.id))
+                    .absolute()
+                    .left(relative(((b.x - view_box.x) / view_box.w) as f32))
+                    .top(relative(((b.y - view_box.y) / view_box.h) as f32))
+                    .w(relative((b.w / view_box.w) as f32))
+                    .h(relative((b.h / view_box.h) as f32))
+            })
+        })
+        .into_iter()
+        .flatten();
+    let frame = div()
+        .id(SharedString::from(format!("{}-keys", props.id_prefix)))
+        .debug_selector(|| format!("{}-keys", props.id_prefix))
+        .relative()
+        .w_full()
+        .aspect_ratio((view_box.w / view_box.h) as f32)
+        .children(markers);
+    let colors = cx.theme().colors.clone();
+    let painter = canvas(
+        |_, _, _| (),
+        move |bounds, (), window, cx| {
+            let scale = (f64::from(bounds.size.width) / view_box.w)
+                .min(f64::from(bounds.size.height) / view_box.h);
+            if scale > 0.0 {
+                Scene {
+                    keys,
+                    view: ViewTransform::view_box(view_box, scale),
+                    colors,
+                    focused: false,
+                    drop: None,
+                    marquee: None,
+                    combo_overlays: Vec::new(),
+                    matrix: false,
+                    matrix_empties: Vec::new(),
+                }
+                .paint(bounds, window, cx);
+            }
+        },
+    )
+    .absolute()
+    .size_full();
+    let inset = cx.theme().metrics.space_4;
+    Some(
+        div()
+            .px(inset)
+            .pt(inset)
+            .child(frame.child(painter))
+            .into_any_element(),
+    )
 }
 
 /// Stateful mini board wrapper showing every layer a macro or tap dance is placed on
