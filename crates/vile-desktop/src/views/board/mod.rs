@@ -797,6 +797,16 @@ impl Render for BoardView {
         };
         let c = cx.theme().colors.clone();
         let m = cx.theme().metrics.clone();
+        let viewport_w = window.viewport_size().width;
+        // In the compact layout, reserve the picker's wrapped rows above the caption.
+        let picker_clearance = if viewport_w > px(0.) && viewport_w < px(900.) {
+            self.chrome
+                .picker_bar
+                .get()
+                .map_or(px(0.), |bar| (bar.size.height - px(38.)).max(px(0.)))
+        } else {
+            px(0.)
+        };
         let combo_editing = self.state.read(cx).model.ui.combo_editing;
         let overlay_pills: Vec<_> = overlays
             .iter()
@@ -939,6 +949,7 @@ impl Render for BoardView {
             .child(
                 div()
                     .id("board-legend")
+                    .min_w_0()
                     .flex()
                     .flex_row()
                     .items_center()
@@ -948,15 +959,18 @@ impl Render for BoardView {
                     .child(div().size(px(4.)).rounded_full().bg(c.changed_marker))
                     .child(legend_label),
             )
-            .child(div().ml_auto().child(format!(
-                "Shift- or {toggle_key}-click to add or remove · Double-click to type a keycode"
-            )))
+            .when(viewport_w > px(1000.), |d| {
+                d.child(div().ml_auto().child(format!(
+                    "Shift- or {toggle_key}-click to add or remove · Double-click to type a keycode"
+                )))
+            })
             .child(
                 div()
                     .id("zoom-controls")
                     .debug_selector(|| "zoom-controls".into())
                     .role(Role::Group)
                     .aria_label("Zoom")
+                    .flex_none()
                     .relative()
                     .flex()
                     .flex_row()
@@ -1190,6 +1204,7 @@ impl Render for BoardView {
                 }
             }))
             .size_full()
+            .min_w_0()
             .flex()
             .flex_col()
             .gap_3()
@@ -1201,6 +1216,7 @@ impl Render for BoardView {
                     .debug_selector(|| "board-canvas".into())
                     .relative()
                     .flex_1()
+                    .mb(picker_clearance)
                     .min_h(px(120.))
                     .when(self.hover.is_some(), |d| d.cursor_pointer())
                     .on_mouse_down(MouseButton::Left, cx.listener(Self::down))

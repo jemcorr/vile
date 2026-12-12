@@ -113,6 +113,70 @@ fn renders_a_tab_per_layer_and_marks_the_current(cx: &mut TestAppContext) {
     assert_eq!(title, "Layer 1 · 1");
 }
 
+#[gpui::test]
+fn displays_layer_names_and_shows_indices_only_for_named_layers_in_wide_windows(
+    cx: &mut TestAppContext,
+) {
+    let (shell, cx) = mount(cx, "labels");
+    cx.simulate_resize(size(px(1400.), px(800.)));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("layer-tab-label-0-L0").is_some());
+    assert!(cx.debug_bounds("layer-tab-index-0").is_none());
+
+    dispatch(
+        &shell,
+        cx,
+        Command::OpenRename {
+            kind: "layer",
+            index: 0,
+        },
+    );
+    dispatch(&shell, cx, Command::RenameSubmit("Navigation".into()));
+    assert!(cx.debug_bounds("layer-tab-label-0-L0").is_none());
+    assert!(cx.debug_bounds("layer-tab-label-0-Navigation").is_some());
+    assert!(cx.debug_bounds("layer-tab-index-0").is_some());
+
+    cx.simulate_resize(size(px(1100.), px(760.)));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("layer-tab-label-0-Navigation").is_some());
+    assert!(cx.debug_bounds("layer-tab-index-0").is_none());
+}
+
+#[gpui::test]
+fn compact_ribbon_fits_six_tabs_and_reveals_a_tab_selected_by_keyboard(cx: &mut TestAppContext) {
+    let (shell, cx) = mount(cx, "compact");
+    cx.simulate_resize(size(px(640.), px(540.)));
+    cx.run_until_parked();
+    let ribbon = bounds(cx, "layer-ribbon");
+    let inspector = bounds(cx, "inspector-card");
+    let sixth_tab = bounds(cx, "layer-tab-5");
+    assert!(
+        sixth_tab.right() <= ribbon.right() && ribbon.right() <= inspector.left(),
+        "sixth tab {sixth_tab:?}, ribbon {ribbon:?}, inspector {inspector:?}"
+    );
+
+    focus_tab(&shell, cx, 0);
+    cx.simulate_keystrokes("end");
+    cx.run_until_parked();
+    assert_eq!(layer(&shell, cx), 9);
+    let last_tab = bounds(cx, "layer-tab-9");
+    assert_eq!(bounds(cx, "layer-ribbon"), ribbon);
+    assert!(
+        last_tab.left() >= ribbon.left() && last_tab.right() <= ribbon.right(),
+        "last tab {last_tab:?}, ribbon {ribbon:?}"
+    );
+}
+
+#[gpui::test]
+fn changed_layer_keeps_its_tab_width(cx: &mut TestAppContext) {
+    let (shell, cx) = mount(cx, "changed");
+    let tab = bounds(cx, "layer-tab-0");
+    assert!(cx.debug_bounds("layer-tab-changed-0").is_none());
+    dispatch(&shell, cx, Command::Run(CommandId::ClearLayer));
+    assert!(cx.debug_bounds("layer-tab-changed-0").is_some());
+    assert_eq!(bounds(cx, "layer-tab-0").size, tab.size);
+}
+
 /// vitest: components/LayerBar.test.ts "LayerBar > ArrowRight on the current tab selects the next layer"
 #[gpui::test]
 fn arrow_right_selects_the_next_layer(cx: &mut TestAppContext) {

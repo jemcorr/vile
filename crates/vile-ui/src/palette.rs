@@ -43,7 +43,8 @@ use crate::theme::ActiveTheme;
 /// Palette width.
 pub const PALETTE_WIDTH: gpui::Pixels = px(560.);
 const ROW_HEIGHT: gpui::Pixels = px(30.);
-const VISIBLE_ROWS: f32 = 8.;
+// Reserve the input, footer, gaps, and padding within the palette's 70% height limit.
+const PALETTE_CHROME: f32 = 96.;
 
 /// Validates and normalises argument text. `Ok` carries the value passed to `run`; `Err`
 /// carries the message shown inline.
@@ -480,7 +481,7 @@ impl Focusable for Palette {
 }
 
 impl Render for Palette {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (muted, danger, border) = {
             let c = &cx.theme().colors;
             (c.text_muted, c.danger, c.border)
@@ -537,8 +538,21 @@ impl Render for Palette {
                     .child(self.texts.empty.clone()),
             )
         } else {
-            let rows = (self.items.borrow().len() as f32).min(VISIBLE_ROWS);
-            root.child(div().h(ROW_HEIGHT * rows).child(self.list.clone()))
+            let notice_height = if self.notice.is_some() {
+                f32::from(ROW_HEIGHT)
+            } else {
+                0.
+            };
+            let available =
+                f32::from(window.viewport_size().height) * 0.7 - PALETTE_CHROME - notice_height;
+            let visible = (available / f32::from(ROW_HEIGHT)).floor().max(1.);
+            let rows = (self.items.borrow().len() as f32).min(visible);
+            root.child(
+                div()
+                    .debug_selector(|| "palette-rows".into())
+                    .h(ROW_HEIGHT * rows)
+                    .child(self.list.clone()),
+            )
         };
         root.child(
             div()
@@ -567,8 +581,8 @@ pub fn open_palette(
 ) -> (OverlayId, Entity<Palette>) {
     let palette = cx.new(|cx| Palette::new(provider, texts, window, cx));
     let view = palette.clone();
-    let spec = OverlaySpec::dialog(move |_, _| view.clone().into_any_element())
-        .width(PALETTE_WIDTH + px(24.));
+    let spec =
+        OverlaySpec::dialog(move |_, _| view.clone().into_any_element()).width(PALETTE_WIDTH);
     let id = stack.push(spec, window, cx);
     let handle = palette.read(cx).input_focus(cx);
     window.focus(&handle, cx);

@@ -16,8 +16,8 @@ use std::rc::Rc;
 use gpui::{
     AnyElement, App, Bounds, Context, Entity, FocusHandle, Focusable, InteractiveElement,
     IntoElement, KeyDownEvent, MouseButton, ParentElement, Pixels, Point, Render, Role,
-    SharedString, Size, StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window,
-    canvas, div, point, prelude::*, px,
+    ScrollHandle, SharedString, Size, StatefulInteractiveElement, Styled, Subscription, WeakEntity,
+    Window, canvas, div, point, prelude::*, px,
 };
 use vile_app_core::app::{AppModel, Command, KeyTarget, MenuKind};
 use vile_app_core::focus::{NavKey, Orientation, RegionId, Roving1D};
@@ -108,6 +108,8 @@ pub struct LayerBar {
     focus: FocusHandle,
     handles: Vec<FocusHandle>,
     tab_bounds: Rc<RefCell<Vec<Bounds<Pixels>>>>,
+    scroll: ScrollHandle,
+    active_layer: Option<usize>,
 }
 
 impl LayerBar {
@@ -129,6 +131,8 @@ impl LayerBar {
             focus,
             handles: Vec::new(),
             tab_bounds: Rc::default(),
+            scroll: ScrollHandle::new(),
+            active_layer: None,
         }
     }
 
@@ -197,6 +201,11 @@ impl Render for LayerBar {
         let theme = cx.theme().clone();
         let (c, m) = (&theme.colors, &theme.metrics);
         let viewport_w = f32::from(window.viewport_size().width);
+        let gap = if viewport_w <= 1100.0 {
+            m.space_3
+        } else {
+            m.space_4
+        };
         let (count, current, tabs, title, right_clear) = {
             let model = &self.state.read(cx).model;
             let view = model.view();
@@ -222,9 +231,12 @@ impl Render for LayerBar {
                 && model.ui.side_visible
                 && !model.settings.inspector_collapsed;
             let right_clear = if inspector_open {
-                super::inspector::side_width(model.settings.panel_side, viewport_w) + 24.0
+                px(super::inspector::side_width(
+                    model.settings.panel_side,
+                    viewport_w,
+                )) - gap
             } else {
-                0.0
+                px(0.)
             };
             (count, current, tabs, title, right_clear)
         };
@@ -238,6 +250,13 @@ impl Render for LayerBar {
         for (i, h) in self.handles.iter().enumerate() {
             let _ = h.clone().tab_stop(i == current);
         }
+        let active_layer = (current < count).then_some(current);
+        if self.active_layer != active_layer {
+            if let Some(layer) = active_layer {
+                self.scroll.scroll_to_item(layer);
+            }
+            self.active_layer = active_layer;
+        }
         if let Some(h) = self.handles.get(current)
             && !self.focus.contains_focused(window, cx)
         {
@@ -250,6 +269,9 @@ impl Render for LayerBar {
             .enumerate()
             .map(|(i, (name, tip, changed))| {
                 let active = i == current;
+                let index = i.to_string();
+                let show_index =
+                    viewport_w > 1200.0 && i < 10 && name != index && name != format!("L{i}");
                 let bounds = self.tab_bounds.clone();
                 let rec = Rc::new(Cell::new(Bounds::default()));
                 let (click, menu, keys, actions) =
@@ -260,13 +282,14 @@ impl Render for LayerBar {
                     .role(Role::Tab)
                     .aria_label(SharedString::from(name.clone()))
                     .aria_selected(active)
+                    .when(changed, |tab| tab.aria_description("Changed"))
                     .track_focus(&self.handles[i])
                     .relative()
                     .flex()
                     .flex_none()
                     .items_center()
                     .min_h(px(31.))
-                    .px(m.space_2)
+                    .px(if viewport_w < 760. { px(5.) } else { m.space_2 })
                     .py(m.space_1)
                     .rounded(m.radius_control)
                     .text_size(px(11.))
@@ -311,10 +334,18 @@ impl Render for LayerBar {
                         }
                         _ => cx.propagate(),
                     })
-                    .child(name)
+                    .child(
+                        div()
+                            .debug_selector({
+                                let name = name.clone();
+                                move || format!("layer-tab-label-{i}-{name}")
+                            })
+                            .child(name),
+                    )
                     .when(changed, |d| {
                         d.child(
                             div()
+                                .debug_selector(move || format!("layer-tab-changed-{i}"))
                                 .absolute()
                                 .top(px(4.))
                                 .right(px(4.))
@@ -323,17 +354,17 @@ impl Render for LayerBar {
                                 .bg(c.changed_marker),
                         )
                     })
-                    .child(
-                        div()
-                            .ml(px(6.))
-                            .text_size(px(9.))
-                            .opacity(0.65)
-                            .child(if i < 10 {
-                                SharedString::from(i.to_string())
-                            } else {
-                                SharedString::default()
-                            }),
-                    )
+                    .when(show_index, |d| {
+                        d.child(
+                            div()
+                                .debug_selector(move || format!("layer-tab-index-{i}"))
+                                .ml(px(6.))
+                                .text_size(px(9.))
+                                .text_color(c.text_muted)
+                                .opacity(0.65)
+                                .child(index),
+                        )
+                    })
                     .child(
                         canvas(
                             {
@@ -374,7 +405,7 @@ impl Render for LayerBar {
         };
         let heading = div()
             .flex_1()
-            .min_w_0()
+            .min_w(px(100.))
             .child(
                 div()
                     .text_size(m.font_size_xxs)
@@ -386,17 +417,19 @@ impl Render for LayerBar {
                 div()
                     .flex()
                     .items_center()
-                    .gap(m.space_2)
+                    .gap(if viewport_w < 760. { px(2.) } else { m.space_2 })
                     .child(
                         div()
                             .debug_selector(|| "layer-title".into())
-                            .text_size(px(20.))
+                            .min_w_0()
+                            .truncate()
+                            .text_size(if viewport_w < 760. { px(18.) } else { px(20.) })
                             .line_height(px(24.))
                             .font_weight(gpui::FontWeight(550.))
                             .text_color(c.text)
                             .child(title),
                     )
-                    .child(div().text_color(c.text_muted).child(rename)),
+                    .child(div().flex_none().text_color(c.text_muted).child(rename)),
             );
         let chrome = self.chrome.clone();
         let ribbon = div()
@@ -407,16 +440,11 @@ impl Render for LayerBar {
             .role(Role::TabList)
             .aria_label("Layers")
             .relative()
-            .flex()
-            .gap(m.space_1)
-            .p(m.space_1)
             .min_w_0()
             .rounded(px(9.))
             .border_1()
             .border_color(c.border)
             .bg(c.surface_sunken)
-            .overflow_x_scroll()
-            .children(items)
             .child(
                 canvas(
                     move |bounds, _, _| chrome.ribbon.set(bounds),
@@ -424,18 +452,24 @@ impl Render for LayerBar {
                 )
                 .absolute()
                 .size_full(),
+            )
+            .child(
+                div()
+                    .id("layer-ribbon-scroll")
+                    .flex()
+                    .gap(m.space_1)
+                    .p(m.space_1)
+                    .overflow_x_scroll()
+                    .track_scroll(&self.scroll)
+                    .children(items),
             );
-        let right_spacer = if right_clear > 0.0 {
-            div().flex_1().min_w(px(right_clear))
-        } else {
-            div().flex_1().min_w_0()
-        };
+        let right_spacer = div().flex_1().min_w(right_clear);
         div()
             .id("layer-bar")
             .flex()
             .flex_row()
             .items_center()
-            .gap(m.space_4)
+            .gap(gap)
             .child(heading)
             .child(ribbon)
             .child(right_spacer)
@@ -598,7 +632,7 @@ impl LayerOverlays {
             move |_: &mut Window, cx: &mut App| dialog(kind, index, &input, &shell, cx)
         };
         let spec = OverlaySpec::dialog(content)
-            .width(DIALOG_WIDTH)
+            .width(px(320.))
             .close_on_scrim(true)
             .fallback_focus(fallback.clone())
             .on_close(close_hook(

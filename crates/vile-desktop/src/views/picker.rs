@@ -500,9 +500,14 @@ impl Render for PickerView {
             return div().into_any_element();
         }
         let bar_b = self.bar_bounds.get();
-        self.chrome
-            .picker_bar
-            .set((bar_b.size.width > px(0.) && bar_b.size.height > px(0.)).then_some(bar_b));
+        let bar_bounds = (bar_b.size.width > px(0.) && bar_b.size.height > px(0.)).then_some(bar_b);
+        let previous = self.chrome.picker_bar.replace(bar_bounds);
+        if previous.map(|b| b.size.height) != bar_bounds.map(|b| b.size.height)
+            && let Some(shell) = self.shell.upgrade()
+        {
+            let board = shell.read(cx).board.clone();
+            window.defer(cx, move |_, cx| board.update(cx, |_, cx| cx.notify()));
+        }
         if self.ps.open {
             let pop_b = self.popup_bounds.get();
             self.chrome
@@ -515,6 +520,11 @@ impl Render for PickerView {
         let (c, m) = (&theme.colors, &theme.metrics);
         let host = self.host.get();
         let host_w: f32 = host.size.width.into();
+        let host_side = if window.viewport_size().width < px(900.) {
+            18.
+        } else {
+            HOST_SIDE
+        };
         let popup_w = if host_w > 0. {
             (host_w - 2. * MARGIN).clamp(1., POPUP_W)
         } else {
@@ -529,6 +539,7 @@ impl Render for PickerView {
         let anchor = self.ps.anchor.clone();
         let mut bar = div()
             .id("picker-bar")
+            .debug_selector(|| "picker-bar".into())
             .track_focus(&self.region_focus)
             .role(Role::Group)
             .aria_label(CATEGORY_BAR_LABEL)
@@ -536,6 +547,9 @@ impl Render for PickerView {
             .relative()
             .flex()
             .flex_row()
+            .flex_wrap()
+            .min_w_0()
+            .max_w_full()
             .items_center()
             .gap(m.space_1)
             .p(m.space_1)
@@ -685,8 +699,8 @@ impl Render for PickerView {
             .child(
                 div()
                     .absolute()
-                    .left(px(HOST_SIDE))
-                    .right(px(HOST_SIDE))
+                    .left(px(host_side))
+                    .right(px(host_side))
                     .bottom(px(HOST_BOTTOM))
                     .flex()
                     .justify_center()

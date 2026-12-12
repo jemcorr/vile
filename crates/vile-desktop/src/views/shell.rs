@@ -714,6 +714,7 @@ impl Render for Shell {
             )
         };
         let viewport_w = f32::from(window.viewport_size().width);
+        let compact = viewport_w > 0.0 && viewport_w < 900.0;
         let toolbar = div()
             .track_focus(&self.toolbar_focus)
             .child(toolbar::render(&state, viewport_w, cx));
@@ -729,6 +730,8 @@ impl Render for Shell {
                 .aria_label("Workspace panels")
                 .flex()
                 .items_center()
+                .max_w_full()
+                .flex_wrap()
                 .gap(m.space_1)
                 .p(m.space_1)
                 .bg(c.surface_sunken)
@@ -751,7 +754,11 @@ impl Render for Shell {
                         .aria_label(*label)
                         .aria_selected(selected)
                         .track_focus(&handle)
-                        .px(m.space_3)
+                        .px(if viewport_w <= 1100. {
+                            m.space_2
+                        } else {
+                            m.space_3
+                        })
                         .py(m.space_1)
                         .rounded(m.radius_control)
                         .border_1()
@@ -806,7 +813,9 @@ impl Render for Shell {
                 div()
                     .id("board-area")
                     .flex_1()
+                    .min_w_0()
                     .p_4()
+                    .when(compact, |d| d.px(px(28.)).pb(px(10.)))
                     .flex()
                     .flex_col()
                     .child(self.board.clone())
@@ -816,6 +825,7 @@ impl Render for Shell {
                 .id("canvas-context")
                 .flex()
                 .items_center()
+                .when(compact, |d| d.min_h(px(80.)))
                 .px(m.space_5)
                 .py(m.space_3)
                 .border_b_1()
@@ -823,12 +833,14 @@ impl Render for Shell {
                 .child(tabs);
             div()
                 .flex_1()
+                .min_h_0()
                 .flex()
                 .flex_col()
                 .child(context)
                 .child(
                     div()
                         .flex_1()
+                        .min_h_0()
                         .flex()
                         .flex_row()
                         .relative()

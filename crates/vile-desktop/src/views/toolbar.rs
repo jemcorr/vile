@@ -209,7 +209,10 @@ pub fn render(
     cx: &mut Context<Shell>,
 ) -> impl IntoElement + use<> {
     let s = state(&app.read(cx).model);
-    let compact = viewport_w > 0.0 && viewport_w < 900.0;
+    let narrow_header = viewport_w > 0.0 && viewport_w <= 1200.0;
+    let condensed = viewport_w > 0.0 && viewport_w < 900.0;
+    let compact_actions = viewport_w > 0.0 && viewport_w <= 1000.0;
+    let short_labels = viewport_w > 0.0 && viewport_w <= 760.0;
     let c = cx.theme().colors.clone();
     let m = cx.theme().metrics.clone();
     let shell = cx.entity().downgrade();
@@ -244,12 +247,16 @@ pub fn render(
                 .ok();
         }
     });
-    let changes_label = if compact {
+    let changes_label = if short_labels {
         s.total.to_string()
     } else {
         s.count_text.clone()
     };
-    let save_label = if compact { "Save" } else { "Review & save" };
+    let save_label = if short_labels {
+        "Save"
+    } else {
+        "Review & save"
+    };
     let mut header = div()
         .id("toolbar")
         .role(Role::Toolbar)
@@ -259,7 +266,7 @@ pub fn render(
         .items_center()
         .h(px(60.))
         .gap(m.space_2)
-        .px(if compact { m.space_3 } else { m.space_5 })
+        .px(m.space_5)
         .border_b_1()
         .border_color(c.border)
         .bg(c.surface_raised)
@@ -268,7 +275,8 @@ pub fn render(
                 .flex()
                 .flex_row()
                 .items_baseline()
-                .mr(if compact { px(8.) } else { px(20.) })
+                .flex_none()
+                .mr(if narrow_header { m.space_3 } else { px(20.) })
                 .text_size(px(25.))
                 .font_weight(gpui::FontWeight::BOLD)
                 .child(div().text_color(c.text).child("vile"))
@@ -277,24 +285,31 @@ pub fn render(
         .child(
             div()
                 .id("document-title")
+                .min_w_0()
                 .flex()
                 .flex_row()
                 .items_baseline()
                 .gap(px(0.))
-                .when_some(s.keyboard_title.clone(), |d, t| d.tooltip(Tooltip::text(t)))
+                .tooltip(Tooltip::text(
+                    s.keyboard_title
+                        .clone()
+                        .unwrap_or_else(|| s.file_name.clone()),
+                ))
                 .child(
                     div()
                         .self_center()
+                        .flex_none()
                         .mr(px(8.))
                         .child(IconElement::new(Icon::File).color(c.text_muted)),
                 )
                 .child(
                     div()
-                        .text_size(px(13.))
+                        .min_w_0()
+                        .text_size(if condensed { px(12.) } else { px(13.) })
                         .font_weight(gpui::FontWeight(550.))
                         .child(Label::new(s.file_name.clone())),
                 )
-                .when(!compact, |d| {
+                .when(!narrow_header, |d| {
                     d.child(
                         div()
                             .ml(px(7.))
@@ -309,9 +324,10 @@ pub fn render(
                 .flex()
                 .flex_row()
                 .items_center()
+                .flex_none()
                 .gap(m.space_1)
-                .ml(if compact { px(8.) } else { px(18.) })
-                .pl(if compact { px(8.) } else { px(16.) })
+                .ml(if narrow_header { m.space_2 } else { px(18.) })
+                .pl(m.space_4)
                 .border_l_1()
                 .border_color(c.border_strong)
                 .child(
@@ -329,38 +345,51 @@ pub fn render(
         );
     if let (Some(idx), Some(on_draft)) = (s.macro_draft, jump_draft) {
         header = header.child(
-            div().debug_selector(|| "macro-draft-pill".into()).child(
-                Button::new("macro-draft-pill", format!("Macro draft M{idx}"))
+            div()
+                .flex_none()
+                .debug_selector(|| "macro-draft-pill".into())
+                .child(
+                    Button::new(
+                        "macro-draft-pill",
+                        if short_labels {
+                            format!("Draft M{idx}")
+                        } else {
+                            format!("Macro draft M{idx}")
+                        },
+                    )
                     .variant(ButtonVariant::Secondary)
                     .tooltip(format!("Open macro M{idx} to apply or discard the draft"))
                     .on_click(on_draft),
-            ),
+                ),
         );
     }
-    let commands_btn = Button::new("commands", "Commands")
-        .variant(ButtonVariant::Ghost)
-        .leading_icon(Icon::Command)
-        .on_click(palette);
-    let commands_btn = if compact {
-        commands_btn
+    let commands_btn = if compact_actions {
+        Button::icon("commands", Icon::Command, "Commands").tooltip(format!(
+            "Commands · {}",
+            format_shortcut(CommandId::Palette, PLATFORM)
+        ))
     } else {
-        commands_btn.key_hint(
-            div()
-                .px(px(6.))
-                .py(px(1.))
-                .rounded(px(4.))
-                .bg(c.control)
-                .text_size(px(10.))
-                .text_color(c.text_muted)
-                .child(format_shortcut(CommandId::Palette, PLATFORM)),
-        )
-    };
+        Button::new("commands", "Commands")
+            .variant(ButtonVariant::Ghost)
+            .leading_icon(Icon::Command)
+            .key_hint(
+                div()
+                    .px(px(6.))
+                    .py(px(1.))
+                    .rounded(px(4.))
+                    .bg(c.control)
+                    .text_size(px(10.))
+                    .text_color(c.text_muted)
+                    .child(format_shortcut(CommandId::Palette, PLATFORM)),
+            )
+    }
+    .on_click(palette);
     let save_btn = Button::new("save", save_label)
         .variant(ButtonVariant::Primary)
         .tooltip(s.save.tooltip.clone())
         .disabled_when(!s.save.enabled(), s.save.reason.clone())
         .on_click(run(CommandId::Save, cx));
-    let save_btn = if compact {
+    let save_btn = if compact_actions {
         save_btn
     } else {
         save_btn.key_hint(
@@ -370,24 +399,26 @@ pub fn render(
                 .child(format_shortcut(CommandId::Save, PLATFORM)),
         )
     };
-    let mut tail = header
+    let tail = header
         .child(
             div()
                 .id("toolbar-spacer")
                 .debug_selector(|| "toolbar-spacer".into())
                 .flex_1()
+                .min_w_0()
                 .h_full(),
         )
-        .child(commands_btn);
-    if s.has_board {
+        .child(div().flex_none().child(commands_btn));
+    let tail = {
         let keyboard_active = s.board_view == BoardView::Keyboard;
         let matrix_active = s.board_view == BoardView::Matrix;
-        tail = tail.child(
+        tail.child(
             div()
                 .id("board-view-toggle")
                 .debug_selector(|| "board-view-toggle".into())
                 .role(Role::Group)
                 .aria_label("Board view")
+                .flex_none()
                 .flex()
                 .flex_row()
                 .items_center()
@@ -419,18 +450,23 @@ pub fn render(
                             .on_click(run(CommandId::ViewMatrix, cx)),
                     ),
                 ),
-        );
-    }
-    tail.child(
-        Button::icon("theme", s.theme_icon, s.theme_label.clone())
-            .tooltip(s.theme_label.clone())
-            .on_click(run(s.theme_next, cx)),
-    )
+        )
+    };
+    tail.when(!condensed, |d| {
+        d.child(
+            div().flex_none().child(
+                Button::icon("theme", s.theme_icon, s.theme_label.clone())
+                    .tooltip(s.theme_label.clone())
+                    .on_click(run(s.theme_next, cx)),
+            ),
+        )
+    })
     .child(
         div()
             .id("changes")
             .role(Role::Button)
             .aria_label(s.count_text.clone())
+            .flex_none()
             .flex()
             .flex_row()
             .items_center()
@@ -467,5 +503,10 @@ pub fn render(
             )
             .child(Label::new(changes_label)),
     )
-    .child(div().debug_selector(|| "save".into()).child(save_btn))
+    .child(
+        div()
+            .flex_none()
+            .debug_selector(|| "save".into())
+            .child(save_btn),
+    )
 }

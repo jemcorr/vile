@@ -7,7 +7,7 @@ use gpui::{Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext, px
 use vile_app_core::app::{AppModel, Command};
 use vile_app_core::geometry::empty_matrix_cells;
 use vile_app_core::registry::CommandId;
-use vile_app_core::settings::{self, BoardView, Settings};
+use vile_app_core::settings::{self, BoardView, BoardZoom, Settings};
 use vile_desktop::menus;
 use vile_desktop::startup::PLATFORM;
 use vile_desktop::views::{Shell, board::paint, toolbar};
@@ -39,7 +39,19 @@ fn mount_size<'a>(
     width: f32,
     height: f32,
 ) -> (Entity<Shell>, &'a mut VisualTestContext) {
-    let path = write_layout_copy(tag, with_encoder);
+    let mut session = Session::new();
+    session
+        .open_path(&write_layout_copy(tag, with_encoder))
+        .unwrap();
+    mount_session(cx, session, width, height)
+}
+
+fn mount_session(
+    cx: &mut TestAppContext,
+    session: Session,
+    width: f32,
+    height: f32,
+) -> (Entity<Shell>, &mut VisualTestContext) {
     cx.update(|cx| {
         vile_ui::text_input::bind_keys(cx);
         let (light, dark) = vile_desktop::theme::themes();
@@ -49,8 +61,6 @@ fn mount_size<'a>(
         cx.bind_keys(b);
     });
     let (shell, vcx) = cx.add_window_view(move |window, cx| {
-        let mut session = Session::new();
-        session.open_path(&path).unwrap();
         let model = AppModel::with_session(session, PLATFORM, Settings::default());
         Shell::new(model, window, cx)
     });
@@ -245,6 +255,132 @@ fn compact_toolbar_and_stacked_workspaces_trigger_below_breakpoints(cx: &mut Tes
         cx.run_until_parked();
         assert!(cx.debug_bounds("feature-workspace-stacked").is_some());
     }
+}
+
+#[gpui::test]
+fn palette_fits_fourteen_rows_and_adapts_to_a_shorter_window(cx: &mut TestAppContext) {
+    let (shell, cx) = mount_size(cx, "palette-height", false, 1100., 760.);
+    shell.update_in(cx, |s, window, cx| {
+        s.dispatch(Command::Menu(CommandId::Palette), window, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        cx.debug_bounds("palette-rows").unwrap().size.height,
+        px(14. * 30.)
+    );
+    cx.simulate_resize(gpui::size(px(640.), px(540.)));
+    cx.run_until_parked();
+    assert_eq!(
+        cx.debug_bounds("palette-rows").unwrap().size.height,
+        px(9. * 30.)
+    );
+    let dialog = cx.debug_bounds("overlay-panel").unwrap();
+    assert!(dialog.top() >= px(0.) && dialog.bottom() <= px(540.));
+}
+
+#[gpui::test]
+fn minimum_viewport_keeps_the_stacked_override_fields_visible(cx: &mut TestAppContext) {
+    let (shell, cx) = mount_size(cx, "compact-overrides", false, 640., 540.);
+    shell.update_in(cx, |s, window, cx| {
+        s.dispatch(Command::Run(CommandId::PanelKeyOverrides), window, cx);
+    });
+    cx.run_until_parked();
+    let body = cx.debug_bounds("feature-workspace-stacked").unwrap();
+    for selector in [
+        "field-key_override[0].trigger",
+        "field-key_override[0].replacement",
+    ] {
+        let field = cx.debug_bounds(selector).unwrap();
+        assert!(
+            field.top() >= body.top()
+                && field.bottom() <= body.bottom()
+                && field.bottom() <= px(540.),
+            "{selector} at {field:?} must fit inside {body:?}"
+        );
+    }
+}
+
+#[gpui::test]
+fn minimum_viewport_fits_board_and_keeps_controls_in_view(cx: &mut TestAppContext) {
+    // The file alone has the tall matrix fallback. Use the physical split board for Fit.
+    let mut backend = vile_apply::backend::sim(&vile_desktop::backend::default_sim_spec()).unwrap();
+    let path = backend.list().unwrap()[0].path.clone();
+    let read =
+        vile_device::worker::read_selected(backend.as_mut(), &path, Default::default()).unwrap();
+    let mut session = Session::new();
+    session.open_device_read(read).unwrap();
+    let (shell, cx) = mount_session(cx, session, 640., 540.);
+    let visible = |cx: &mut VisualTestContext, selector: &'static str| {
+        let bounds = cx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("{selector} missing"));
+        assert!(bounds.size.width > px(0.) && bounds.size.height > px(0.));
+        assert!(
+            bounds.origin.x >= px(0.)
+                && bounds.origin.y >= px(0.)
+                && bounds.right() <= px(640.)
+                && bounds.bottom() <= px(540.),
+            "{selector} lies outside the viewport: {bounds:?}"
+        );
+        bounds
+    };
+    let canvas = visible(cx, "board-canvas");
+    let picker = visible(cx, "picker-bar");
+    let zoom = visible(cx, "zoom-controls");
+    assert!(picker.bottom() <= zoom.origin.y);
+    for selector in [
+        "save",
+        "board-view-keyboard",
+        "board-view-matrix",
+        "zoom-out",
+        "zoom-level",
+        "zoom-in",
+        "workspace-key-overrides",
+    ] {
+        visible(cx, selector);
+    }
+    let basic = visible(cx, "picker-cat-Basic");
+    for selector in [
+        "picker-cat-Symbols",
+        "picker-cat-Numbers and F-keys",
+        "picker-cat-Modifiers",
+        "picker-cat-Layers",
+        "picker-cat-Mouse",
+        "picker-cat-Media",
+        "picker-cat-Macros",
+        "picker-cat-Quantum",
+    ] {
+        visible(cx, selector);
+    }
+    let special = visible(cx, "picker-cat-Special");
+    assert!(special.origin.y > basic.origin.y);
+
+    let (content, transform) = shell.read_with(cx, |shell, cx| {
+        let model = shell.model(cx);
+        assert_eq!(model.settings.board_zoom, BoardZoom::Fit);
+        (
+            paint::content(&paint::board_keys(model)),
+            shell.board.read(cx).view_transform(cx),
+        )
+    });
+    let width = f64::from(f32::from(canvas.size.width));
+    let height = f64::from(f32::from(canvas.size.height));
+    let left = transform.offset.x + content.x * transform.scale;
+    let top = transform.offset.y + content.y * transform.scale;
+    let right = left + content.w * transform.scale;
+    let bottom = top + content.h * transform.scale;
+    assert!(left >= -0.01 && right <= width + 0.01);
+    assert!(top >= -0.01 && bottom <= height + 0.01);
+    assert!(
+        right - left >= width * 0.9,
+        "board should fill the available width"
+    );
+
+    let overrides = visible(cx, "workspace-key-overrides");
+    cx.simulate_click(overrides.center(), Modifiers::default());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("feature-workspace-stacked").is_some());
+    visible(cx, "save");
 }
 
 #[test]
