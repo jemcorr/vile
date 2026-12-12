@@ -1,6 +1,6 @@
 //! Review screenshots of the shell. Not pixel asserts. Run with
 //! `cargo test -p vile-desktop --test visual -- --ignored`.
-//! PNGs go to `target/visual/vile-desktop/shell-<theme>.png` in the workspace root.
+//! PNGs go to `target/visual/vile-desktop/` in the workspace root.
 //!
 //! `VisualTestAppContext` needs the process main thread on macOS and libtest runs tests on
 //! spawned threads, so this runs `vile-app --screenshots <dir>` (feature `screenshots`).
@@ -56,6 +56,24 @@ fn render_shell_screenshots() {
         "board-matrix-dark.png",
         "workspace-compact-dark.png",
         "board-knobs-dark.png",
+        "empty.png",
+        "combos-clean.png",
+        "changes-clean.png",
+        "tap-dance.png",
+        "alt-repeat.png",
+        "small-board.png",
+        "small-overrides.png",
+        "palette.png",
+        "layer-menu.png",
+        "choose-layer.png",
+        "rename.png",
+        "key-menu.png",
+        "trigger.png",
+        "unsaved.png",
+        "journals.png",
+        "keyboard-open.png",
+        "keyboard-compare.png",
+        "keyboard-write.png",
     ] {
         let path = dir.join(name);
         let len = std::fs::metadata(&path)

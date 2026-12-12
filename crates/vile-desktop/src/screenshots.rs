@@ -1,14 +1,11 @@
-//! `vile-app --screenshots <dir>`: renders the shell offscreen with `tests/fixtures/corne.vil`
-//! open, in light and dark at 1100×760, and writes `shell-<theme>.png`; then the most rotated
-//! simulator profile (`board-rotated.png`) and corne with three keys selected
-//! (`board-selected.png`), both dark. Review aid, not a
-//! pixel test. Must run on the process main thread (macOS platform), hence a binary flag.
+//! `vile-app --screenshots <dir>` renders offscreen review screenshots on the macOS main thread.
+//! The gallery uses `tests/fixtures/corne.vil` and simulated keyboards.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use gpui::{AnyWindowHandle, AppContext as _, VisualTestAppContext, px, size};
-use vile_app_core::app::AppModel;
+use gpui::{AnyWindowHandle, AppContext as _, Context, VisualTestAppContext, Window, px, size};
+use vile_app_core::app::{AppModel, Command};
 use vile_app_core::settings::Settings;
 use vile_session::Session;
 use vile_ui::controls::Assets;
@@ -83,6 +80,17 @@ fn shoot(cx: &mut VisualTestAppContext, model: AppModel, path: &Path) {
 }
 
 fn shoot_sized(cx: &mut VisualTestAppContext, model: AppModel, path: &Path, w: f32, h: f32) {
+    shoot_with_setup(cx, model, path, (w, h), 1, |_, _, _| {});
+}
+
+fn shoot_with_setup(
+    cx: &mut VisualTestAppContext,
+    model: AppModel,
+    path: &Path,
+    (w, h): (f32, f32),
+    layout_frames: usize,
+    setup: impl FnOnce(&mut Shell, &mut Window, &mut Context<Shell>),
+) {
     let window = cx
         .open_offscreen_window(size(px(w), px(h)), |window, cx| {
             cx.new(|cx| Shell::new(model, window, cx))
@@ -90,7 +98,15 @@ fn shoot_sized(cx: &mut VisualTestAppContext, model: AppModel, path: &Path, w: f
         .expect("open window");
     let any: AnyWindowHandle = window.into();
     cx.run_until_parked();
-    cx.capture_screenshot(any).expect("layout capture");
+    let shell = window.root(cx).expect("shell");
+    cx.update_window(any, |_, window, cx| {
+        shell.update(cx, |shell, cx| setup(shell, window, cx));
+    })
+    .expect("set up scene");
+    for _ in 0..layout_frames {
+        cx.run_until_parked();
+        cx.capture_screenshot(any).expect("layout capture");
+    }
     cx.run_until_parked();
     cx.capture_screenshot(any)
         .expect("capture")
@@ -164,6 +180,107 @@ pub fn write(dir: &Path) {
         layer_bar_model(),
         &dir.join("layer-bar-rename.png"),
     );
+    parity_shots(&mut cx, dir);
+}
+
+/// Captures empty, compact, menu, and dialog states through the shell's command path.
+fn parity_shots(cx: &mut VisualTestAppContext, dir: &Path) {
+    use crate::views::journals_sheet::JournalBackend;
+    use vile_app_core::journals::JournalDto;
+    use vile_app_core::registry::CommandId::{
+        CleanJournals, CompareKeyboard, MoveLayer, OpenKeyboard, Palette, PanelAltRepeat,
+        PanelCombos, PanelKeyOverrides, PanelTapDances, RenameLayer, WriteKeyboard,
+    };
+
+    struct EmptyJournals;
+
+    impl JournalBackend for EmptyJournals {
+        fn list(&self) -> Result<Vec<JournalDto>, String> {
+            Ok(Vec::new())
+        }
+
+        fn trash(&self, _: &[String]) -> Result<usize, String> {
+            Ok(0)
+        }
+    }
+
+    let key_id = model().view().expect("Corne view").layers[0][12].id.clone();
+    for (name, commands, w, h) in [
+        ("empty", vec![], 1100., 760.),
+        ("combos-clean", vec![Command::Run(PanelCombos)], 1100., 760.),
+        ("changes-clean", vec![Command::OpenChanges], 1100., 760.),
+        ("tap-dance", vec![Command::Run(PanelTapDances)], 1100., 760.),
+        (
+            "alt-repeat",
+            vec![Command::Run(PanelAltRepeat)],
+            1100.,
+            760.,
+        ),
+        ("small-board", vec![], 640., 540.),
+        (
+            "small-overrides",
+            vec![Command::Run(PanelKeyOverrides)],
+            640.,
+            540.,
+        ),
+        ("palette", vec![Command::Menu(Palette)], 1100., 760.),
+        ("layer-menu", vec![Command::LayerMenu(1)], 1100., 760.),
+        ("choose-layer", vec![Command::Run(MoveLayer)], 1100., 760.),
+        ("rename", vec![Command::Run(RenameLayer)], 1100., 760.),
+        ("key-menu", vec![Command::MenuKey(key_id)], 1100., 760.),
+        ("trigger", vec![Command::ToggleTriggers(4)], 1100., 760.),
+        (
+            "unsaved",
+            vec![
+                Command::OpenRename {
+                    kind: "layer",
+                    index: 1,
+                },
+                Command::RenameSubmit("Admin".into()),
+                Command::RequestClose,
+            ],
+            1100.,
+            760.,
+        ),
+        ("journals", vec![Command::Run(CleanJournals)], 1100., 760.),
+        (
+            "keyboard-open",
+            vec![Command::Run(OpenKeyboard)],
+            1100.,
+            760.,
+        ),
+        (
+            "keyboard-compare",
+            vec![Command::Run(CompareKeyboard)],
+            1100.,
+            760.,
+        ),
+        (
+            "keyboard-write",
+            vec![Command::Run(WriteKeyboard)],
+            1100.,
+            760.,
+        ),
+    ] {
+        let scene = if name == "empty" {
+            AppModel::new(PLATFORM, Settings::default())
+        } else {
+            model()
+        };
+        shoot_with_setup(
+            cx,
+            scene,
+            &dir.join(format!("{name}.png")),
+            (w, h),
+            3,
+            |shell, window, cx| {
+                shell.journals.backend = Some(Arc::new(EmptyJournals));
+                for command in commands {
+                    shell.dispatch(command, window, cx);
+                }
+            },
+        );
+    }
 }
 
 /// A model with one mod-tap key selected (`MT(MOD_LSFT, KC_A)`), for the inspector card.
