@@ -13,6 +13,7 @@ use gpui::{
     ParentElement, Render, Role, StatefulInteractiveElement, Styled, Toggled, WeakEntity, Window,
     div, prelude::*, px,
 };
+use jiff::{Timestamp, tz::TimeZone};
 use vile_app_core::app::Command;
 use vile_app_core::journals::{JournalDto, list_journals, trash_journals};
 use vile_ui::controls::{Button, ButtonVariant};
@@ -84,26 +85,22 @@ pub fn format_count(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
-/// Deterministic UTC timestamp (`YYYY-MM-DD HH:MM`) from Unix milliseconds.
+/// Formats Unix milliseconds in the system time zone, including the numeric offset.
 pub fn format_when(created_ms: u64) -> String {
-    let total_secs = created_ms / 1000;
-    let days = (total_secs / 86_400) as i64;
-    let secs_of_day = total_secs % 86_400;
-    let hour = secs_of_day / 3600;
-    let min = (secs_of_day % 3600) / 60;
+    format_when_in_zone(created_ms, TimeZone::system())
+}
 
-    // Civil date from days since 1970-01-01 (Howard Hinnant's algorithm).
-    let z = days + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = (z - era * 146_097) as u64;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let y = yoe as i64 + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = if m <= 2 { y + 1 } else { y };
-    format!("{year:04}-{m:02}-{d:02} {hour:02}:{min:02}")
+fn format_when_in_zone(created_ms: u64, zone: TimeZone) -> String {
+    let timestamp = i64::try_from(created_ms)
+        .ok()
+        .and_then(|ms| Timestamp::from_millisecond(ms).ok());
+    match timestamp {
+        Some(timestamp) => timestamp
+            .to_zoned(zone)
+            .strftime("%Y-%m-%d %H:%M:%S %:z")
+            .to_string(),
+        None => "Unknown date".to_string(),
+    }
 }
 
 /// Finished journals strictly older than [`OLD_DAYS`] days (`selectOld` in `JournalsSheet.svelte`).
@@ -664,13 +661,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn formats_sizes_counts_and_timestamps() {
+    fn formats_sizes_and_counts() {
         assert_eq!(format_size(300 * 1024), "300.0 KB");
         assert_eq!(format_size(3 * 1024 * 1024), "3.0 MB");
         assert_eq!(format_count(1, "change", "changes"), "1 change");
         assert_eq!(format_count(2, "change", "changes"), "2 changes");
-        assert_eq!(format_when(0), "1970-01-01 00:00");
         assert_eq!(trash_report(1), "Moved 1 journal to the Trash");
         assert_eq!(trash_report(3), "Moved 3 journals to the Trash");
+    }
+
+    #[test]
+    fn formats_timestamp_in_local_zone() {
+        let offset = jiff::tz::Offset::from_seconds(-3 * 3600 - 30 * 60).unwrap();
+        let zone = TimeZone::fixed(offset);
+        assert_eq!(
+            format_when_in_zone(12_345, zone),
+            "1969-12-31 20:30:12 -03:30"
+        );
+    }
+
+    #[test]
+    fn handles_out_of_range_timestamps() {
+        assert_eq!(format_when(u64::MAX), "Unknown date");
+        assert_eq!(format_when(i64::MAX as u64), "Unknown date");
     }
 }

@@ -6319,6 +6319,7 @@ dependencies = [
  "futures",
  "gpui",
  "gpui_platform",
+ "jiff 0.2.38",
  "log",
  "minisign-verify",
  "reqwest",
