@@ -627,8 +627,6 @@ pub struct AppModel {
     pub settings: Settings,
     /// Focus regions.
     pub regions: Regions,
-    /// Picker and inspector state: placeholder until `picker.rs` and `inspector.rs` land.
-    pub picker_state: (),
     platform: String,
     busy: Option<u64>,
     pending: PendingTracker,
@@ -680,7 +678,6 @@ impl AppModel {
             toast_visible: false,
             settings,
             regions: Regions::new(),
-            picker_state: (),
             platform: platform.into(),
             busy: None,
             pending: PendingTracker::default(),
