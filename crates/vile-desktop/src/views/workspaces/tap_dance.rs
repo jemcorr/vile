@@ -4,13 +4,13 @@
 use std::rc::Rc;
 
 use gpui::{
-    App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
-    KeyDownEvent, ParentElement, Render, Styled, Subscription, WeakEntity, Window, div, px,
+    AppContext as _, Context, Entity, FocusHandle, Focusable, FontWeight, InteractiveElement,
+    IntoElement, ParentElement, Render, Role, StatefulInteractiveElement, Styled, Subscription,
+    WeakEntity, Window, div, px,
 };
 use vile_app_core::app::Command;
 use vile_app_core::slots::SlotKind;
 use vile_session::dto::OpDto;
-use vile_ui::controls::{Button, ButtonVariant};
 use vile_ui::text_input::{TextInput, TextInputEvent};
 use vile_ui::theme::ActiveTheme;
 
@@ -20,7 +20,13 @@ use super::mini_board::UsesMiniBoard;
 use super::slot_uses::render_slot_uses;
 use crate::views::{AppState, Shell};
 
-const ACTION_LABELS: [&str; 4] = ["On tap", "On hold", "On double tap", "On tap & hold"];
+const ACTION_LABELS: [&str; 4] = ["Tap", "Hold", "Double tap", "Tap and hold"];
+
+struct TermEdit {
+    index: usize,
+    generation: u64,
+    text: String,
+}
 
 /// Stateful editor for tap-dance slots (`TapDanceEditor.svelte`).
 pub struct TapDanceEditorView {
@@ -28,11 +34,12 @@ pub struct TapDanceEditorView {
     shell: WeakEntity<Shell>,
     uses_board: Entity<UsesMiniBoard>,
     term_input: Entity<TextInput>,
-    _term_sub: Subscription,
+    term_subscriptions: Option<(Subscription, Subscription)>,
     field_focuses: [FocusHandle; 4],
     index: usize,
-    synced: Option<(usize, u64, u16)>,
-    pending_term: Option<String>,
+    synced: Option<(u64, usize, u16)>,
+    pending_term: Option<u16>,
+    term_edit: Option<TermEdit>,
 }
 
 impl TapDanceEditorView {
@@ -40,11 +47,8 @@ impl TapDanceEditorView {
     pub fn new(state: Entity<AppState>, shell: WeakEntity<Shell>, cx: &mut Context<Self>) -> Self {
         let view = state.read(cx).model.view().cloned();
         let uses_board = cx.new(|_| UsesMiniBoard::new(SlotKind::TapDance, 0, view));
-        let term_input = cx.new(|cx| TextInput::new("Tapping term (ms)", cx));
-        let _term_sub = cx.subscribe(&term_input, |_, _, e: &TextInputEvent, cx| {
-            let _ = e;
-            cx.notify();
-        });
+        let term_input =
+            cx.new(|cx| TextInput::new("Tapping term (ms)", cx).label("Tapping term (ms)"));
         let field_focuses = [
             cx.focus_handle(),
             cx.focus_handle(),
@@ -56,11 +60,12 @@ impl TapDanceEditorView {
             shell,
             uses_board,
             term_input,
-            _term_sub,
+            term_subscriptions: None,
             field_focuses,
             index: 0,
             synced: None,
             pending_term: None,
+            term_edit: None,
         };
         editor.sync_from_model(0, cx);
         editor
@@ -74,17 +79,19 @@ impl TapDanceEditorView {
     /// Syncs tapping term and mini board from the active slot.
     pub fn sync_from_model(&mut self, slot: usize, cx: &mut Context<Self>) {
         self.index = slot;
-        let view = self.state.read(cx).model.view().cloned();
-        let rev = view.as_ref().map(|v| v.revision).unwrap_or(0);
+        let model = &self.state.read(cx).model;
+        let generation = model.ui.generation;
+        let view = model.view().cloned();
         let term = view
             .as_ref()
             .and_then(|v| v.tap_dances.iter().find(|t| t.index == slot))
             .map(|t| t.tapping_term)
             .unwrap_or(200);
-        let key = (slot, rev, term);
+        let key = (generation, slot, term);
         if self.synced != Some(key) {
             self.synced = Some(key);
-            self.pending_term = Some(term.to_string());
+            self.pending_term = Some(term);
+            cx.notify();
         }
         self.uses_board
             .update(cx, |u, _| u.sync(SlotKind::TapDance, slot, view));
@@ -92,6 +99,16 @@ impl TapDanceEditorView {
 
     /// Applies the entered tapping term via `OpDto::SetTapDance`.
     pub fn apply_tapping_term(&mut self, raw: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.apply_tapping_term_for(self.index, raw, window, cx);
+    }
+
+    fn apply_tapping_term_for(
+        &mut self,
+        index: usize,
+        raw: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Ok(term) = raw.trim().parse::<u16>() else {
             return;
         };
@@ -100,8 +117,8 @@ impl TapDanceEditorView {
             .read(cx)
             .model
             .view()
-            .and_then(|v| v.tap_dances.iter().find(|t| t.index == self.index).cloned());
-        let Some(td) = td else {
+            .and_then(|v| v.tap_dances.iter().find(|t| t.index == index).cloned());
+        let Some(td) = td.filter(|td| td.tapping_term != term) else {
             return;
         };
         self.shell
@@ -122,13 +139,75 @@ impl TapDanceEditorView {
             })
             .ok();
     }
+
+    fn finish_term_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(edit) = self.term_edit.take() else {
+            return;
+        };
+        // GPUI reports focus loss during drawing. Defer the operation until the editor and
+        // workspace are available for updates.
+        cx.defer_in(window, move |this, window, cx| {
+            if this.state.read(cx).model.ui.generation != edit.generation {
+                return;
+            }
+            this.apply_tapping_term_for(edit.index, &edit.text, window, cx);
+            if this.index == edit.index && this.term_edit.is_none() {
+                let term = this.state.read(cx).model.view().and_then(|view| {
+                    view.tap_dances
+                        .iter()
+                        .find(|t| t.index == edit.index)
+                        .map(|t| t.tapping_term)
+                });
+                this.pending_term = term;
+                cx.notify();
+            }
+        });
+    }
 }
 
 impl Render for TapDanceEditorView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if let Some(term) = self.pending_term.take() {
+        if self.term_subscriptions.is_none() {
+            let focus = self.term_input.focus_handle(cx);
+            let blur = cx.on_blur(&focus, window, Self::finish_term_edit);
+            let input =
+                cx.subscribe_in(
+                    &self.term_input,
+                    window,
+                    |this, _, event, window, cx| match event {
+                        TextInputEvent::Changed(text) => {
+                            this.term_edit = this.synced.map(|(generation, index, _)| TermEdit {
+                                index,
+                                generation,
+                                text: text.clone(),
+                            });
+                        }
+                        TextInputEvent::Submitted(_) => this.finish_term_edit(window, cx),
+                        TextInputEvent::Cancelled => {}
+                    },
+                );
+            self.term_subscriptions = Some((blur, input));
+        }
+        let generation = self.state.read(cx).model.ui.generation;
+        if self
+            .term_edit
+            .as_ref()
+            .is_some_and(|edit| edit.generation != generation)
+        {
+            self.term_edit = None;
+        }
+        if self
+            .term_edit
+            .as_ref()
+            .is_some_and(|edit| edit.index != self.index)
+        {
+            self.finish_term_edit(window, cx);
+        }
+        if let Some(term) = self.pending_term.take()
+            && self.term_edit.is_none()
+        {
             self.term_input
-                .update(cx, |ti, cx| ti.set_text(&term, window, cx));
+                .update(cx, |ti, cx| ti.set_text(&term.to_string(), window, cx));
         }
         let theme = cx.theme().clone();
         let (c, m) = (&theme.colors, &theme.metrics);
@@ -149,51 +228,31 @@ impl Render for TapDanceEditorView {
                 &self.shell,
                 self.field_focuses[slot].clone(),
             );
-            grid = grid.child(render_field(props, window, cx));
-        }
-
-        let term_entity = cx.entity().downgrade();
-        let term_input_for_btn = self.term_input.clone();
-        let term_input_for_enter = self.term_input.clone();
-        let term_row = div()
-            .flex()
-            .flex_row()
-            .items_end()
-            .gap(m.space_2)
-            .on_key_down(cx.listener(move |this, e: &KeyDownEvent, w, cx| {
-                if e.keystroke.key == "enter" {
-                    let val = term_input_for_enter.read(cx).text().to_string();
-                    this.apply_tapping_term(&val, w, cx);
-                }
-            }))
-            .child(
+            grid = grid.child(
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(4.))
-                    .child(
-                        div()
-                            .text_size(m.font_size_xs)
-                            .font_weight(gpui::FontWeight::MEDIUM)
-                            .text_color(c.text_muted)
-                            .child("Tapping term (ms)"),
-                    )
-                    .child(div().w(px(140.)).child(self.term_input.clone())),
-            )
+                    .items_center()
+                    .w(px(60.))
+                    .flex_none()
+                    .child(render_field(props, window, cx)),
+            );
+        }
+
+        let term_row = div()
+            .flex()
+            .items_center()
+            .gap(m.space_2)
+            .text_size(m.font_size_md)
+            .text_color(c.text_muted)
+            .child("Tapping term")
             .child(
                 div()
-                    .debug_selector(|| "tap-dance-apply-term".into())
-                    .child(
-                        Button::new("tap-dance-apply-term", "Apply term")
-                            .variant(ButtonVariant::Secondary)
-                            .on_click(move |_, w, cx| {
-                                let val = term_input_for_btn.read(cx).text().to_string();
-                                term_entity
-                                    .update(cx, |this, cx| this.apply_tapping_term(&val, w, cx))
-                                    .ok();
-                            }),
-                    ),
-            );
+                    .debug_selector(|| "tap-dance-term-input".into())
+                    .w(px(78.))
+                    .child(self.term_input.clone()),
+            )
+            .child("ms");
 
         let jump_sh = self.shell.clone();
         let uses = render_slot_uses(
@@ -208,7 +267,6 @@ impl Render for TapDanceEditorView {
             cx,
         );
 
-        let _ = (self.term_input.focus_handle(cx), cx as &App);
         div()
             .id("tap-dance-editor")
             .debug_selector(|| "tap-dance-editor".into())
@@ -217,14 +275,15 @@ impl Render for TapDanceEditorView {
             .gap(m.space_4)
             .child(
                 div()
-                    .text_size(m.font_size_md)
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .id("tap-dance-heading")
+                    .role(Role::Heading)
+                    .text_size(px(16.))
+                    .font_weight(FontWeight(550.))
                     .text_color(c.text)
                     .child(format!("Tap dance {index}")),
             )
-            .child(grid)
+            .child(div().child(uses).child(grid))
             .child(term_row)
-            .child(uses)
             .child(self.uses_board.clone())
     }
 }

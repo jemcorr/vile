@@ -2,7 +2,6 @@
 //! drag-and-drop (`FeatureSlotList.svelte`).
 
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use gpui::{
@@ -100,7 +99,7 @@ pub struct FeatureSlotList {
     platform: Platform,
     items: Vec<SlotItem>,
     selected: usize,
-    picked: BTreeSet<usize>,
+    picked: Vec<usize>,
     anchor: Option<usize>,
     swap_from: Option<usize>,
     hovered: Option<usize>,
@@ -132,7 +131,7 @@ impl FeatureSlotList {
             platform,
             items: Vec::new(),
             selected: 0,
-            picked: BTreeSet::new(),
+            picked: Vec::new(),
             anchor: None,
             swap_from: None,
             hovered: None,
@@ -173,16 +172,12 @@ impl FeatureSlotList {
             self.anchor = None;
         } else {
             let clamped = selected.min(len - 1);
-            if clamped != self.selected || self.picked.is_empty() {
+            if clamped != self.selected {
                 self.selected = clamped;
                 self.picked.clear();
-                self.picked.insert(clamped);
-                self.anchor = Some(clamped);
+                self.anchor = None;
             } else {
                 self.picked.retain(|i| *i < len);
-                if self.picked.is_empty() {
-                    self.picked.insert(clamped);
-                }
             }
         }
         if draft_blocked {
@@ -199,8 +194,20 @@ impl FeatureSlotList {
         let clamped = index.min(self.items.len() - 1);
         self.selected = clamped;
         self.picked.clear();
-        self.picked.insert(clamped);
         self.anchor = Some(clamped);
+        self.sync_tab_stops();
+        cx.notify();
+    }
+
+    /// Clears selection and transient interactions when the document changes.
+    pub(super) fn reset_selection(&mut self, cx: &mut Context<Self>) {
+        self.selected = 0;
+        self.picked.clear();
+        self.anchor = None;
+        self.swap_from = None;
+        self.hovered = None;
+        self.focused = None;
+        self.clear_drag_state();
         self.sync_tab_stops();
         cx.notify();
     }
@@ -210,8 +217,8 @@ impl FeatureSlotList {
         self.selected
     }
 
-    /// Selected indices set (`picked`).
-    pub fn picked(&self) -> &BTreeSet<usize> {
+    /// Explicitly picked indices in selection order.
+    pub fn picked(&self) -> &[usize] {
         &self.picked
     }
 
@@ -224,7 +231,9 @@ impl FeatureSlotList {
                 vec![self.selected]
             }
         } else {
-            self.picked.iter().copied().collect()
+            let mut targets = self.picked.clone();
+            targets.sort_unstable();
+            targets
         }
     }
 
@@ -280,7 +289,7 @@ impl FeatureSlotList {
         if item.changed {
             parts.push("Changed since comparison point".into());
         }
-        if item.disabled {
+        if item.disabled && !item.empty {
             parts.push("Disabled".into());
         }
         Some(parts.join(" · "))
@@ -327,7 +336,6 @@ impl FeatureSlotList {
             return;
         }
         self.picked = (0..self.items.len()).collect();
-        self.anchor = Some(0);
         cx.notify();
     }
 
@@ -343,87 +351,73 @@ impl FeatureSlotList {
         if index >= self.items.len() {
             return;
         }
-        if let Some(handle) = self.handles.get(index) {
-            window.focus(handle, cx);
+        if let Some(from) = self.swap_from.take() {
+            if from != index {
+                if self.draft_blocked {
+                    (self.hooks.on_blocked)(
+                        "Apply or revert the macro draft before swapping slots.",
+                        window,
+                        cx,
+                    );
+                } else {
+                    (self.hooks.on_swap)(from, index, window, cx);
+                }
+            }
+            cx.notify();
+            return;
         }
+
+        if self.block_selection(window, cx) {
+            return;
+        }
+        window.focus(&self.handles[index], cx);
         self.focused = Some(index);
 
-        if let Some(from) = self.swap_from.take() {
-            if self.draft_blocked {
-                (self.hooks.on_blocked)(
-                    "Apply or revert the macro draft before swapping slots.",
-                    window,
-                    cx,
-                );
-                cx.notify();
-                return;
-            }
-            if from != index {
-                (self.hooks.on_swap)(from, index, window, cx);
-            }
-            self.selected = index;
-            self.picked.clear();
-            self.picked.insert(index);
-            self.anchor = Some(index);
-            self.sync_tab_stops();
-            cx.notify();
-            return;
-        }
-
-        if shift {
-            if self.draft_blocked {
-                (self.hooks.on_blocked)(
-                    "Apply or revert the macro draft before selecting slots.",
-                    window,
-                    cx,
-                );
-                return;
-            }
-            let anchor = self.anchor.unwrap_or(self.selected);
-            self.anchor = Some(anchor);
-            self.picked = (anchor.min(index)..=anchor.max(index)).collect();
-            self.selected = index;
-            self.sync_tab_stops();
-            (self.hooks.on_select)(index, false, window, cx);
-            cx.notify();
-            return;
-        }
-
-        if cmd_or_ctrl {
-            if self.draft_blocked {
-                (self.hooks.on_blocked)(
-                    "Apply or revert the macro draft before selecting slots.",
-                    window,
-                    cx,
-                );
-                return;
-            }
+        if shift || cmd_or_ctrl {
             if self.picked.is_empty() {
-                self.picked.insert(self.selected);
+                self.picked.push(self.selected);
             }
-            if self.picked.contains(&index) {
-                if self.picked.len() > 1 {
-                    self.picked.remove(&index);
+            if let Some(position) = self.picked.iter().position(|&picked| picked == index) {
+                self.picked.remove(position);
+                if self.selected == index
+                    && let Some(&last) = self.picked.last()
+                {
+                    self.select(last, false, window, cx);
                 }
             } else {
-                self.picked.insert(index);
+                self.picked.push(index);
+                self.anchor = Some(index);
+                self.select(index, false, window, cx);
             }
+        } else {
+            self.picked.clear();
             self.anchor = Some(index);
-            self.selected = index;
-            self.sync_tab_stops();
-            (self.hooks.on_select)(index, false, window, cx);
-            cx.notify();
-            return;
+            self.select(index, self.items[index].empty, window, cx);
         }
+        cx.notify();
+    }
 
-        let creating_new = self.items[index].empty;
+    fn block_selection(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.draft_blocked {
+            (self.hooks.on_blocked)(
+                "Apply or revert the macro draft before selecting slots.",
+                window,
+                cx,
+            );
+        }
+        self.draft_blocked
+    }
+
+    fn select(
+        &mut self,
+        index: usize,
+        creating_new: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.selected = index;
-        self.picked.clear();
-        self.picked.insert(index);
-        self.anchor = Some(index);
         self.sync_tab_stops();
         (self.hooks.on_select)(index, creating_new, window, cx);
-        cx.notify();
     }
 
     /// Cancels an active swap selection or drag highlight.
@@ -448,12 +442,18 @@ impl FeatureSlotList {
         if index >= self.items.len() {
             return;
         }
-        if !self.picked.contains(&index) {
-            self.selected = index;
+        let targeted = if self.picked.is_empty() {
+            index == self.selected
+        } else {
+            self.picked.contains(&index)
+        };
+        if !targeted {
+            if self.block_selection(window, cx) {
+                return;
+            }
             self.picked.clear();
-            self.picked.insert(index);
             self.anchor = Some(index);
-            self.sync_tab_stops();
+            self.select(index, false, window, cx);
         }
         let anchor_pos = at.unwrap_or_else(|| {
             self.bounds
@@ -549,11 +549,6 @@ impl FeatureSlotList {
         } else {
             (self.hooks.on_swap)(from, target_index, window, cx);
         }
-        self.selected = target_index;
-        self.picked.clear();
-        self.picked.insert(target_index);
-        self.anchor = Some(target_index);
-        self.sync_tab_stops();
         cx.notify();
         true
     }
@@ -613,27 +608,20 @@ impl FeatureSlotList {
         menu
     }
 
-    fn move_arrow(&self, cur: usize, key: &str) -> Option<usize> {
+    fn move_arrow(&self, key: &str) -> Option<usize> {
         let count = self.items.len();
-        if count == 0 || cur >= count {
+        let cur = self.selected;
+        if cur >= count {
             return None;
         }
         let rows = count.div_ceil(2);
         let col_start = if cur < rows { 0 } else { rows };
         let col_end = if cur < rows { rows } else { count };
         match key {
-            "up" => (cur > col_start).then_some(cur - 1),
+            "up" => (cur > col_start).then(|| cur - 1),
             "down" => (cur + 1 < col_end).then_some(cur + 1),
-            "right" => {
-                if cur < rows && rows < count {
-                    Some((cur + rows).min(count - 1))
-                } else {
-                    None
-                }
-            }
-            "left" => (cur >= rows).then_some(cur - rows),
-            "home" => Some(0),
-            "end" => count.checked_sub(1),
+            "right" => (cur < rows && cur + rows < count).then_some(cur + rows),
+            "left" => (cur >= rows).then(|| cur - rows),
             _ => None,
         }
     }
@@ -646,69 +634,69 @@ impl FeatureSlotList {
         let mods = e.keystroke.modifiers;
         let cmd = mods.platform || mods.control;
 
+        if mods.function {
+            return;
+        }
+
         if key == "escape" && self.cancel_swap_or_drag(cx) {
             cx.stop_propagation();
             return;
         }
 
-        if let Some(next) = self.move_arrow(cur, key)
-            && !cmd
+        if !cmd
             && !mods.alt
+            && let Some(next) = self.move_arrow(key)
         {
             cx.stop_propagation();
+            if self.block_selection(window, cx) {
+                return;
+            }
             if mods.shift {
-                if self.draft_blocked {
-                    (self.hooks.on_blocked)(
-                        "Apply or revert the macro draft before selecting slots.",
-                        window,
-                        cx,
-                    );
-                    return;
-                }
                 let anchor = self.anchor.unwrap_or(self.selected);
                 self.anchor = Some(anchor);
                 self.picked = (anchor.min(next)..=anchor.max(next)).collect();
             } else {
                 self.picked.clear();
-                self.picked.insert(next);
                 self.anchor = Some(next);
             }
-            self.selected = next;
             self.focused = Some(next);
-            if let Some(h) = self.handles.get(next) {
-                window.focus(h, cx);
-            }
-            self.sync_tab_stops();
-            (self.hooks.on_select)(next, false, window, cx);
+            window.focus(&self.handles[next], cx);
+            self.select(next, false, window, cx);
             cx.notify();
             return;
         }
 
-        if key == "enter" && mods.alt && !cmd {
+        if key == "contextmenu" || (key == "enter" && mods.alt && !cmd && !mods.shift) {
             cx.stop_propagation();
             self.open_context_menu(cur, None, window, cx);
             return;
         }
 
-        if key == "enter" && !cmd && !mods.alt && !mods.shift {
+        if key == "enter"
+            && !mods.modified()
+            && self.swap_from.is_none()
+            && cur == self.selected
+            && self.items.get(cur).is_some_and(|it| !it.empty)
+        {
             cx.stop_propagation();
-            if self.items.get(cur).is_some_and(|it| !it.empty) {
-                (self.hooks.on_enter)(cur, window, cx);
-            } else {
-                (self.hooks.on_select)(cur, true, window, cx);
-            }
+            window.prevent_default();
+            (self.hooks.on_enter)(cur, window, cx);
             return;
         }
 
-        if (key == "delete" || key == "backspace") && !cmd && !mods.alt {
+        if (key == "delete" || key == "backspace") && !mods.modified() {
             cx.stop_propagation();
             self.run_menu_shortcut(SlotMenuId::Clear, window, cx);
             return;
         }
 
-        if cmd && !mods.alt {
+        if cmd && !mods.alt && !mods.shift {
+            let primary = match self.platform {
+                Platform::Mac => mods.platform && !mods.control,
+                Platform::Other => mods.control && !mods.platform,
+            };
             match key {
-                "a" => {
+                "a" if primary => {
                     cx.stop_propagation();
                     self.select_all(window, cx);
                 }
@@ -884,7 +872,7 @@ impl FeatureSlotList {
                     .child(format!("{index}")),
             )
             .child(summary_el)
-            .when(item.disabled, |d| {
+            .when(item.disabled && !item.empty, |d| {
                 d.child(
                     div()
                         .text_size(m.font_size_xxs)
@@ -1016,6 +1004,7 @@ impl Render for FeatureSlotList {
             .role(Role::ListBox)
             .aria_label(format!("{} slots", self.kind.id()))
             .track_focus(&self.root_focus)
+            .min_h_full()
             .flex()
             .flex_row()
             .items_start()
@@ -1032,7 +1021,10 @@ impl Render for FeatureSlotList {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
-                    this.cancel_swap_or_drag(cx);
+                    if this.held.is_some() {
+                        this.clear_drag_state();
+                        cx.notify();
+                    }
                 }),
             )
             .child(left_col)

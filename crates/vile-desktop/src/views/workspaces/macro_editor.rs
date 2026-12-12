@@ -1,7 +1,7 @@
 //! Macro workspace editor: action rows, grip/button reordering, live draft blocking, byte usage
 //! projection, rename, slot uses, and uses mini board (`MacroEditor.svelte`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use gpui::{
@@ -24,8 +24,12 @@ use super::mini_board::UsesMiniBoard;
 use super::slot_uses::render_slot_uses;
 use crate::views::{AppState, Shell};
 
+const MAX_DELAY_MS: u32 = 65_024;
+
 #[derive(Clone)]
 struct MacroRowDrag {
+    generation: u64,
+    slot: usize,
     from: usize,
     label: String,
 }
@@ -39,8 +43,10 @@ pub struct MacroEditorView {
     index: usize,
     draft: Vec<MacroActionDto>,
     dirty: bool,
+    generation: u64,
     synced_key: Option<(usize, u64)>,
     inputs: HashMap<usize, (Entity<TextInput>, Subscription)>,
+    invalid_delay_rows: HashSet<usize>,
     field_focuses: HashMap<String, FocusHandle>,
     first_focus: FocusHandle,
 }
@@ -57,8 +63,10 @@ impl MacroEditorView {
             index: 0,
             draft: Vec::new(),
             dirty: false,
+            generation: 0,
             synced_key: None,
             inputs: HashMap::new(),
+            invalid_delay_rows: HashSet::new(),
             field_focuses: HashMap::new(),
             first_focus: cx.focus_handle(),
         };
@@ -73,7 +81,7 @@ impl MacroEditorView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.dirty && next != self.index {
+        if self.dirty && next != self.index && !self.document_changed(cx) {
             self.notify_blocked(
                 "Apply or revert the macro draft before switching macros.",
                 window,
@@ -81,10 +89,7 @@ impl MacroEditorView {
             );
             return false;
         }
-        self.index = next;
-        self.synced_key = None;
-        self.reload_from_model(next, cx);
-        cx.notify();
+        self.sync_from_model(next, cx);
         true
     }
 
@@ -108,8 +113,12 @@ impl MacroEditorView {
         self.first_focus.clone()
     }
 
-    /// Syncs committed macro data when no draft is active.
+    /// Syncs committed macro data, discarding drafts on document changes.
     pub fn sync_from_model(&mut self, slot: usize, cx: &mut Context<Self>) {
+        if self.document_changed(cx) {
+            self.reload_from_model(slot, cx);
+            return;
+        }
         if self.dirty {
             let view = self.state.read(cx).model.view().cloned();
             let idx = self.index;
@@ -119,9 +128,7 @@ impl MacroEditorView {
         }
         let rev = self.state.read(cx).model.view().map(|v| v.revision);
         let key = rev.map(|r| (slot, r));
-        if key != self.synced_key {
-            self.index = slot;
-            self.synced_key = key;
+        if slot != self.index || key != self.synced_key {
             self.reload_from_model(slot, cx);
         }
     }
@@ -133,13 +140,20 @@ impl MacroEditorView {
         window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) {
+        if self.document_changed(cx) {
+            self.reload_from_model(0, cx);
+        }
         self.draft = actions;
+        self.invalid_delay_rows.clear();
         self.rebuild_inputs(cx);
         self.update_dirty_and_notify(window, cx);
     }
 
-    /// Appends a new action row to the draft.
+    /// Appends a new action with its default value.
     pub fn add_action(&mut self, kind: &str, window: Option<&mut Window>, cx: &mut Context<Self>) {
+        if self.document_changed(cx) || !self.invalid_delay_rows.is_empty() {
+            return;
+        }
         let action = match kind {
             "text" => MacroActionDto {
                 kind: "text".into(),
@@ -151,26 +165,27 @@ impl MacroEditorView {
                 kind: "delay".into(),
                 keys: Vec::new(),
                 text: String::new(),
-                delay: 100,
+                delay: 1,
             },
             k => MacroActionDto {
                 kind: k.into(),
-                keys: vec!["KC_A".into()],
+                keys: vec!["KC_NO".into()],
                 text: String::new(),
                 delay: 0,
             },
         };
         self.draft.push(action);
-        self.rebuild_inputs(cx);
-        self.update_dirty_and_notify(window, cx);
+        self.finish_action_edit(window, cx);
     }
 
-    /// Removes action row `row` from the draft.
+    /// Removes action row `row`.
     pub fn remove_row(&mut self, row: usize, window: Option<&mut Window>, cx: &mut Context<Self>) {
+        if self.document_changed(cx) || !self.invalid_delay_rows.is_empty() {
+            return;
+        }
         if row < self.draft.len() {
             self.draft.remove(row);
-            self.rebuild_inputs(cx);
-            self.update_dirty_and_notify(window, cx);
+            self.finish_action_edit(window, cx);
         }
     }
 
@@ -182,52 +197,44 @@ impl MacroEditorView {
         window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) {
+        if self.document_changed(cx) || !self.invalid_delay_rows.is_empty() {
+            return;
+        }
         let moved = move_action(&self.draft, from, to);
         if moved != self.draft {
             self.draft = moved;
-            self.rebuild_inputs(cx);
-            self.update_dirty_and_notify(window, cx);
+            self.finish_action_edit(window, cx);
+        }
+    }
+
+    fn finish_action_edit(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
+        match window {
+            Some(window) if !self.dirty => self.commit_immediate(window, cx),
+            window => {
+                self.rebuild_inputs(cx);
+                self.update_dirty_and_notify(window, cx);
+            }
         }
     }
 
     /// Applies the draft via `OpDto::SetMacro`. Returns true if committed cleanly.
     pub fn apply_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let (_, _, over) = self.usage_stats(cx);
-        if over {
-            self.notify_blocked("Macro exceeds available EEPROM byte capacity.", window, cx);
+        if self.document_changed(cx) {
+            self.reload_from_model(0, cx);
             return false;
         }
-        let idx = self.index;
-        let actions = self.draft.clone();
-        // Clear draft flag immediately before running apply_op? Wait: apply doesn't fail on drafts,
-        // `save` and `undo` do. Still commit cleanly and clear draft on success:
-        let ok = self
-            .shell
-            .update(cx, |s, cx| {
-                s.apply_op(
-                    OpDto::SetMacro {
-                        index: idx,
-                        actions,
-                    },
-                    &format!("Updated macro {idx}"),
-                    window,
-                    cx,
-                )
-            })
-            .unwrap_or(false);
-        if ok {
-            self.dirty = false;
-            self.synced_key = None;
-            self.push_draft_cmd(false, Some(window), cx);
-            self.reload_from_model(idx, cx);
+        if !self.dirty || self.has_invalid_delay() || !self.commit(window, cx) {
             cx.notify();
+            return false;
         }
-        ok
+        self.push_draft_cmd(false, Some(window), cx);
+        self.reload_from_model(self.index, cx);
+        true
     }
 
     /// Adds a placeholder `KC_NO` key to a tap/down/up action when no draft blocks it.
     pub fn add_key(&mut self, row: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if self.dirty {
+        if self.dirty || self.document_changed(cx) {
             return;
         }
         let Some(action) = self.draft.get_mut(row) else {
@@ -248,7 +255,7 @@ impl MacroEditorView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.dirty {
+        if self.dirty || self.document_changed(cx) {
             return;
         }
         let Some(action) = self.draft.get_mut(row) else {
@@ -261,16 +268,19 @@ impl MacroEditorView {
     }
 
     fn commit_immediate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit(window, cx);
+        self.reload_from_model(self.index, cx);
+    }
+
+    fn commit(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let (_, _, over) = self.usage_stats(cx);
         if over {
-            self.reload_from_model(self.index, cx);
             self.notify_blocked("Macro exceeds available EEPROM byte capacity.", window, cx);
-            return;
+            return false;
         }
         let idx = self.index;
         let actions = self.draft.clone();
-        let ok = self
-            .shell
+        self.shell
             .update(cx, |s, cx| {
                 s.apply_op(
                     OpDto::SetMacro {
@@ -282,21 +292,17 @@ impl MacroEditorView {
                     cx,
                 )
             })
-            .unwrap_or(false);
-        self.synced_key = None;
-        self.reload_from_model(idx, cx);
-        let _ = ok;
-        cx.notify();
+            .unwrap_or(false)
     }
 
     /// Discards the draft and restores committed actions.
     pub fn revert_draft(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
-        self.dirty = false;
-        let idx = self.index;
-        self.synced_key = None;
-        self.reload_from_model(idx, cx);
+        if self.document_changed(cx) {
+            self.reload_from_model(0, cx);
+            return;
+        }
+        self.reload_from_model(self.index, cx);
         self.push_draft_cmd(false, window, cx);
-        cx.notify();
     }
 
     /// Returns `(committed_bytes, projected_total_bytes, over_capacity)`.
@@ -329,7 +335,15 @@ impl MacroEditorView {
     }
 
     fn reload_from_model(&mut self, slot: usize, cx: &mut Context<Self>) {
-        let view = self.state.read(cx).model.view().cloned();
+        let model = &self.state.read(cx).model;
+        let generation = model.ui.generation;
+        let view = model.view().cloned();
+        if generation != self.generation || slot != self.index {
+            self.field_focuses.clear();
+        }
+        self.generation = generation;
+        self.index = slot;
+        self.synced_key = view.as_ref().map(|v| (slot, v.revision));
         self.uses_board
             .update(cx, |u, _| u.sync(SlotKind::Macro, slot, view.clone()));
         let actions = view
@@ -338,7 +352,21 @@ impl MacroEditorView {
             .unwrap_or_default();
         self.draft = actions;
         self.dirty = false;
+        self.invalid_delay_rows.clear();
         self.rebuild_inputs(cx);
+        cx.notify();
+    }
+
+    fn document_changed(&self, cx: &App) -> bool {
+        self.generation != self.state.read(cx).model.ui.generation
+    }
+
+    fn has_invalid_delay(&self) -> bool {
+        !self.invalid_delay_rows.is_empty()
+            || self
+                .draft
+                .iter()
+                .any(|action| action.kind == "delay" && action.delay > MAX_DELAY_MS)
     }
 
     fn committed_actions(&self, cx: &App) -> Vec<MacroActionDto> {
@@ -352,7 +380,7 @@ impl MacroEditorView {
     }
 
     fn update_dirty_and_notify(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
-        let dirty = self.draft != self.committed_actions(cx);
+        let dirty = !self.invalid_delay_rows.is_empty() || self.draft != self.committed_actions(cx);
         if dirty != self.dirty {
             self.dirty = dirty;
             self.push_draft_cmd(dirty, window, cx);
@@ -371,8 +399,9 @@ impl MacroEditorView {
                 .update(cx, |s, cx| s.dispatch(cmd, window, cx))
                 .ok();
         } else {
-            self.state.update(cx, |st, _| {
+            self.state.update(cx, |st, cx| {
                 let _ = st.model.dispatch(cmd);
+                cx.notify();
             });
         }
     }
@@ -402,14 +431,24 @@ impl MacroEditorView {
             };
             let input = cx.new(|cx| TextInput::new(placeholder, cx).initial_text(&initial));
             let kind = action.kind.clone();
-            let sub = cx.subscribe(&input, move |this, _, e: &TextInputEvent, cx| {
+            let sub = cx.subscribe(&input, move |this, input, e: &TextInputEvent, cx| {
                 if let TextInputEvent::Changed(text) = e
+                    && !this.document_changed(cx)
+                    && this
+                        .inputs
+                        .get(&row)
+                        .is_some_and(|(active, _)| *active == input)
                     && let Some(slot_action) = this.draft.get_mut(row)
                 {
                     if kind == "text" {
                         slot_action.text = text.clone();
+                    } else if let Ok(delay) = text.trim().parse::<u32>()
+                        && delay <= MAX_DELAY_MS
+                    {
+                        slot_action.delay = delay;
+                        this.invalid_delay_rows.remove(&row);
                     } else {
-                        slot_action.delay = text.trim().parse::<u32>().unwrap_or(0);
+                        this.invalid_delay_rows.insert(row);
                     }
                     this.update_dirty_and_notify(None, cx);
                 }
@@ -443,6 +482,7 @@ impl Render for MacroEditorView {
         let model = &self.state.read(cx).model;
         let view = model.view();
         let index = self.index;
+        let generation = self.generation;
         let dirty = self.dirty;
         let name = view
             .and_then(|v| v.names.macros.get(&index))
@@ -483,20 +523,20 @@ impl Render for MacroEditorView {
         let title_block = div()
             .flex()
             .flex_col()
-            .gap(px(2.))
+            .gap(px(3.))
             .child(
                 div()
-                    .text_size(m.font_size_xs)
+                    .text_size(m.font_size_xl)
                     .font_weight(gpui::FontWeight(550.))
-                    .text_color(c.text_muted)
+                    .text_color(c.text)
                     .child(format!("Macro {index}")),
             )
             .when_some(name, |d, n| {
                 d.child(
                     div()
-                        .text_size(px(16.))
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(c.text)
+                        .text_size(m.font_size_base)
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(c.text_muted)
                         .child(n),
                 )
             });
@@ -506,14 +546,14 @@ impl Render for MacroEditorView {
             .flex_row()
             .items_start()
             .justify_between()
-            .gap(m.space_3)
+            .gap(m.space_4)
             .child(title_block)
             .child(
                 div()
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(m.space_2)
+                    .gap(m.space_3)
                     .child(
                         div()
                             .debug_selector(|| "macro-rename".into())
@@ -541,7 +581,7 @@ impl Render for MacroEditorView {
             .debug_selector(|| "macro-usage".into())
             .flex()
             .flex_col()
-            .gap(px(2.))
+            .gap(m.space_2)
             .child(
                 div()
                     .text_size(m.font_size_md)
@@ -553,15 +593,28 @@ impl Render for MacroEditorView {
                     div()
                         .id("macro-over-cap")
                         .debug_selector(|| "macro-over-cap".into())
-                        .text_size(m.font_size_sm)
+                        .text_size(m.font_size_md)
                         .font_weight(gpui::FontWeight::MEDIUM)
                         .text_color(c.danger)
                         .child("Macro memory exceeded. No actions will be truncated."),
                 )
             })
+            .when(self.has_invalid_delay(), |d| {
+                d.child(
+                    div()
+                        .id("macro-delay-error")
+                        .debug_selector(|| "macro-delay-error".into())
+                        .role(Role::Alert)
+                        .text_size(m.font_size_md)
+                        .text_color(c.danger)
+                        .child(format!(
+                            "Delay must be an integer from 0 to {MAX_DELAY_MS} ms"
+                        )),
+                )
+            })
             .child(
                 div()
-                    .text_size(m.font_size_sm)
+                    .text_size(m.font_size_md)
                     .text_color(c.text_muted)
                     .child(slot_line),
             );
@@ -603,7 +656,15 @@ impl Render for MacroEditorView {
                                 .text_color(c.text_muted)
                                 .child(field_label),
                         )
-                        .when_some(input, |d, inp| d.child(div().flex_1().min_w_0().child(inp)))
+                        .when_some(input, |d, inp| {
+                            d.child(
+                                div()
+                                    .debug_selector(move || format!("macro-input-{row}"))
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(inp),
+                            )
+                        })
                         .when(action.kind == "delay", |d| {
                             d.child(
                                 div()
@@ -620,7 +681,7 @@ impl Render for MacroEditorView {
                         .flex_wrap()
                         .items_start()
                         .gap(m.space_3)
-                        .my(m.space_1);
+                        .my(m.space_2);
                     for k in 0..action.keys.len() {
                         let path = format!("macro[{index}][{row}][{}]", k + 1);
                         let Some(handle) = self.field_focuses.get(&path).cloned() else {
@@ -704,6 +765,8 @@ impl Render for MacroEditorView {
                 };
 
                 let drag_payload = MacroRowDrag {
+                    generation,
+                    slot: index,
                     from: row,
                     label: format!("{} · {}", row + 1, kind_label),
                 };
@@ -719,25 +782,30 @@ impl Render for MacroEditorView {
                     .child(
                         div()
                             .id(("macro-grip", row))
-                            .cursor_grab()
-                            .p(px(2.))
+                            .w(px(20.))
+                            .h(px(22.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
                             .child(
                                 IconElement::new(Icon::Grip)
                                     .size(px(14.))
                                     .color(c.text_muted),
                             )
-                            .draggable(
-                                drag_payload,
-                                |d| {
-                                    div()
-                                        .px(px(8.))
-                                        .py(px(4.))
-                                        .rounded(px(6.))
-                                        .child(d.label.clone())
-                                        .into_any_element()
-                                },
-                                |_| SharedString::from("Reorder"),
-                            ),
+                            .when(!dirty, |d| {
+                                d.cursor_grab().draggable(
+                                    drag_payload,
+                                    |d| {
+                                        div()
+                                            .px(px(8.))
+                                            .py(px(4.))
+                                            .rounded(px(6.))
+                                            .child(d.label.clone())
+                                            .into_any_element()
+                                    },
+                                    |_| SharedString::from("Reorder"),
+                                )
+                            }),
                     )
                     .child(
                         div()
@@ -748,16 +816,22 @@ impl Render for MacroEditorView {
                     )
                     .child(
                         div()
-                            .text_size(m.font_size_md)
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(c.text)
-                            .child(kind_label),
-                    )
-                    .child(
-                        div()
-                            .text_size(m.font_size_xs)
-                            .text_color(c.text_muted)
-                            .child(format!("{row_bytes} bytes")),
+                            .flex()
+                            .items_baseline()
+                            .gap(m.space_2)
+                            .child(
+                                div()
+                                    .text_size(m.font_size_md)
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(c.text)
+                                    .child(kind_label),
+                            )
+                            .child(
+                                div()
+                                    .text_size(m.font_size_xs)
+                                    .text_color(c.text_muted)
+                                    .child(format!("{row_bytes} bytes")),
+                            ),
                     )
                     .child(div().flex_1())
                     .child(
@@ -812,11 +886,23 @@ impl Render for MacroEditorView {
                     .child(action_head)
                     .child(body_el)
                     .drop_target::<MacroRowDrag>(
-                        move |d| d.from != row,
+                        move |d| {
+                            !dirty && d.generation == generation && d.slot == index && d.from != row
+                        },
                         move |drag, _mode: DragMode, w, cx| {
                             ent_drop
                                 .update(cx, |this, cx| {
-                                    this.move_row(drag.from as isize, row as isize, Some(w), cx);
+                                    if !this.dirty
+                                        && drag.generation == this.generation
+                                        && drag.slot == this.index
+                                    {
+                                        this.move_row(
+                                            drag.from as isize,
+                                            row as isize,
+                                            Some(w),
+                                            cx,
+                                        );
+                                    }
                                 })
                                 .ok();
                         },
@@ -905,19 +991,17 @@ impl Render for MacroEditorView {
             cx,
         );
 
-        let _ = Tooltip::text("");
         div()
             .id("macro-editor")
             .debug_selector(|| "macro-editor".into())
             .flex()
             .flex_col()
-            .gap(m.space_3)
-            .child(header)
-            .child(usage_bar)
+            .gap(m.space_2)
+            .child(header.mb(m.space_4))
+            .child(div().child(uses).child(usage_bar).mb(m.space_2))
             .child(rows_col)
             .child(add_bar)
             .when(dirty, |d| d.child(actions_bar))
-            .child(uses)
             .child(self.uses_board.clone())
     }
 }

@@ -1,17 +1,17 @@
 //! Ported feature slot list tests (`components/FeatureSlotList.test.ts` + `lib/regions.test.ts`).
 
 use std::cell::RefCell;
-use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::rc::Rc;
 
 use gpui::{
-    Context, Entity, FocusHandle, Focusable, IntoElement, KeyDownEvent, ParentElement, Render,
-    Styled, TestAppContext, VisualTestContext, Window, div, point, prelude::*, px,
+    Context, Entity, FocusHandle, Focusable, IntoElement, KeyDownEvent, Modifiers, MouseButton,
+    ParentElement, Render, Styled, TestAppContext, VisualTestContext, Window, div, point,
+    prelude::*, px,
 };
 use vile_app_core::app::{AppModel, Command};
 use vile_app_core::focus::RegionId;
-use vile_app_core::registry::{CommandId, Platform};
+use vile_app_core::registry::{CommandId, Platform, platform_of};
 use vile_app_core::settings::Settings;
 use vile_app_core::slot_menu::SlotMenuId;
 use vile_app_core::slots::SlotKind;
@@ -96,7 +96,8 @@ impl SlotHarness {
             },
         };
         let list = cx.new(|cx| {
-            let mut l = FeatureSlotList::new(kind, Platform::Mac, root_focus.clone(), hooks, cx);
+            let mut l =
+                FeatureSlotList::new(kind, platform_of(PLATFORM), root_focus.clone(), hooks, cx);
             l.sync(items, selected, clipboard, draft_blocked, cx);
             l
         });
@@ -291,13 +292,15 @@ fn uses_same_type_slot_shortcuts_and_context_menu_operations(cx: &mut TestAppCon
         ]
     );
 
-    h.update_in(cx, |s, w, cx| {
-        s.list.update(cx, |l, cx| {
-            l.open_context_menu(1, Some(point(px(20.), px(20.))), w, cx)
-        });
-    });
+    let other = cx.debug_bounds("slot-combo-1").unwrap().center();
+    cx.simulate_mouse_down(other, MouseButton::Right, Default::default());
+    cx.simulate_mouse_up(other, MouseButton::Right, Default::default());
     cx.run_until_parked();
-    assert!(h.read_with(cx, |s, _| !s.overlays.is_empty()));
+    h.read_with(cx, |s, cx| {
+        assert!(!s.overlays.is_empty());
+        assert_eq!(s.list.read(cx).targets(), [1]);
+    });
+    assert_eq!(events_of(&h, cx).last(), Some(&Event::Select(1, false)));
 }
 
 /// vitest: components/FeatureSlotList.test.ts "feature slot actions > opens the slot menu without a backdrop and closes it on outside click or Escape"
@@ -435,16 +438,31 @@ fn toggles_a_picked_set_with_shift_and_command_clicks_seeded_with_active_slot(
     cx: &mut TestAppContext,
 ) {
     let (h, cx) = mount(cx, SlotKind::Combo, sample_combos(), 1, None, false);
-    h.update_in(cx, |s, w, cx| {
-        s.list.update(cx, |l, cx| {
-            assert_eq!(l.picked(), &BTreeSet::from([1]));
-            l.click_slot(3, true, false, w, cx);
-            assert_eq!(l.picked(), &BTreeSet::from([1, 2, 3]));
-            l.click_slot(5, false, true, w, cx);
-            assert_eq!(l.picked(), &BTreeSet::from([1, 2, 3, 5]));
-            l.click_slot(2, false, true, w, cx);
-            assert_eq!(l.picked(), &BTreeSet::from([1, 3, 5]));
-        });
+    let shift = Modifiers {
+        shift: true,
+        ..Default::default()
+    };
+    let command = Modifiers {
+        platform: platform_of(PLATFORM) == Platform::Mac,
+        control: platform_of(PLATFORM) == Platform::Other,
+        ..Default::default()
+    };
+    let fourth = cx.debug_bounds("slot-combo-4").unwrap().center();
+    let third = cx.debug_bounds("slot-combo-3").unwrap().center();
+    let second = cx.debug_bounds("slot-combo-2").unwrap().center();
+
+    cx.simulate_click(fourth, shift);
+    h.read_with(cx, |s, cx| assert_eq!(s.list.read(cx).targets(), [1, 4]));
+    cx.simulate_click(third, command);
+    cx.simulate_click(second, command);
+    h.read_with(cx, |s, cx| {
+        assert_eq!(s.list.read(cx).targets(), [1, 2, 3, 4])
+    });
+    cx.simulate_click(second, command);
+    h.read_with(cx, |s, cx| {
+        let list = s.list.read(cx);
+        assert_eq!(list.targets(), [1, 3, 4]);
+        assert_eq!(list.selected(), 3);
     });
 }
 
@@ -466,6 +484,8 @@ fn moves_with_arrows_within_column_and_jumps_between_columns(cx: &mut TestAppCon
     cx.simulate_keystrokes("up");
     cx.run_until_parked();
     h.read_with(cx, |s, cx| assert_eq!(s.list.read(cx).selected(), 0));
+    cx.simulate_keystrokes("up left");
+    h.read_with(cx, |s, cx| assert_eq!(s.list.read(cx).selected(), 0));
 }
 
 /// vitest: components/FeatureSlotList.test.ts "feature slot selection > extends the picked range with Shift+arrows from the anchor"
@@ -476,12 +496,12 @@ fn extends_the_picked_range_with_shift_arrows_from_the_anchor(cx: &mut TestAppCo
     cx.simulate_keystrokes("shift-down");
     cx.run_until_parked();
     h.read_with(cx, |s, cx| {
-        assert_eq!(s.list.read(cx).picked(), &BTreeSet::from([0, 1]));
+        assert_eq!(s.list.read(cx).picked(), &[0, 1]);
     });
     cx.simulate_keystrokes("shift-down");
     cx.run_until_parked();
     h.read_with(cx, |s, cx| {
-        assert_eq!(s.list.read(cx).picked(), &BTreeSet::from([0, 1, 2]));
+        assert_eq!(s.list.read(cx).picked(), &[0, 1, 2]);
     });
 }
 
@@ -499,20 +519,30 @@ fn leaves_arrow_keys_alone_inside_a_text_field(cx: &mut TestAppContext) {
 
 /// vitest: components/FeatureSlotList.test.ts "feature slot selection > refuses Shift-clicks while a macro draft is unapplied"
 #[gpui::test]
-fn refuses_shift_clicks_while_a_macro_draft_is_unapplied(cx: &mut TestAppContext) {
+fn refuses_slot_selection_while_a_macro_draft_is_unapplied(cx: &mut TestAppContext) {
     let (h, cx) = mount(cx, SlotKind::Macro, sample_combos(), 0, None, true);
-    h.update_in(cx, |s, w, cx| {
-        s.list
-            .update(cx, |l, cx| l.click_slot(3, true, false, w, cx));
-    });
-    h.read_with(cx, |s, cx| {
-        assert_eq!(s.list.read(cx).picked(), &BTreeSet::from([0]));
-    });
-    assert!(
-        events_of(&h, cx)
-            .iter()
-            .any(|e| matches!(e, Event::Blocked(_)))
+    let other = cx.debug_bounds("slot-macro-3").unwrap().center();
+    cx.simulate_click(other, Default::default());
+    cx.simulate_click(
+        other,
+        Modifiers {
+            shift: true,
+            ..Default::default()
+        },
     );
+    focus_slot(&h, cx, 0);
+    cx.simulate_keystrokes("down shift-down");
+    cx.simulate_mouse_down(other, MouseButton::Right, Default::default());
+    cx.simulate_mouse_up(other, MouseButton::Right, Default::default());
+
+    h.read_with(cx, |s, cx| {
+        assert_eq!(s.list.read(cx).selected(), 0);
+        assert!(s.list.read(cx).picked().is_empty());
+        assert!(s.overlays.is_empty());
+    });
+    let events = events_of(&h, cx);
+    assert_eq!(events.len(), 5);
+    assert!(events.iter().all(|e| matches!(e, Event::Blocked(_))));
 }
 
 /// vitest: components/FeatureSlotList.test.ts "feature slot menu > clears the picked slots with Delete and Backspace"
@@ -524,6 +554,10 @@ fn clears_the_picked_slots_with_delete_and_backspace(cx: &mut TestAppContext) {
             .update(cx, |l, cx| l.click_slot(1, true, false, w, cx));
     });
     focus_slot(&h, cx, 1);
+    cx.simulate_keystrokes(&format!(
+        "shift-delete shift-backspace alt-delete {CMD_OR_CTRL}-backspace {CMD_OR_CTRL}-shift-d {CMD_OR_CTRL}-alt-x"
+    ));
+    assert_eq!(events_of(&h, cx), vec![Event::Select(1, false)]);
     cx.simulate_keystrokes("delete backspace");
     cx.run_until_parked();
     assert!(events_of(&h, cx).contains(&Event::Action(SlotMenuId::Clear, vec![0, 1])));
@@ -648,6 +682,8 @@ fn gives_the_list_one_tab_stop_on_the_active_slot(cx: &mut TestAppContext) {
 fn opens_the_slot_menu_on_alt_enter_at_the_cell(cx: &mut TestAppContext) {
     let (h, cx) = mount(cx, SlotKind::Combo, sample_combos(), 0, None, false);
     focus_slot(&h, cx, 0);
+    cx.simulate_keystrokes("alt-shift-enter");
+    h.read_with(cx, |s, _| assert!(s.overlays.is_empty()));
     cx.simulate_keystrokes("alt-enter");
     cx.run_until_parked();
     h.read_with(cx, |s, _| assert!(!s.overlays.is_empty()));
@@ -682,11 +718,13 @@ fn swaps_with_the_next_slot_chosen_after_swap_with(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("down down down enter");
     cx.run_until_parked();
     h.read_with(cx, |s, cx| assert_eq!(s.list.read(cx).swap_from(), Some(0)));
-    h.update_in(cx, |s, w, cx| {
-        s.list
-            .update(cx, |l, cx| l.click_slot(1, false, false, w, cx));
-    });
+    let destination = cx.debug_bounds("slot-combo-1").unwrap().center();
+    cx.simulate_click(destination, Default::default());
     assert_eq!(events_of(&h, cx), vec![Event::Swap(0, 1)]);
+    h.read_with(cx, |s, cx| {
+        assert_eq!(s.list.read(cx).swap_from(), None);
+        assert_eq!(s.list.read(cx).selected(), 0);
+    });
 }
 
 /// vitest: components/FeatureSlotList.test.ts "feature slot keyboard work > cancels a swap on Escape, so the next click only selects"
@@ -731,10 +769,7 @@ fn selects_every_slot_with_ctrl_a(cx: &mut TestAppContext) {
     cx.simulate_keystrokes(&format!("{CMD_OR_CTRL}-a"));
     cx.run_until_parked();
     h.read_with(cx, |s, cx| {
-        assert_eq!(
-            s.list.read(cx).picked(),
-            &BTreeSet::from([0, 1, 2, 3, 4, 5])
-        );
+        assert_eq!(s.list.read(cx).picked(), &[0, 1, 2, 3, 4, 5]);
     });
 }
 

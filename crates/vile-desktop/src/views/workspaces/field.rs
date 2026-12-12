@@ -3,10 +3,11 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, ElementId, FocusHandle, Hsla, InteractiveElement, IntoElement, KeyDownEvent,
-    ParentElement, Role, SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::*,
-    px,
+    AnyElement, App, Div, ElementId, FocusHandle, FontWeight, Hsla, InteractiveElement,
+    IntoElement, KeyDownEvent, ParentElement, Role, SharedString, StatefulInteractiveElement,
+    Styled, Toggled, Window, div, prelude::*, px,
 };
+use vile_app_core::changes::short_label;
 use vile_app_core::style::{KeycapKind, keycap_kind};
 use vile_session::dto::{KeycodeView, ViewModel};
 use vile_ui::dnd::DropTargetExt;
@@ -91,6 +92,7 @@ pub struct FieldProps {
     pub label: Option<String>,
     pub aria_label: String,
     pub key: Option<KeycodeView>,
+    pub previous_key: Option<KeycodeView>,
     pub active: bool,
     pub changed: bool,
     pub size: FieldSize,
@@ -114,22 +116,15 @@ pub fn render_field(props: FieldProps, _window: &Window, cx: &App) -> AnyElement
         Some(k) if k.code != 0 => k.label.replace('\n', " "),
         _ => "No key".into(),
     };
-    let tooltip_text = match &props.key {
-        Some(k) if k.code != 0 => {
-            if props.changed {
-                format!("{} · {} (changed)", k.tooltip, k.wire)
-            } else {
-                format!("{} · {}", k.tooltip, k.wire)
-            }
-        }
-        _ => {
-            if props.changed {
-                "Empty (KC_NO) · changed".into()
-            } else {
-                "Click to assign a keycode".into()
-            }
-        }
+    let mut tooltip_text = match &props.key {
+        Some(k) => format!("{}\n{}", k.tooltip, k.wire),
+        None => "Click to assign a keycode".into(),
     };
+    if props.changed
+        && let Some(previous) = props.previous_key.as_ref()
+    {
+        tooltip_text.push_str(&format!("\nWas {}", short_label(Some(previous))));
+    }
     let bg = keycap_bg(c, props.key.as_ref());
     let full_aria = format!("{}: {}", props.aria_label, primary_text);
 
@@ -220,13 +215,22 @@ pub fn render_field(props: FieldProps, _window: &Window, cx: &App) -> AnyElement
         .on_click({
             let focus = focus.clone();
             let on_select = on_select.clone();
-            move |_, window, cx| {
+            let on_edit = on_edit.clone();
+            move |e, window, cx| {
                 cx.stop_propagation();
-                window.focus(&focus, cx);
-                on_select(window, cx);
+                if !e.is_keyboard() {
+                    window.focus(&focus, cx);
+                    on_select(window, cx);
+                    if e.click_count() == 2 {
+                        on_edit(window, cx);
+                    }
+                }
             }
         })
         .on_key_down(move |e: &KeyDownEvent, window, cx| {
+            if e.keystroke.modifiers.modified() {
+                return;
+            }
             let key = e.keystroke.key.as_str();
             if key == "enter" || key == "space" {
                 cx.stop_propagation();
@@ -296,10 +300,15 @@ pub fn render_plain_field(props: FieldProps, _window: &Window, cx: &App) -> AnyE
         Some(k) if !k.description.is_empty() => k.description.clone(),
         _ => "No key".into(),
     };
-    let tooltip_text = match &props.key {
+    let mut tooltip_text = match &props.key {
         Some(k) => format!("{}\n{}", k.tooltip, k.wire),
         None => props.path.clone(),
     };
+    if props.changed
+        && let Some(previous) = props.previous_key.as_ref()
+    {
+        tooltip_text.push_str(&format!("\nWas {}", short_label(Some(previous))));
+    }
     let label_text = props.label.unwrap_or_default();
     let full_aria = format!("{}: {}", props.aria_label, value_text);
 
@@ -356,13 +365,22 @@ pub fn render_plain_field(props: FieldProps, _window: &Window, cx: &App) -> AnyE
         .on_click({
             let focus = focus.clone();
             let on_select = on_select.clone();
-            move |_, window, cx| {
+            let on_edit = on_edit.clone();
+            move |e, window, cx| {
                 cx.stop_propagation();
-                window.focus(&focus, cx);
-                on_select(window, cx);
+                if !e.is_keyboard() {
+                    window.focus(&focus, cx);
+                    on_select(window, cx);
+                    if e.click_count() == 2 {
+                        on_edit(window, cx);
+                    }
+                }
             }
         })
         .on_key_down(move |e: &KeyDownEvent, window, cx| {
+            if e.keystroke.modifiers.modified() {
+                return;
+            }
             let key = e.keystroke.key.as_str();
             if key == "enter" || key == "space" {
                 cx.stop_propagation();
@@ -387,6 +405,104 @@ pub fn render_plain_field(props: FieldProps, _window: &Window, cx: &App) -> AnyE
                 .rounded(m.radius_control),
         )
         .into_any_element()
+}
+
+/// Aligns two standard keycaps and their captions around a directional arrow.
+pub(super) fn keycode_pair(from: AnyElement, to: AnyElement, cx: &App) -> Div {
+    let (c, m) = (&cx.theme().colors, &cx.theme().metrics);
+    div()
+        .flex()
+        .flex_wrap()
+        .items_start()
+        .gap(m.space_3)
+        .child(div().w(px(60.)).flex_none().child(from))
+        .child(
+            div()
+                .mt(px(18.))
+                .text_size(px(18.))
+                .line_height(px(24.))
+                .text_color(c.text_muted)
+                .child("→"),
+        )
+        .child(div().w(px(60.)).flex_none().child(to))
+}
+
+/// Groups modifier, layer, or option controls under a labeled divider.
+pub(super) fn toggle_group(title: &'static str, controls: Div, cx: &App) -> Div {
+    let (c, m) = (&cx.theme().colors, &cx.theme().metrics);
+    div()
+        .flex()
+        .flex_col()
+        .gap(m.space_2)
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(m.space_2)
+                .text_size(m.font_size_sm)
+                .line_height(px(15.))
+                .font_weight(FontWeight(550.))
+                .text_color(c.text_muted)
+                .child(title)
+                .child(div().flex_1().h(px(1.)).bg(c.border)),
+        )
+        .child(controls)
+}
+
+/// Places the chips and option switches side by side when the card has room.
+pub(super) fn toggle_columns(chips: Div, options: Div, cx: &App) -> Div {
+    div()
+        .flex()
+        .flex_wrap()
+        .items_start()
+        .gap(cx.theme().metrics.space_5)
+        .child(chips.flex_basis(px(220.)).flex_grow_1().min_w_0())
+        .child(options.flex_basis(px(220.)).flex_grow_1().min_w_0())
+}
+
+/// Renders a layer or modifier chip with checkbox semantics and keyboard activation.
+pub fn checkbox_chip(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    on: bool,
+    cx: &App,
+) -> gpui::Stateful<gpui::Div> {
+    let theme = cx.theme();
+    let (c, m) = (&theme.colors, &theme.metrics);
+    let label = label.into();
+    div()
+        .id(id)
+        .role(Role::CheckBox)
+        .aria_label(label.clone())
+        .aria_toggled(if on { Toggled::True } else { Toggled::False })
+        .focusable()
+        .tab_stop(true)
+        .focus_visible(|s| s.border_color(c.focus_ring))
+        .flex()
+        .items_center()
+        .justify_center()
+        .min_w_0()
+        .min_h(px(29.))
+        .px(m.space_1)
+        .py(m.space_1)
+        .rounded(px(6.))
+        .border_1()
+        .border_color(if on { c.accent } else { c.border_strong })
+        .bg(if on { c.selection } else { c.control })
+        .cursor_pointer()
+        .hover(|s| {
+            s.bg(if on {
+                c.selection_hover
+            } else {
+                c.control_hover
+            })
+            .text_color(c.text)
+        })
+        .text_center()
+        .text_size(m.font_size_sm)
+        .line_height(px(14.))
+        .text_color(if on { c.text } else { c.text_muted })
+        .child(label)
 }
 
 /// Renders one clickable vertical option switch row matching `canvas.css` `.override-options`.
@@ -429,22 +545,30 @@ pub fn option_switch_row(
         .debug_selector(move || selector.into())
         .role(Role::Switch)
         .aria_label(label)
-        .aria_selected(on)
-        .w_full()
+        .aria_toggled(if on { Toggled::True } else { Toggled::False })
+        .focusable()
+        .tab_stop(true)
+        .focus_visible(|s| s.border_color(c.focus_ring))
         .flex()
         .flex_row()
         .items_center()
         .justify_between()
         .gap(m.space_3)
-        .px(m.space_2)
-        .py(px(6.))
+        .min_h(px(32.))
+        .mx(-m.space_2)
+        .px(m.space_2 - px(1.))
+        .py(m.space_2 - px(1.))
         .rounded(px(6.))
+        .border_1()
+        .border_color(gpui::transparent_black())
         .cursor_pointer()
         .hover(|s| s.bg(c.control_hover))
         .when(!tooltip.is_empty(), |d| d.tooltip(Tooltip::text(tooltip)))
         .child(
             div()
-                .text_size(m.font_size_md)
+                .min_w_0()
+                .text_size(m.font_size_sm)
+                .line_height(px(14.))
                 .text_color(c.text)
                 .child(label),
         )

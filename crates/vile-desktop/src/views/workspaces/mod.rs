@@ -52,31 +52,31 @@ fn panel_meta(panel: Panel) -> (SlotKind, SlotSection, &'static str, &'static st
             SlotKind::Combo,
             SlotSection::Combo,
             "Combos",
-            "Press multiple keys together to trigger a different keycode.",
+            "Press several keys together to send a different key.",
         ),
         Panel::Macros => (
             SlotKind::Macro,
             SlotSection::Macro,
             "Macros",
-            "Send sequences of text, key taps, holds, and delays.",
+            "Send a sequence of keys or text from one key.",
         ),
         Panel::TapDances => (
             SlotKind::TapDance,
             SlotSection::TapDance,
             "Tap dances",
-            "Send different keycodes for tap, hold, double tap, and tap-hold.",
+            "Give one key different actions for tap, hold and double tap.",
         ),
         Panel::KeyOverrides => (
             SlotKind::KeyOverride,
             SlotSection::KeyOverride,
             "Key overrides",
-            "Replace modifier-plus-key combinations with another keycode.",
+            "Replace a key when it's pressed with certain modifiers.",
         ),
         Panel::AltRepeat => (
             SlotKind::AltRepeat,
             SlotSection::AltRepeatKey,
             "Alt repeat",
-            "Change what the alternate repeat key sends after a chosen key.",
+            "Choose what the Alt Repeat key sends after each key.",
         ),
     }
 }
@@ -168,6 +168,7 @@ pub struct WorkspacesView {
     field_focuses: HashMap<String, FocusHandle>,
     slot_lists: HashMap<Panel, Entity<FeatureSlotList>>,
     active_slots: HashMap<Panel, usize>,
+    generation: u64,
     last_sync: Option<SyncKey>,
     macro_editor: Entity<macro_editor::MacroEditorView>,
     tap_dance_editor: Entity<tap_dance::TapDanceEditorView>,
@@ -200,19 +201,10 @@ impl WorkspacesView {
                     Rc::new(move |index, creating_new, window, cx| {
                         let accepted = wv
                             .update(cx, |this, cx| {
-                                if panel == Panel::Macros
-                                    && !this
-                                        .macro_editor
-                                        .update(cx, |m, cx| m.select_slot(index, window, cx))
-                                {
-                                    let cur = this.macro_editor.read(cx).index();
-                                    if let Some(list) = this.slot_lists.get(&Panel::Macros) {
-                                        list.update(cx, |l, cx| l.set_selected(cur, cx));
-                                    }
+                                if !this.select_from_list(panel, index, window, cx) {
                                     return false;
                                 }
-                                this.select_slot(panel, index, cx);
-                                if creating_new {
+                                if creating_new && panel != Panel::Combos {
                                     this.focus_editor(window, cx);
                                 }
                                 true
@@ -223,10 +215,20 @@ impl WorkspacesView {
                         }
                         sh.update(cx, |s, cx| {
                             s.state.update(cx, |st, _| {
-                                st.model.ui.inspector_paths.clear();
-                                st.model.ui.base_target = false;
+                                let ui = &mut st.model.ui;
+                                ui.inspector_paths.clear();
+                                ui.base_target = false;
+                                ui.combo_editing = None;
                             });
-                            cx.notify();
+                            if creating_new && panel == Panel::Combos {
+                                s.dispatch(Command::ToggleTriggers(index), window, cx);
+                            } else if creating_new
+                                && let Some(path) = first_field_path(panel, index)
+                            {
+                                s.dispatch(Command::SelectField(path), window, cx);
+                            } else {
+                                s.after(Vec::new(), window, cx);
+                            }
                         })
                         .ok();
                     })
@@ -235,15 +237,9 @@ impl WorkspacesView {
                     let wv = wv.clone();
                     Rc::new(move |index, window, cx| {
                         wv.update(cx, |this, cx| {
-                            if panel == Panel::Macros
-                                && !this
-                                    .macro_editor
-                                    .update(cx, |m, cx| m.select_slot(index, window, cx))
-                            {
-                                return;
+                            if this.select_from_list(panel, index, window, cx) {
+                                this.focus_editor(window, cx);
                             }
-                            this.select_slot(panel, index, cx);
-                            this.focus_editor(window, cx);
                         })
                         .ok();
                     })
@@ -355,13 +351,10 @@ impl WorkspacesView {
         };
 
         let _observe = cx.observe(&state, |this, _, cx| {
-            if !this.state.read(cx).model.ui.canvas_panel {
-                return;
-            }
             this.sync_from_model(cx);
-            cx.notify();
         });
 
+        let generation = state.read(cx).model.ui.generation;
         let mut view = Self {
             state,
             shell,
@@ -371,6 +364,7 @@ impl WorkspacesView {
             field_focuses: HashMap::new(),
             slot_lists,
             active_slots,
+            generation,
             last_sync: None,
             macro_editor,
             tap_dance_editor,
@@ -412,23 +406,12 @@ impl WorkspacesView {
         let panel = model.ui.panel;
         let idx = self.active_slot(panel);
         match panel {
-            Panel::Combos => self
-                .field_focuses
-                .get(&format!("combo[{idx}][0]"))
-                .cloned()
-                .or_else(|| Some(self.editor_placeholder_focus.clone())),
             Panel::Macros => Some(self.macro_editor.read(cx).entry_focus()),
             Panel::TapDances => Some(self.tap_dance_editor.read(cx).entry_focus()),
-            Panel::KeyOverrides => self
-                .field_focuses
-                .get(&format!("key_override[{idx}].trigger"))
-                .cloned()
-                .or_else(|| Some(self.editor_placeholder_focus.clone())),
-            Panel::AltRepeat => self
-                .field_focuses
-                .get(&format!("alt_repeat_key[{idx}].keycode"))
-                .cloned()
-                .or_else(|| Some(self.editor_placeholder_focus.clone())),
+            _ => first_field_path(panel, idx)
+                .and_then(|path| self.field_focuses.get(&path))
+                .or(Some(&self.editor_placeholder_focus))
+                .cloned(),
         }
     }
 
@@ -487,8 +470,39 @@ impl WorkspacesView {
         self.slot_lists.get(&panel)
     }
 
+    fn select_from_list(
+        &mut self,
+        panel: Panel,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if panel == Panel::Macros
+            && !self
+                .macro_editor
+                .update(cx, |m, cx| m.select_slot(index, window, cx))
+        {
+            // List hooks run while the list is borrowed. Restore focus and selection afterward.
+            cx.defer_in(window, move |this, window, cx| {
+                this.focus_slot(panel, this.active_slot(panel), window, cx);
+            });
+            return false;
+        }
+        self.select_slot(panel, index, cx);
+        true
+    }
+
     fn select_slot(&mut self, panel: Panel, index: usize, cx: &mut Context<Self>) {
         self.active_slots.insert(panel, index);
+        if matches!(
+            panel,
+            Panel::Combos | Panel::KeyOverrides | Panel::AltRepeat
+        ) && let Some(path) = first_field_path(panel, index)
+        {
+            self.field_focuses
+                .entry(path)
+                .or_insert_with(|| cx.focus_handle());
+        }
         if panel == Panel::TapDances {
             self.tap_dance_editor
                 .update(cx, |t, cx| t.sync_from_model(index, cx));
@@ -498,6 +512,20 @@ impl WorkspacesView {
     }
 
     fn sync_from_model(&mut self, cx: &mut Context<Self>) {
+        let generation = self.state.read(cx).model.ui.generation;
+        if self.generation != generation {
+            self.generation = generation;
+            self.last_sync = None;
+            self.active_slots.values_mut().for_each(|index| *index = 0);
+            for list in self.slot_lists.values() {
+                list.update(cx, |l, cx| l.reset_selection(cx));
+            }
+            self.macro_editor
+                .update(cx, |m, cx| m.sync_from_model(0, cx));
+            self.tap_dance_editor
+                .update(cx, |t, cx| t.sync_from_model(0, cx));
+            cx.notify();
+        }
         if !self.state.read(cx).model.ui.canvas_panel {
             return;
         }
@@ -515,7 +543,11 @@ impl WorkspacesView {
         }
 
         let panel = self.state.read(cx).model.ui.panel;
-        let selected_hint = self.active_slots.get(&panel).copied().unwrap_or(0);
+        let selected_hint = if panel == Panel::Macros && self.macro_editor.read(cx).is_dirty() {
+            self.macro_editor.read(cx).index()
+        } else {
+            self.active_slot(panel)
+        };
         let key: SyncKey = {
             let model = &self.state.read(cx).model;
             (
@@ -554,6 +586,7 @@ impl WorkspacesView {
             }
             _ => {}
         }
+        cx.notify();
     }
 
     fn run_slot_action(
@@ -713,12 +746,12 @@ impl WorkspacesView {
                     };
                     (set_targets, dest)
                 };
-                if from.is_empty() {
+                let Some(index) = to.first().copied().filter(|_| !from.is_empty()) else {
                     return;
-                }
+                };
                 shell
                     .update(cx, |s, cx| {
-                        s.apply_op(
+                        if !s.apply_op(
                             OpDto::CopyFeatureSlotsTo {
                                 kind: kind_id,
                                 from,
@@ -727,7 +760,27 @@ impl WorkspacesView {
                             &format!("Duplicated {target_label}"),
                             window,
                             cx,
-                        );
+                        ) {
+                            return;
+                        }
+                        let generation = s.model(cx).ui.generation;
+                        // The duplicate shortcut runs inside a slot list update.
+                        cx.defer_in(window, move |s, window, cx| {
+                            let ui = &s.model(cx).ui;
+                            if ui.generation != generation || !ui.canvas_panel || ui.panel != panel
+                            {
+                                return;
+                            }
+                            s.state.update(cx, |st, _| {
+                                let ui = &mut st.model.ui;
+                                ui.inspector_paths.clear();
+                                ui.base_target = false;
+                                ui.combo_editing = None;
+                            });
+                            s.workspaces
+                                .update(cx, |w, cx| w.focus_slot(panel, index, window, cx));
+                            s.after(Vec::new(), window, cx);
+                        });
                     })
                     .ok();
             }
@@ -758,6 +811,16 @@ impl WorkspacesView {
             }
             SlotMenuId::Swap => {}
         }
+    }
+}
+
+fn first_field_path(panel: Panel, index: usize) -> Option<String> {
+    match panel {
+        Panel::Combos => Some(format!("combo[{index}][0]")),
+        Panel::Macros => None,
+        Panel::TapDances => Some(format!("tap_dance[{index}][0]")),
+        Panel::KeyOverrides => Some(format!("key_override[{index}].trigger")),
+        Panel::AltRepeat => Some(format!("alt_repeat_key[{index}].keycode")),
     }
 }
 
@@ -853,8 +916,9 @@ impl Render for WorkspacesView {
             .track_focus(&self.editor_focus)
             .flex_1()
             .min_w_0()
+            .min_h_0()
             .when(stacked, |d| d.w_full())
-            .max_h_full()
+            .when(!stacked, |d| d.h_full())
             .overflow_y_scroll()
             .p(m.space_4)
             .rounded(m.radius_panel)
@@ -867,8 +931,15 @@ impl Render for WorkspacesView {
         let slots_scroll = div()
             .id("feature-slots-scroll")
             .track_focus(&self.slots_focus)
-            .when(stacked, |d| d.w_full().max_h(px(240.)).flex_none())
-            .when(!stacked, |d| d.w(px(320.)).flex_none().max_h_full())
+            .min_h_0()
+            // Leave the first field row visible at the minimum window height.
+            .when(stacked, |d| {
+                d.w_full()
+                    .h(gpui::relative(0.38))
+                    .max_h(px(180.))
+                    .flex_none()
+            })
+            .when(!stacked, |d| d.w(px(320.)).flex_none().h_full())
             .overflow_y_scroll()
             .children(list);
 
@@ -895,7 +966,7 @@ impl Render for WorkspacesView {
                     .min_h_0()
                     .flex()
                     .when(stacked, |d| d.flex_col().items_stretch())
-                    .when(!stacked, |d| d.flex_row().items_start())
+                    .when(!stacked, |d| d.flex_row().items_stretch())
                     .gap(m.space_4)
                     .child(slots_scroll)
                     .child(editor_pane),

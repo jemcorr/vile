@@ -163,38 +163,46 @@ pub fn render_slot_uses(
         return div()
             .id("slot-uses-empty")
             .debug_selector(|| "slot-uses-empty".into())
-            .text_size(m.font_size_xs)
+            .text_size(m.font_size_md)
             .text_color(c.text_muted)
             .child("Unused")
             .into_any_element();
     }
 
-    let mut chips = div()
-        .id("slot-uses-chips")
+    let mut row = div()
+        .id("slot-uses")
+        .debug_selector(|| "slot-uses".into())
         .flex()
         .flex_row()
         .flex_wrap()
         .items_center()
-        .gap(px(6.));
+        .gap(m.space_2)
+        .child(
+            div()
+                .text_size(m.font_size_md)
+                .text_color(c.text_muted)
+                .child("Used by"),
+        );
     for (ix, chip) in data.visible.into_iter().enumerate() {
         let on_jump = on_jump.clone();
         let jump = chip.jump.clone();
-        chips = chips.child(
+        row = row.child(
             div()
                 .id(("slot-use-chip", ix))
                 .debug_selector(move || format!("slot-use-chip-{ix}"))
                 .role(Role::Button)
                 .aria_label(chip.title.clone())
+                .flex()
+                .items_center()
+                .min_h(px(24.))
                 .px(m.space_2)
-                .py(px(3.))
-                .rounded(m.radius_control)
+                .rounded(px(6.))
                 .border_1()
                 .border_color(c.border)
-                .bg(c.control)
                 .cursor_pointer()
                 .hover(|s| s.bg(c.control_hover).border_color(c.border_strong))
                 .tooltip(Tooltip::text(chip.title))
-                .text_size(m.font_size_xs)
+                .text_size(m.font_size_md)
                 .text_color(c.text)
                 .child(chip.label)
                 .on_click(move |_, window, cx| {
@@ -207,35 +215,23 @@ pub fn render_slot_uses(
     }
     if data.overflow > 0 {
         let rest = data.overflow;
-        chips = chips.child(
+        row = row.child(
             div()
                 .id("slot-uses-overflow")
                 .debug_selector(|| "slot-uses-overflow".into())
+                .flex()
+                .items_center()
+                .min_h(px(24.))
                 .px(m.space_2)
-                .py(px(3.))
-                .rounded(m.radius_control)
+                .rounded(px(6.))
                 .border_1()
                 .border_color(c.border)
                 .bg(c.surface_sunken)
-                .text_size(m.font_size_xs)
+                .text_size(m.font_size_md)
                 .text_color(c.text_muted)
                 .child(SharedString::from(format!("+{rest}"))),
         );
     }
 
-    div()
-        .id("slot-uses")
-        .debug_selector(|| "slot-uses".into())
-        .flex()
-        .flex_col()
-        .gap(m.space_2)
-        .child(
-            div()
-                .text_size(m.font_size_xs)
-                .font_weight(gpui::FontWeight::MEDIUM)
-                .text_color(c.text_muted)
-                .child("Used by"),
-        )
-        .child(chips)
-        .into_any_element()
+    row.into_any_element()
 }

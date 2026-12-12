@@ -123,7 +123,7 @@ pub fn render_combo_editor(
         .flex()
         .flex_row()
         .flex_wrap()
-        .items_center()
+        .items_start()
         .gap(m.space_3);
     for slot in 0..4 {
         let path = format!("combo[{index}][{slot}]");
@@ -166,8 +166,9 @@ pub fn render_combo_editor(
     keycap_row = keycap_row
         .child(
             div()
-                .pb(px(18.))
-                .text_size(m.font_size_lg)
+                .mt(px(18.))
+                .line_height(px(24.))
+                .text_size(px(18.))
                 .text_color(c.text_muted)
                 .child("→"),
         )
@@ -192,20 +193,20 @@ pub fn render_combo_editor(
     let title_block = div()
         .flex()
         .flex_col()
-        .gap(px(2.))
+        .gap(px(3.))
         .child(
             div()
-                .text_size(m.font_size_xs)
+                .text_size(m.font_size_xl)
                 .font_weight(gpui::FontWeight(550.))
-                .text_color(c.text_muted)
+                .text_color(c.text)
                 .child(format!("Combo {index}")),
         )
         .when_some(name, |d, n| {
             d.child(
                 div()
-                    .text_size(px(16.))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(c.text)
+                    .text_size(m.font_size_base)
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_color(c.text_muted)
                     .child(n),
             )
         });
@@ -215,7 +216,7 @@ pub fn render_combo_editor(
         .flex_row()
         .items_start()
         .justify_between()
-        .gap(m.space_3)
+        .gap(m.space_4)
         .child(title_block)
         .child(
             div()
@@ -229,7 +230,7 @@ pub fn render_combo_editor(
         .flex()
         .flex_col()
         .gap(m.space_4)
-        .child(top)
+        .child(top.mb(-m.space_2))
         .child(
             div()
                 .text_size(m.font_size_md)
@@ -260,6 +261,7 @@ pub fn field_props_for(
     focus_handle: FocusHandle,
 ) -> FieldProps {
     let key = view.and_then(|v| v.keycodes.get(&path)).cloned();
+    let previous_key = view.and_then(|v| v.baseline.keycodes.get(&path)).cloned();
     let active = model.field_active(&path);
     let changed = diff_has_field(view, &path);
 
@@ -278,6 +280,7 @@ pub fn field_props_for(
         label,
         aria_label,
         key,
+        previous_key,
         active,
         changed,
         size: FieldSize::Md,

@@ -273,6 +273,122 @@ fn macro_editor_draft_blocks_until_applied_reverted_and_renames(cx: &mut TestApp
 }
 
 #[gpui::test]
+fn macro_editor_commits_structural_edits_without_a_draft(cx: &mut TestAppContext) {
+    let (shell, cx) = mount(cx, "macro-structural");
+    dispatch(&shell, cx, Command::Run(CommandId::PanelMacros));
+    let slot = cx.debug_bounds("slot-macro-1").unwrap().center();
+    cx.simulate_click(slot, Default::default());
+    cx.run_until_parked();
+    let editor = shell.read_with(cx, |s, cx| s.workspaces.read(cx).macro_editor().clone());
+    let actions = |cx: &VisualTestContext| {
+        shell.read_with(cx, |s, cx| {
+            let model = s.model(cx);
+            assert!(!model.has_drafts());
+            model.view().unwrap().macros[1].actions.clone()
+        })
+    };
+
+    editor.update_in(cx, |m, w, cx| {
+        assert_eq!(m.index(), 1);
+        for kind in ["tap", "down", "up", "delay"] {
+            m.add_action(kind, Some(w), cx);
+        }
+        assert!(!m.is_dirty());
+    });
+    cx.run_until_parked();
+    let added = actions(cx);
+    assert_eq!(added.len(), 4);
+    for (action, kind) in added.iter().zip(["tap", "down", "up"]) {
+        assert_eq!(action.kind, kind);
+        assert_eq!(action.keys, ["KC_NO"]);
+    }
+    assert_eq!(added[3].kind, "delay");
+    assert_eq!(added[3].delay, 1);
+
+    editor.update_in(cx, |m, w, cx| {
+        m.move_row(3, 0, Some(w), cx);
+        m.remove_row(1, Some(w), cx);
+        assert!(!m.is_dirty());
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        actions(cx),
+        [added[3].clone(), added[1].clone(), added[2].clone()]
+    );
+
+    dispatch(&shell, cx, Command::Run(CommandId::Undo));
+    assert_eq!(
+        actions(cx),
+        [
+            added[3].clone(),
+            added[0].clone(),
+            added[1].clone(),
+            added[2].clone()
+        ]
+    );
+}
+
+#[gpui::test]
+fn tap_dance_term_commits_on_enter_blur_and_slot_change(cx: &mut TestAppContext) {
+    let (shell, cx) = mount(cx, "tap-dance-term");
+    // GPUI reports focus changes through the active window's focus path.
+    shell.update_in(cx, |_, window, _| window.activate_window());
+    cx.run_until_parked();
+    dispatch(&shell, cx, Command::Run(CommandId::PanelTapDances));
+
+    let click = |cx: &mut VisualTestContext, selector: &'static str| {
+        let at = cx.debug_bounds(selector).unwrap().center();
+        cx.simulate_click(at, Default::default());
+        cx.run_until_parked();
+    };
+    let replace_term = |cx: &mut VisualTestContext, value: &str| {
+        click(cx, "tap-dance-term-input");
+        cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+            "cmd-a"
+        } else {
+            "ctrl-a"
+        });
+        cx.simulate_input(value);
+    };
+    let snapshot = |cx: &VisualTestContext| {
+        shell.read_with(cx, |s, cx| {
+            let view = s.model(cx).view().unwrap();
+            (
+                view.revision,
+                view.tap_dances[0].tapping_term,
+                view.tap_dances[1].tapping_term,
+            )
+        })
+    };
+    let (rev, first, second) = snapshot(cx);
+
+    replace_term(cx, "311");
+    assert_eq!(snapshot(cx), (rev, first, second));
+    click(cx, "field-tap_dance[0][0]");
+    assert_eq!(snapshot(cx), (rev + 1, 311, second));
+
+    replace_term(cx, "312");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(snapshot(cx), (rev + 2, 312, second));
+    click(cx, "field-tap_dance[0][0]");
+    assert_eq!(snapshot(cx), (rev + 2, 312, second));
+
+    replace_term(cx, "313");
+    click(cx, "slot-tapDance-1");
+    assert!(cx.debug_bounds("field-tap_dance[1][0]").is_some());
+    assert_eq!(snapshot(cx), (rev + 3, 313, second));
+
+    for invalid in ["65536", "-1", "abc"] {
+        replace_term(cx, invalid);
+        cx.simulate_keystrokes("enter");
+        assert_eq!(snapshot(cx), (rev + 3, 313, second));
+    }
+    replace_term(cx, "65535");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(snapshot(cx), (rev + 4, 313, 65535));
+}
+
+#[gpui::test]
 fn tap_dance_key_override_and_alt_repeat_editors_apply_changes(cx: &mut TestAppContext) {
     let (shell, cx) = mount(cx, "td-ko-ar");
 

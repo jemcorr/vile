@@ -385,6 +385,7 @@ impl Shell {
     pub(crate) fn after(&mut self, fx: Vec<Effect>, window: &mut Window, cx: &mut Context<Self>) {
         self.run_effects(fx, window, cx);
         self.sync_overlays(window, cx);
+        self.state.update(cx, |_, cx| cx.notify());
         cx.notify();
     }
 

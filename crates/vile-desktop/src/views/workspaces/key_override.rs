@@ -3,8 +3,8 @@
 use std::collections::HashMap;
 
 use gpui::{
-    AnyElement, App, FocusHandle, InteractiveElement, IntoElement, ParentElement, Role,
-    SharedString, StatefulInteractiveElement, Styled, WeakEntity, Window, div, prelude::*, px,
+    AnyElement, App, Div, FocusHandle, InteractiveElement, IntoElement, ParentElement,
+    SharedString, StatefulInteractiveElement, Styled, WeakEntity, Window, div, px,
 };
 use vile_app_core::app::AppModel;
 use vile_app_core::bits::{
@@ -15,7 +15,9 @@ use vile_session::dto::{KeyOverrideDto, OpDto};
 use vile_ui::theme::ActiveTheme;
 
 use super::combo::field_props_for;
-use super::field::{option_switch_row, render_field};
+use super::field::{
+    checkbox_chip, keycode_pair, option_switch_row, render_field, toggle_columns, toggle_group,
+};
 use crate::views::Shell;
 
 /// Field paths used by the key override editor for slot `index`.
@@ -62,10 +64,8 @@ fn mod_chip_group(
     field_tag: &'static str,
     shell: &WeakEntity<Shell>,
     cx: &App,
-) -> AnyElement {
-    let theme = cx.theme();
-    let (c, m) = (&theme.colors, &theme.metrics);
-    let mut chips = div().flex().flex_row().flex_wrap().gap(px(6.));
+) -> Div {
+    let mut chips = div().grid().grid_cols(4).gap(cx.theme().metrics.space_2);
     for (ix, bit) in MOD_BITS.iter().enumerate() {
         let on = has_bit(u32::from(mask), bit.bit);
         let label = lookup(MOD_LABELS, bit.name).unwrap_or(bit.name);
@@ -79,51 +79,30 @@ fn mod_chip_group(
         let sh = shell.clone();
         let bit_name = bit.name;
         chips = chips.child(
-            div()
-                .id(SharedString::from(format!("{group_id}-{bit_name}-{ix}")))
-                .debug_selector(move || format!("ko-{field_tag}-{bit_name}"))
-                .role(Role::Button)
-                .aria_selected(on)
-                .px(m.space_2)
-                .py(px(3.))
-                .rounded(m.radius_control)
-                .border_1()
-                .border_color(if on { c.accent } else { c.border })
-                .when(on, |d| d.bg(c.selection))
-                .when(!on, |d| d.bg(c.control))
-                .cursor_pointer()
-                .text_size(m.font_size_xs)
-                .text_color(if on { c.text } else { c.text_muted })
-                .child(label)
-                .on_click(move |_, w, cx| {
-                    cx.stop_propagation();
-                    apply_override(
-                        updated.clone(),
-                        format!(
-                            "Updated key override {} {field_tag} modifiers",
-                            updated.index
-                        ),
-                        &sh,
-                        w,
-                        cx,
-                    );
-                }),
+            checkbox_chip(
+                SharedString::from(format!("{group_id}-{bit_name}-{ix}")),
+                label,
+                on,
+                cx,
+            )
+            .debug_selector(move || format!("ko-{field_tag}-{bit_name}"))
+            .on_click(move |_, w, cx| {
+                cx.stop_propagation();
+                apply_override(
+                    updated.clone(),
+                    format!(
+                        "Updated key override {} {field_tag} modifiers",
+                        updated.index
+                    ),
+                    &sh,
+                    w,
+                    cx,
+                );
+            }),
         );
     }
 
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(4.))
-        .child(
-            div()
-                .text_size(m.font_size_xs)
-                .font_weight(gpui::FontWeight::MEDIUM)
-                .text_color(c.text_muted)
-                .child(title),
-        )
-        .child(chips)
-        .into_any_element()
+    toggle_group(title, chips, cx)
 }
 
 /// Renders the key override editor for slot `index`.
@@ -138,7 +117,6 @@ pub fn render_key_override_editor(
     let theme = cx.theme().clone();
     let (c, m) = (&theme.colors, &theme.metrics);
     let view = model.view();
-    let stacked = f32::from(window.viewport_size().width) < 760.0;
     let ko = view
         .and_then(|v| v.key_overrides.iter().find(|k| k.index == index))
         .cloned()
@@ -188,29 +166,15 @@ pub fn render_key_override_editor(
     );
 
     let layer_count = view.map(|v| v.layer_count).unwrap_or(0).min(16);
-    let mut layer_chips = div().flex().flex_row().flex_wrap().gap(px(6.));
+    let mut layer_chips = div().grid().grid_cols(5).gap(m.space_2);
     for layer in 0..layer_count {
         let on = has_bit(u32::from(ko.layers), layer as u32);
         let mut next_ko = ko.clone();
         next_ko.layers = toggle_bit(u32::from(ko.layers), layer as u32) as u16;
         let sh = shell.clone();
         layer_chips = layer_chips.child(
-            div()
-                .id(("ko-layer", layer))
+            checkbox_chip(("ko-layer", layer), format!("L{layer}"), on, cx)
                 .debug_selector(move || format!("ko-layer-{layer}"))
-                .role(Role::Button)
-                .aria_selected(on)
-                .px(m.space_2)
-                .py(px(3.))
-                .rounded(m.radius_control)
-                .border_1()
-                .border_color(if on { c.accent } else { c.border })
-                .when(on, |d| d.bg(c.selection))
-                .when(!on, |d| d.bg(c.control))
-                .cursor_pointer()
-                .text_size(m.font_size_xs)
-                .text_color(if on { c.text } else { c.text_muted })
-                .child(format!("L{layer}"))
                 .on_click(move |_, w, cx| {
                     cx.stop_propagation();
                     apply_override(
@@ -224,7 +188,7 @@ pub fn render_key_override_editor(
         );
     }
 
-    let mut option_rows = div().flex().flex_col().gap(px(2.));
+    let mut option_rows = div().flex().flex_col().gap(m.space_2);
     for (ix, bit) in KEY_OVERRIDE_OPTION_BITS.iter().enumerate() {
         let on = has_bit(u32::from(ko.options), bit.bit);
         let label = lookup(KEY_OVERRIDE_OPTION_LABELS, bit.name).unwrap_or(bit.name);
@@ -265,25 +229,10 @@ pub fn render_key_override_editor(
     }
 
     let left_col = div()
-        .flex_1()
-        .min_w_0()
         .flex()
         .flex_col()
-        .gap(m.space_3)
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(4.))
-                .child(
-                    div()
-                        .text_size(m.font_size_xs)
-                        .font_weight(gpui::FontWeight::MEDIUM)
-                        .text_color(c.text_muted)
-                        .child("Layers"),
-                )
-                .child(layer_chips),
-        )
+        .gap(m.space_4)
+        .child(toggle_group("Layers", layer_chips, cx))
         .child(mod_chip_group(
             "ko-trig-mods",
             "Trigger mods",
@@ -312,21 +261,6 @@ pub fn render_key_override_editor(
             cx,
         ));
 
-    let right_col = div()
-        .flex_1()
-        .min_w_0()
-        .flex()
-        .flex_col()
-        .gap(px(4.))
-        .child(
-            div()
-                .text_size(m.font_size_xs)
-                .font_weight(gpui::FontWeight::MEDIUM)
-                .text_color(c.text_muted)
-                .child("Options"),
-        )
-        .child(option_rows);
-
     div()
         .id("key-override-editor")
         .debug_selector(|| "key-override-editor".into())
@@ -335,36 +269,17 @@ pub fn render_key_override_editor(
         .gap(m.space_4)
         .child(
             div()
-                .text_size(m.font_size_xs)
+                .text_size(m.font_size_xl)
+                .line_height(px(22.))
                 .font_weight(gpui::FontWeight(550.))
-                .text_color(c.text_muted)
+                .text_color(c.text)
                 .child(format!("Key override {index}")),
         )
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .flex_wrap()
-                .items_center()
-                .gap(m.space_3)
-                .child(trig_field)
-                .child(
-                    div()
-                        .pb(px(18.))
-                        .text_size(m.font_size_lg)
-                        .text_color(c.text_muted)
-                        .child("→"),
-                )
-                .child(repl_field),
-        )
-        .child(
-            div()
-                .flex()
-                .when(stacked, |d| d.flex_col())
-                .when(!stacked, |d| d.flex_row().items_start())
-                .gap(m.space_5)
-                .child(left_col)
-                .child(right_col),
-        )
+        .child(keycode_pair(trig_field, repl_field, cx))
+        .child(toggle_columns(
+            left_col,
+            toggle_group("Options", option_rows, cx),
+            cx,
+        ))
         .into_any_element()
 }
