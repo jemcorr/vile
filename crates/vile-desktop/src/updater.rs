@@ -476,12 +476,15 @@ fn write_payload(dir: &Path, name: &str, archive: &[u8]) -> Result<PathBuf, Stri
 
 fn private_directory(parent: &Path) -> Result<PathBuf, String> {
     static NEXT_ID: AtomicU64 = AtomicU64::new(0);
-    let mut builder = fs::DirBuilder::new();
     #[cfg(unix)]
-    {
+    let builder = {
         use std::os::unix::fs::DirBuilderExt;
+        let mut builder = fs::DirBuilder::new();
         builder.mode(0o700);
-    }
+        builder
+    };
+    #[cfg(not(unix))]
+    let builder = fs::DirBuilder::new();
     for _ in 0..128 {
         let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
         let path = parent.join(format!(".vile-update-{}-{id}", std::process::id()));
@@ -594,6 +597,8 @@ fn install_appimage(payload: &Path, target: &Path) -> Result<(), String> {
             use std::os::unix::fs::PermissionsExt;
             file.set_permissions(fs::Permissions::from_mode(permissions.mode() & 0o777))?;
         }
+        #[cfg(not(unix))]
+        let _ = &permissions;
         file.sync_all()?;
         fs::rename(&replacement, target)
     })();
