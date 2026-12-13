@@ -1,10 +1,11 @@
 //! Board painting: one `canvas` pass draws every keycap (fill, outline, labels, caption, change
 //! mark) and the marquee, from data computed once per render (`Keyboard.svelte`, `canvas.css`).
-//! Rotated keys are rotated outlines with upright labels at the rotated centre (PD10).
+//! Rotated keys paint rotated outlines, and their legends and captions rotate with them through
+//! `paint_svg` (see `rotated_label_svg`).
 
 use gpui::{
     App, BorderStyle, Bounds, Corners, Edges, Hsla, PathBuilder, Pixels, Rgba, SharedString,
-    TextAlign, TextRun, Window, point, px, quad, size,
+    TextAlign, TextRun, TransformationMatrix, Window, point, px, quad, radians, size,
 };
 use vile_app_core::app::AppModel;
 use vile_app_core::geometry::{
@@ -285,6 +286,77 @@ pub struct Scene {
     pub matrix_empties: Vec<GridPosition>,
 }
 
+/// The device-pixel rotation of a rotated key's labels about its centre; `None` when upright.
+/// Upright keys keep the text-system path; rotated ones go through [`rotated_label_svg`].
+pub(crate) fn label_rotation(
+    degrees: f64,
+    centre: gpui::Point<Pixels>,
+    scale_factor: f32,
+) -> Option<TransformationMatrix> {
+    if degrees == 0.0 {
+        return None;
+    }
+    Some(
+        TransformationMatrix::unit()
+            .translate(centre.scale(scale_factor))
+            .rotate(radians(degrees.to_radians() as f32))
+            .translate(centre.scale(-scale_factor)),
+    )
+}
+
+/// The SVG family for a gpui font family. gpui's `.SystemUIFont` is SF on macOS, whose
+/// variable face (`SFNS.ttf`) fontdb lists as "System Font"; usvg applies its `opsz` axis
+/// from the font size, as Core Text does.
+fn svg_family(family: &str) -> &str {
+    if family == ".SystemUIFont" {
+        "System Font"
+    } else {
+        family
+    }
+}
+
+/// One label line as an SVG `<text>` document of `w`×`h` SVG units, centred, with its
+/// baseline `base` units from the top. GPUI has no public way to rotate shaped text, but
+/// `paint_svg` takes a transformation, and its renderer shapes `<text>` with the system fonts.
+pub(crate) fn rotated_label_svg(
+    text: &str,
+    font: &gpui::Font,
+    font_size: f32,
+    w: f32,
+    h: f32,
+    base: f32,
+) -> String {
+    let mut esc = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            '&' => esc.push_str("&amp;"),
+            '<' => esc.push_str("&lt;"),
+            '>' => esc.push_str("&gt;"),
+            '"' => esc.push_str("&quot;"),
+            c => esc.push(c),
+        }
+    }
+    let family = svg_family(&font.family).replace('"', "");
+    let weight = font.weight.0.round();
+    let style = match font.style {
+        gpui::FontStyle::Normal => "normal",
+        gpui::FontStyle::Italic => "italic",
+        gpui::FontStyle::Oblique => "oblique",
+    };
+    format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}"><text xml:space="preserve" x="{x}" y="{base}" text-anchor="middle" font-family="{family}" font-size="{font_size}" font-weight="{weight}" font-style="{style}">{esc}</text></svg>"#,
+        x = w / 2.0,
+    )
+}
+
+/// A stable hash of a label document, for its sprite-atlas path.
+fn fxhash(s: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    s.hash(&mut h);
+    h.finish()
+}
+
 fn rot(key: &BoardKeyDto, p: Point) -> Point {
     geometry::rotate(key, p)
 }
@@ -419,17 +491,20 @@ impl Scene {
                     }
                 }
             }
-            // Labels stay upright at the rotated centre (PD10).
-            let centre = rot(
-                key,
-                Point {
-                    x: key.x + key.w / 2.0,
-                    y: key.y + key.h / 2.0,
-                },
+            // Upright keys centre labels on the key; rotated keys lay them out upright about the
+            // key centre and rotate the result with the keycap.
+            let centre = self.gp(
+                o,
+                rot(
+                    key,
+                    Point {
+                        x: key.x + key.w / 2.0 + GAP / (2.0 * U),
+                        y: key.y + key.h / 2.0 + GAP / (2.0 * U),
+                    },
+                ),
             );
-            let cpx = self.gp(o, centre);
-            let half = GAP / 2.0 * self.view.scale;
-            let (cx_px, cy_px) = (cpx.x + px(half as f32), cpx.y + px(half as f32));
+            let transformation = label_rotation(key.r, centre, window.scale_factor());
+            let (cx_px, cy_px) = (centre.x, centre.y);
             let wide = px(((key.w * U - GAP) * self.view.scale) as f32);
             let n = k.lines.len() as f64;
             let lift = if k.caption.is_some() { 4.0 } else { 0.0 };
@@ -459,6 +534,31 @@ impl Scene {
                 );
                 let lh = fs * 1.25;
                 let top = baseline - fs * 0.85;
+                // `paint_svg` is a monochrome mask, so colour emoji lines stay upright.
+                let emoji = || {
+                    line.runs
+                        .iter()
+                        .any(|r| r.glyphs.iter().any(|g| g.is_emoji))
+                };
+                if let Some(transformation) = transformation.filter(|_| !emoji()) {
+                    let scale = self.view.scale as f32;
+                    // The line box in SVG units, so the bytes (and atlas key path) don't change
+                    // with zoom; `paint_svg` rasterizes them at the zoomed size.
+                    let box_w = wide / px(scale);
+                    let box_h = (size_svg * 1.25) as f32;
+                    let base = ((lh - line.ascent - line.descent) / 2.0 + line.ascent) / px(scale);
+                    let svg = rotated_label_svg(text, &font, size_svg as f32, box_w, box_h, base);
+                    let bounds = Bounds::new(point(cx_px - wide / 2.0, top), size(wide, lh));
+                    let _ = window.paint_svg(
+                        bounds,
+                        SharedString::from(format!("vile-label:{:x}", fxhash(&svg))),
+                        Some(svg.as_bytes()),
+                        transformation,
+                        color,
+                        cx,
+                    );
+                    return;
+                }
                 let _ = line.paint(
                     point(cx_px - wide / 2.0, top),
                     lh,
@@ -481,17 +581,16 @@ impl Scene {
                 text_line(line, size_svg, color, baseline, window, cx);
             }
             if let Some(caption) = &k.caption {
-                let bottom = self.gp(
-                    o,
-                    rot(
-                        key,
-                        Point {
-                            x: key.x + key.w / 2.0,
-                            y: key.y + key.h - 6.0 / U,
-                        },
-                    ),
+                // 6 SVG units above the bottom edge, measured along the key's own axis.
+                let below = (key.h * U / 2.0 - GAP / 2.0 - 6.0) * self.view.scale;
+                text_line(
+                    caption,
+                    9.0,
+                    c.text_muted,
+                    cy_px + px(below as f32),
+                    window,
+                    cx,
                 );
-                text_line(caption, 9.0, c.text_muted, bottom.y, window, cx);
             }
             if self.matrix {
                 let label = matrix_label(GridPosition {
@@ -592,5 +691,33 @@ impl Scene {
                 BorderStyle::Solid,
             ));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_rotated_keys_take_the_rotated_label_path() {
+        let centre = point(px(100.), px(50.));
+        assert!(label_rotation(0.0, centre, 2.0).is_none());
+        let m = label_rotation(15.0, centre, 2.0).expect("rotated key rotates its labels");
+        // The key centre (in device pixels) stays fixed; other points turn about it.
+        let c = point(px(200.), px(100.));
+        let fixed = m.apply(c);
+        assert!((fixed.x - px(200.)).abs() < px(1e-3) && (fixed.y - px(100.)).abs() < px(1e-3));
+        let moved = m.apply(point(px(300.), px(100.)));
+        assert!(moved.y > px(100.));
+    }
+
+    #[test]
+    fn rotated_label_svg_uses_the_system_font_and_escapes_text() {
+        let font = gpui::font(".SystemUIFont");
+        let svg = rotated_label_svg("<&\"", &font, 15.0, 50.0, 18.75, 14.7);
+        assert!(svg.contains(r#"font-family="System Font""#), "{svg}");
+        assert!(svg.contains("&lt;&amp;&quot;</text>"), "{svg}");
+        assert!(svg.contains(r#"text-anchor="middle""#));
+        assert!(svg.contains(r#"font-size="15""#));
     }
 }

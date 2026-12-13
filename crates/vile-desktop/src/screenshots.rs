@@ -139,6 +139,37 @@ pub fn write(dir: &Path) {
     let name = most_rotated();
     println!("most rotated profile: {name}");
     shoot(&mut cx, profile_model(name), &dir.join("board-rotated.png"));
+    for (mode, theme) in [
+        (vile_ui::theme::ThemeMode::Light, "light"),
+        (vile_ui::theme::ThemeMode::Dark, "dark"),
+    ] {
+        cx.update(|cx| vile_ui::theme::set_mode(cx, mode));
+        shoot(
+            &mut cx,
+            profile_model(name),
+            &dir.join(format!("board-rotated-{theme}.png")),
+        );
+        let mut max = model();
+        let thumb = max
+            .view()
+            .and_then(|v| v.board.as_ref())
+            .and_then(|b| b.keys.iter().find(|k| k.r != 0.0).map(|k| k.id.clone()))
+            .unwrap_or_default();
+        max.dispatch(vile_app_core::app::Command::SetBoardZoom(
+            vile_app_core::settings::BoardZoom::Scale(4.0),
+        ));
+        shoot_with_setup(
+            &mut cx,
+            max,
+            &dir.join(format!("corne-max-zoom-{theme}.png")),
+            (1100., 760.),
+            2,
+            move |shell, _, cx| {
+                shell.board.update(cx, |board, cx| board.reveal(&thumb, cx));
+            },
+        );
+    }
+    cx.update(|cx| vile_ui::theme::set_mode(cx, vile_ui::theme::ThemeMode::Light));
     let mut selected = model();
     let ids: Vec<String> = selected
         .view()
