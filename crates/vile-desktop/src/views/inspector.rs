@@ -1062,6 +1062,7 @@ impl Render for InspectorView {
                 .debug_selector(|| "inspector-resize".into())
                 .child(
                     ResizeHandle::new("inspector-resize", Axis::Vertical, "Resize inspector")
+                        .quiet(true)
                         .on_drag(move |delta, window, cx| {
                             drag.update(cx, |v, cx| {
                                 let viewport = f32::from(window.viewport_size().width);
