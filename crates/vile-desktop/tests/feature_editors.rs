@@ -2,10 +2,10 @@
 
 use std::path::PathBuf;
 
-use gpui::{Entity, MouseButton, TestAppContext, VisualTestContext};
+use gpui::{Entity, MouseButton, TestAppContext, VisualTestContext, px, size};
 use vile_app_core::app::{AppModel, Command};
 use vile_app_core::bits::{ALT_REPEAT_OPTION_BITS, KEY_OVERRIDE_OPTION_BITS, MOD_BITS, has_bit};
-use vile_app_core::modes::Panel;
+use vile_app_core::modes::{Mode, Panel};
 use vile_app_core::registry::CommandId;
 use vile_app_core::settings::Settings;
 use vile_desktop::menus;
@@ -47,6 +47,136 @@ fn mount<'a>(cx: &'a mut TestAppContext, tag: &str) -> (Entity<Shell>, &'a mut V
 fn dispatch(shell: &Entity<Shell>, cx: &mut VisualTestContext, cmd: Command) {
     shell.update_in(cx, |s, w, cx| s.dispatch(cmd, w, cx));
     cx.run_until_parked();
+}
+
+#[gpui::test]
+fn feature_captions_select_and_open_their_labeled_fields(cx: &mut TestAppContext) {
+    let (shell, cx) = mount(cx, "field-captions");
+    cx.simulate_resize(size(px(1792.), px(1084.)));
+    for (panel, path, keycap, caption) in [
+        (
+            CommandId::PanelCombos,
+            "combo[0][4]",
+            "field-combo[0][4]",
+            "field-caption-combo[0][4]",
+        ),
+        (
+            CommandId::PanelTapDances,
+            "tap_dance[0][0]",
+            "field-tap_dance[0][0]",
+            "field-caption-tap_dance[0][0]",
+        ),
+        (
+            CommandId::PanelKeyOverrides,
+            "key_override[0].trigger",
+            "field-key_override[0].trigger",
+            "field-caption-key_override[0].trigger",
+        ),
+        (
+            CommandId::PanelAltRepeat,
+            "alt_repeat_key[0].alt_keycode",
+            "field-alt_repeat_key[0].alt_keycode",
+            "field-caption-alt_repeat_key[0].alt_keycode",
+        ),
+        (
+            CommandId::PanelMacros,
+            "macro[1][0][1]",
+            "field-macro[1][0][1]",
+            "field-caption-macro[1][0][1]",
+        ),
+    ] {
+        dispatch(&shell, cx, Command::Run(panel));
+        if panel == CommandId::PanelMacros {
+            let slot = cx.debug_bounds("slot-macro-1").unwrap().center();
+            cx.simulate_click(slot, Default::default());
+            cx.run_until_parked();
+            let editor = shell.read_with(cx, |s, cx| s.workspaces.read(cx).macro_editor().clone());
+            editor.update_in(cx, |m, w, cx| m.add_action("tap", Some(w), cx));
+            cx.run_until_parked();
+        }
+
+        let square = cx.debug_bounds(keycap).unwrap();
+        let label = cx.debug_bounds(caption).unwrap();
+        assert_eq!(square.center().x, label.center().x);
+        assert!(square.bottom() < label.top());
+        cx.simulate_click(label.center(), Default::default());
+        cx.run_until_parked();
+        shell.read_with(cx, |s, cx| {
+            assert_eq!(s.model(cx).active_feature_path(), [path]);
+        });
+
+        // Selecting the field may move the form to make room for its inspector.
+        let at = cx.debug_bounds(caption).unwrap().center();
+        cx.simulate_event(gpui::MouseDownEvent {
+            position: at,
+            button: MouseButton::Left,
+            modifiers: Default::default(),
+            click_count: 2,
+            first_mouse: false,
+        });
+        cx.simulate_event(gpui::MouseUpEvent {
+            position: at,
+            button: MouseButton::Left,
+            modifiers: Default::default(),
+            click_count: 2,
+        });
+        cx.run_until_parked();
+        shell.read_with(cx, |s, cx| {
+            assert_eq!(s.model(cx).active_feature_path(), [path]);
+            assert_eq!(s.model(cx).ui.mode, Mode::Insert, "{caption}");
+        });
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+    }
+}
+
+#[gpui::test]
+fn toggle_editors_keep_equal_columns_and_named_switches_in_narrow_forms(cx: &mut TestAppContext) {
+    let (shell, cx) = mount(cx, "narrow-toggle-columns");
+    cx.simulate_resize(size(px(660.), px(1084.)));
+    for (panel, mods, switches) in [
+        (
+            CommandId::PanelKeyOverrides,
+            ["ko-trigger-LCTL", "ko-trigger-LGUI"],
+            &[
+                "ko-opt-track-activation: trigger down",
+                "ko-opt-track-activation: required mod down",
+                "ko-opt-track-activation: negative mod up",
+                "ko-opt-track-one mod",
+                "ko-opt-track-no reregister trigger",
+                "ko-opt-track-no unregister on other key down",
+                "ko-enabled",
+            ][..],
+        ),
+        (
+            CommandId::PanelAltRepeat,
+            ["ar-mod-LCTL", "ar-mod-LGUI"],
+            &[
+                "ar-opt-track-default to this alt key",
+                "ar-opt-track-bidirectional",
+                "ar-opt-track-ignore mod handedness",
+                "ar-enabled",
+            ][..],
+        ),
+    ] {
+        dispatch(&shell, cx, Command::Run(panel));
+        let chips = cx.debug_bounds("toggle-chips-column").unwrap();
+        let options = cx.debug_bounds("toggle-options-column").unwrap();
+        assert!((chips.size.width - options.size.width).abs() <= px(1.));
+        assert_eq!(options.left() - chips.right(), px(24.));
+        assert_eq!(options.top(), chips.top());
+        let first_mod = cx.debug_bounds(mods[0]).unwrap();
+        let fourth_mod = cx.debug_bounds(mods[1]).unwrap();
+        assert!(fourth_mod.top() > first_mod.top(), "modifiers should wrap");
+        assert!(fourth_mod.right() <= chips.right());
+        for selector in switches {
+            let switch = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector}"));
+            assert!(switch.left() >= options.left());
+            assert!(switch.right() <= options.right());
+        }
+    }
 }
 
 #[gpui::test]
@@ -408,9 +538,7 @@ fn tap_dance_key_override_and_alt_repeat_editors_apply_changes(cx: &mut TestAppC
     cx.simulate_mouse_up(ko_layer, MouseButton::Left, Default::default());
     cx.run_until_parked();
 
-    let mod_sel: &'static str =
-        Box::leak(format!("ko-trigger-{}", MOD_BITS[0].name).into_boxed_str());
-    let ko_mod = cx.debug_bounds(mod_sel).unwrap().center();
+    let ko_mod = cx.debug_bounds("ko-trigger-LCTL").unwrap().center();
     cx.simulate_mouse_down(ko_mod, MouseButton::Left, Default::default());
     cx.simulate_mouse_up(ko_mod, MouseButton::Left, Default::default());
     cx.run_until_parked();
@@ -421,9 +549,10 @@ fn tap_dance_key_override_and_alt_repeat_editors_apply_changes(cx: &mut TestAppC
             KEY_OVERRIDE_OPTION_BITS[0].bit,
         )
     });
-    let ko_opt_sel: &'static str =
-        Box::leak(format!("ko-opt-{}", KEY_OVERRIDE_OPTION_BITS[0].name).into_boxed_str());
-    let ko_opt = cx.debug_bounds(ko_opt_sel).unwrap().center();
+    let ko_opt = cx
+        .debug_bounds("ko-opt-track-activation: trigger down")
+        .unwrap()
+        .center();
     cx.simulate_mouse_down(ko_opt, MouseButton::Left, Default::default());
     cx.simulate_mouse_up(ko_opt, MouseButton::Left, Default::default());
     cx.run_until_parked();
@@ -455,9 +584,7 @@ fn tap_dance_key_override_and_alt_repeat_editors_apply_changes(cx: &mut TestAppC
     });
     dispatch(&shell, cx, Command::Assign(kv_a));
 
-    let ar_mod_sel: &'static str =
-        Box::leak(format!("ar-mod-{}", MOD_BITS[0].name).into_boxed_str());
-    let ar_mod = cx.debug_bounds(ar_mod_sel).unwrap().center();
+    let ar_mod = cx.debug_bounds("ar-mod-LCTL").unwrap().center();
     cx.simulate_mouse_down(ar_mod, MouseButton::Left, Default::default());
     cx.simulate_mouse_up(ar_mod, MouseButton::Left, Default::default());
     cx.run_until_parked();
@@ -466,9 +593,10 @@ fn tap_dance_key_override_and_alt_repeat_editors_apply_changes(cx: &mut TestAppC
         .iter()
         .find(|b| b.name != "enabled")
         .unwrap();
-    let ar_opt_sel: &'static str =
-        Box::leak(format!("ar-opt-{}", non_enabled.name).into_boxed_str());
-    let ar_opt = cx.debug_bounds(ar_opt_sel).unwrap().center();
+    let ar_opt = cx
+        .debug_bounds("ar-opt-track-default to this alt key")
+        .unwrap()
+        .center();
     cx.simulate_mouse_down(ar_opt, MouseButton::Left, Default::default());
     cx.simulate_mouse_up(ar_opt, MouseButton::Left, Default::default());
     cx.run_until_parked();

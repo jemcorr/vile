@@ -14,7 +14,7 @@ use vile_ui::dnd::DraggableExt;
 use vile_ui::theme::ActiveTheme;
 use vile_ui::tooltip::Tooltip;
 
-/// Tile height in the floating popup (`min-height: 62px`).
+/// Minimum tile height in the floating popup (`min-height: 62px`).
 pub const TILE_H: f32 = 62.;
 /// Gap between tiles (`gap: var(--space-2)` less the popup's 1px: 7px as the Svelte grid renders).
 pub const GAP: f32 = 7.;
@@ -146,7 +146,7 @@ pub fn tile_row(
 ) -> AnyElement {
     let mut row = div().flex().flex_row().gap(px(GAP)).pb(px(GAP)).w_full();
     for cell in cells {
-        row = row.child(div().flex_1().min_w_0().child(tile_element(
+        row = row.child(div().flex().flex_1().min_w_0().child(tile_element(
             cell,
             cell.index == highlight,
             pick,
@@ -191,15 +191,14 @@ fn tile_element(cell: &Cell, highlighted: bool, pick: &Pick, cx: &App) -> AnyEle
         .debug_selector(move || selector.clone())
         .role(Role::Button)
         .aria_label(t.aria_label.clone())
-        .h(px(TILE_H))
+        .min_h(px(TILE_H))
         .w_full()
         .flex()
         .flex_col()
         .items_center()
         .justify_center()
         .gap(px(3.))
-        .px(m.space_1)
-        .overflow_hidden()
+        .p(m.space_2)
         .rounded(px(7.))
         .bg(fill)
         .border_1()

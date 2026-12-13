@@ -121,7 +121,14 @@ impl Render for SlotHarness {
             .bg(c.background)
             .track_focus(&self.root_focus)
             .on_key_down(|_: &KeyDownEvent, _, _| {})
-            .child(self.list.clone())
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .w(px(320.))
+                    .h(px(242.))
+                    .child(self.list.clone()),
+            )
             .child(self.input.clone())
             .child(self.overlays.render(window, cx))
     }
@@ -196,6 +203,18 @@ fn sample_combos() -> Vec<SlotItem> {
             changed: false,
         },
     ]
+}
+
+fn slots_with_capacity(count: usize) -> Vec<SlotItem> {
+    let mut slots = sample_combos();
+    slots.extend((slots.len()..count).map(|index| SlotItem {
+        index,
+        title: String::new(),
+        empty: true,
+        disabled: false,
+        changed: false,
+    }));
+    slots
 }
 
 fn focus_slot(h: &Entity<SlotHarness>, cx: &mut VisualTestContext, idx: usize) {
@@ -469,15 +488,21 @@ fn toggles_a_picked_set_with_shift_and_command_clicks_seeded_with_active_slot(
 /// vitest: components/FeatureSlotList.test.ts "feature slot selection > moves with arrows within a column and jumps between the two columns"
 #[gpui::test]
 fn moves_with_arrows_within_column_and_jumps_between_columns(cx: &mut TestAppContext) {
-    // 6 slots => 2 columns of 3 rows: left = 0,1,2; right = 3,4,5.
-    let (h, cx) = mount(cx, SlotKind::Combo, sample_combos(), 0, None, false);
+    // A partial second column still starts at row capacity 16 for combos.
+    let (h, cx) = mount(cx, SlotKind::Combo, slots_with_capacity(18), 0, None, false);
+    let active = cx.debug_bounds("slot-combo-0").unwrap();
+    let first_right = cx.debug_bounds("slot-combo-16").unwrap();
+    assert_eq!(active.size.height, px(28.));
+    assert_eq!(first_right.origin.y, active.origin.y);
+    assert_eq!(first_right.size.width, active.size.width);
+    assert!(first_right.origin.x > active.origin.x);
     focus_slot(&h, cx, 0);
     cx.simulate_keystrokes("down");
     cx.run_until_parked();
     h.read_with(cx, |s, cx| assert_eq!(s.list.read(cx).selected(), 1));
     cx.simulate_keystrokes("right");
     cx.run_until_parked();
-    h.read_with(cx, |s, cx| assert_eq!(s.list.read(cx).selected(), 4));
+    h.read_with(cx, |s, cx| assert_eq!(s.list.read(cx).selected(), 17));
     cx.simulate_keystrokes("left");
     cx.run_until_parked();
     h.read_with(cx, |s, cx| assert_eq!(s.list.read(cx).selected(), 1));
@@ -486,6 +511,96 @@ fn moves_with_arrows_within_column_and_jumps_between_columns(cx: &mut TestAppCon
     h.read_with(cx, |s, cx| assert_eq!(s.list.read(cx).selected(), 0));
     cx.simulate_keystrokes("up left");
     h.read_with(cx, |s, cx| assert_eq!(s.list.read(cx).selected(), 0));
+}
+
+#[gpui::test]
+fn reveals_slots_when_navigating_past_the_visible_rows_and_columns(cx: &mut TestAppContext) {
+    let (h, cx) = mount(cx, SlotKind::Macro, slots_with_capacity(19), 0, None, false);
+    let viewport = cx.debug_bounds("feature-slot-viewport").unwrap();
+    assert!(cx.debug_bounds("slot-macro-7").unwrap().bottom() > viewport.bottom());
+    focus_slot(&h, cx, 0);
+    cx.simulate_keystrokes("right right");
+    cx.run_until_parked();
+    h.read_with(cx, |s, cx| assert_eq!(s.list.read(cx).selected(), 16));
+    let selected = cx.debug_bounds("slot-macro-16").unwrap();
+    assert!(
+        viewport.contains(&selected.origin),
+        "{selected:?} outside {viewport:?}"
+    );
+    assert!(
+        selected.right() <= viewport.right(),
+        "{selected:?} outside {viewport:?}"
+    );
+
+    cx.simulate_keystrokes("left left down down down down down down down down");
+    cx.run_until_parked();
+    h.read_with(cx, |s, cx| assert_eq!(s.list.read(cx).selected(), 7));
+    let selected = cx.debug_bounds("slot-macro-7").unwrap();
+    assert!(
+        viewport.contains(&selected.origin),
+        "{selected:?} outside {viewport:?}"
+    );
+    assert!(
+        selected.bottom() <= viewport.bottom(),
+        "{selected:?} outside {viewport:?}"
+    );
+    let other = cx.debug_bounds("slot-macro-15").unwrap().center();
+    cx.simulate_click(other, Default::default());
+    h.read_with(cx, |s, cx| assert_eq!(s.list.read(cx).selected(), 15));
+}
+
+#[gpui::test]
+fn pointer_drag_updates_target_and_copy_mode_and_clears_on_escape(cx: &mut TestAppContext) {
+    let (h, cx) = mount(cx, SlotKind::Combo, sample_combos(), 0, None, false);
+    let source = cx.debug_bounds("slot-combo-0").unwrap().center();
+    let filled = cx.debug_bounds("slot-combo-1").unwrap().center();
+    let empty = cx.debug_bounds("slot-combo-2").unwrap().center();
+    let no_mods = Modifiers::default();
+    let alt = Modifiers {
+        alt: true,
+        ..no_mods
+    };
+
+    cx.simulate_mouse_move(source, None, no_mods);
+    cx.simulate_mouse_down(source, MouseButton::Left, no_mods);
+    cx.simulate_mouse_move(source + point(px(4.), px(0.)), MouseButton::Left, no_mods);
+    h.read_with(cx, |s, cx| assert_eq!(s.list.read(cx).held_slot(), Some(0)));
+    cx.simulate_mouse_move(filled, MouseButton::Left, no_mods);
+    h.read_with(cx, |s, cx| {
+        assert_eq!(s.list.read(cx).drop_target(), Some((1, "Swap".into())))
+    });
+    cx.simulate_mouse_move(empty, MouseButton::Left, no_mods);
+    h.read_with(cx, |s, cx| {
+        assert_eq!(s.list.read(cx).drop_target(), Some((2, "Move".into())))
+    });
+    cx.simulate_modifiers_change(alt);
+    h.read_with(cx, |s, cx| {
+        assert_eq!(s.list.read(cx).drop_target(), Some((2, "Copy".into())))
+    });
+    cx.simulate_modifiers_change(no_mods);
+    h.read_with(cx, |s, cx| {
+        assert_eq!(s.list.read(cx).drop_target(), Some((2, "Move".into())))
+    });
+    let viewport = cx.update(|window, _| window.viewport_size());
+    cx.simulate_mouse_move(
+        point(viewport.width - px(2.), viewport.height - px(2.)),
+        MouseButton::Left,
+        no_mods,
+    );
+    cx.run_until_parked();
+    h.read_with(cx, |s, cx| assert_eq!(s.list.read(cx).drop_target(), None));
+    let preview = cx.debug_bounds("drag-preview").unwrap();
+    assert_eq!(preview.left(), viewport.width - px(348.));
+    assert_eq!(preview.top(), viewport.height - px(56.));
+    assert!(preview.size.height >= px(34.));
+    assert!(preview.right() <= viewport.width - px(8.));
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    h.read_with(cx, |s, cx| {
+        assert_eq!(s.list.read(cx).held_slot(), None);
+        assert_eq!(s.list.read(cx).drop_target(), None);
+    });
+    assert!(events_of(&h, cx).is_empty());
 }
 
 /// vitest: components/FeatureSlotList.test.ts "feature slot selection > extends the picked range with Shift+arrows from the anchor"

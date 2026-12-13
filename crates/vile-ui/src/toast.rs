@@ -19,7 +19,7 @@ use gpui::{
     RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
 
-use crate::controls::{Button, ButtonVariant, Icon};
+use crate::controls::Button;
 use crate::theme::ActiveTheme;
 use crate::tooltip::Tooltip;
 
@@ -124,20 +124,20 @@ impl Toast {
 }
 
 impl RenderOnce for Toast {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         if !self.visible {
             return Empty.into_any_element();
         }
         let theme = cx.theme();
         let c = &theme.colors;
         let m = &theme.metrics;
-        let accent = if self.data.error { c.danger } else { c.border };
+        let width = (window.viewport_size().width - m.space_5 * 2.).min(MAX_WIDTH);
 
         let mut message = div()
             .id((self.id.clone(), "message"))
             .min_w_0()
             .flex_1()
-            .text_color(c.text)
+            .text_color(c.text_muted)
             .child(self.data.text.clone());
         if let Some(detail) = self.data.detail.clone() {
             message = message.tooltip(Tooltip::text(detail));
@@ -150,7 +150,7 @@ impl RenderOnce for Toast {
             } else {
                 Role::Status
             })
-            .max_w(MAX_WIDTH)
+            .max_w(width.max(px(0.)))
             .flex()
             .flex_row()
             .items_center()
@@ -159,14 +159,16 @@ impl RenderOnce for Toast {
             .py(m.space_2)
             .bg(c.surface_raised)
             .border_1()
-            .border_color(accent)
-            .rounded(m.radius_panel)
+            .border_color(c.border_strong)
+            .rounded(px(10.))
             .text_size(m.font_size_md)
             .child(message);
 
         if let Some((label, handler)) = self.data.action {
             let action = Button::new((self.id.clone(), "action"), label)
-                .variant(ButtonVariant::Ghost)
+                .text_size(m.font_size_sm)
+                .py(px(2.))
+                .text_color(c.focus_ring)
                 .on_click(move |_, window, cx| handler(window, cx));
             el = el.child(
                 div()
@@ -177,12 +179,10 @@ impl RenderOnce for Toast {
         }
 
         if self.data.dismissible {
-            let mut dismiss = Button::icon(
-                (self.id.clone(), "dismiss"),
-                Icon::Close,
-                self.data.dismiss_label,
-            )
-            .variant(ButtonVariant::Ghost);
+            let mut dismiss = Button::new((self.id.clone(), "dismiss"), "Dismiss")
+                .aria_label(self.data.dismiss_label)
+                .text_size(m.font_size_sm)
+                .py(px(2.));
             if let Some(handler) = self.on_dismiss {
                 dismiss = dismiss.on_click(move |event, window, cx| handler(event, window, cx));
             }

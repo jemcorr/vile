@@ -6,7 +6,10 @@ use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::Duration;
 
-use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, px, size};
+use gpui::{
+    Entity, Modifiers, ScrollDelta, ScrollEvent, ScrollSource, TestAppContext, TouchPhase,
+    VisualTestContext, point, px, size,
+};
 use vile_app_core::app::{AppModel, Applying};
 use vile_app_core::apply_view::{section_name, unlock_fraction};
 use vile_app_core::settings::Settings;
@@ -863,4 +866,49 @@ fn long_path_does_not_overflow_narrow_window(cx: &mut TestAppContext) {
         panel.right() <= px(820.) && panel.left() >= px(0.),
         "apply sheet overflowed narrow viewport: {panel:?}"
     );
+}
+
+#[gpui::test]
+fn long_review_scrolls_to_the_controls_in_a_short_window(cx: &mut TestAppContext) {
+    let mut rev = sample_review();
+    rev.changes.extend((0..24).map(|i| Change {
+        field: format!("encoder {i} 0 cw"),
+        section: Some(Section::Encoders),
+        from: "a".into(),
+        to: "b".into(),
+        keycode: false,
+        unlock: false,
+    }));
+    rev.sections.push(SectionChanges {
+        section: Section::Encoders,
+        changes: 24,
+    });
+    let (backend, state) = FakeApplyBackend::new(vec![Ok(rev)], Vec::new());
+    let (shell, cx) = mount(cx, backend, temp_journals_dir("scroll-controls"));
+    cx.simulate_resize(size(px(640.), px(540.)));
+    open_apply(&shell, cx);
+
+    let panel = cx.debug_bounds("overlay-panel").expect("overlay panel");
+    let viewport = cx.debug_bounds("overlay-scroll").expect("scroll viewport");
+    let approve = cx.debug_bounds("apply-approve").expect("approve");
+    assert_eq!(panel.size.width, px(616.));
+    assert!((panel.size.height - px(540. * 0.86)).abs() <= px(1.));
+    assert!(approve.top() > viewport.bottom());
+
+    cx.simulate_event(ScrollEvent {
+        position: viewport.center(),
+        delta: ScrollDelta::Pixels(point(px(0.), px(-2000.))),
+        modifiers: Modifiers::default(),
+        touch_phase: TouchPhase::Moved,
+        source: ScrollSource::Pointer,
+    });
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    for selector in ["apply-cancel", "apply-approve"] {
+        let control = cx.debug_bounds(selector).expect(selector);
+        assert!(control.top() >= viewport.top() && control.bottom() <= viewport.bottom());
+    }
+    click_selector(cx, "apply-cancel");
+    assert!(shell.read_with(cx, |s, _| s.apply.sheet().is_none()));
+    assert!(state.lock().unwrap().approve_calls.is_empty());
 }

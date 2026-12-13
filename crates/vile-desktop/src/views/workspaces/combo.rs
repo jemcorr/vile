@@ -73,11 +73,8 @@ pub fn render_combo_editor(
                 "Choose triggers on board"
             },
         )
-        .variant(if picking_this {
-            ButtonVariant::Primary
-        } else {
-            ButtonVariant::Secondary
-        })
+        .variant(ButtonVariant::Secondary)
+        .pressed(picking_this)
         .on_click(move |_, window, cx| {
             sh.update(cx, |s, cx| {
                 s.dispatch(Command::ToggleTriggers(index), window, cx);
@@ -185,6 +182,7 @@ pub fn render_combo_editor(
                 data: &data,
                 layers: &[],
                 on_layer: Rc::new(|_, _, _| {}),
+                min_keys_height: 120.,
             },
             cx,
         )
@@ -197,6 +195,7 @@ pub fn render_combo_editor(
         .child(
             div()
                 .text_size(m.font_size_xl)
+                .line_height(px(22.4))
                 .font_weight(gpui::FontWeight(550.))
                 .text_color(c.text)
                 .child(format!("Combo {index}")),
@@ -205,6 +204,7 @@ pub fn render_combo_editor(
             d.child(
                 div()
                     .text_size(m.font_size_base)
+                    .line_height(px(18.2))
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .text_color(c.text_muted)
                     .child(n),
@@ -229,23 +229,26 @@ pub fn render_combo_editor(
         .debug_selector(|| "combo-editor".into())
         .flex()
         .flex_col()
-        .gap(m.space_4)
-        .child(top.mb(-m.space_2))
+        .flex_grow(1.)
+        .flex_shrink_0()
+        .child(top.mb(m.space_2))
         .child(
             div()
+                .mb(m.space_4)
                 .text_size(m.font_size_md)
+                .line_height(px(16.8))
                 .text_color(c.text_muted)
                 .child(format!("{triggers_summary} → {output_summary}")),
         )
         .child(
-            div().flex().flex_row().child(
+            div().flex().flex_row().mb(m.space_4).child(
                 div()
                     .debug_selector(|| "combo-pick-triggers".into())
                     .child(triggers_btn),
             ),
         )
         .child(keycap_row)
-        .child(div().pt(px(4.)).child(mini))
+        .child(mini)
         .into_any_element()
 }
 

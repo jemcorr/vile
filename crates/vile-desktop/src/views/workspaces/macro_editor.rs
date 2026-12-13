@@ -429,7 +429,12 @@ impl MacroEditorView {
             } else {
                 (action.delay.to_string(), "Delay (ms)")
             };
-            let input = cx.new(|cx| TextInput::new(placeholder, cx).initial_text(&initial));
+            let input = cx.new(|cx| {
+                TextInput::new(placeholder, cx)
+                    .initial_text(&initial)
+                    .label(placeholder)
+                    .form_style()
+            });
             let kind = action.kind.clone();
             let sub = cx.subscribe(&input, move |this, input, e: &TextInputEvent, cx| {
                 if let TextInputEvent::Changed(text) = e
@@ -469,6 +474,10 @@ impl MacroEditorView {
                 }
             }
         }
+    }
+
+    pub(super) fn shows_uses_board(&self, cx: &App) -> bool {
+        self.uses_board.read(cx).visible()
     }
 }
 
@@ -527,6 +536,7 @@ impl Render for MacroEditorView {
             .child(
                 div()
                     .text_size(m.font_size_xl)
+                    .line_height(px(22.4))
                     .font_weight(gpui::FontWeight(550.))
                     .text_color(c.text)
                     .child(format!("Macro {index}")),
@@ -535,6 +545,7 @@ impl Render for MacroEditorView {
                 d.child(
                     div()
                         .text_size(m.font_size_base)
+                        .line_height(px(18.2))
                         .font_weight(gpui::FontWeight::MEDIUM)
                         .text_color(c.text_muted)
                         .child(n),
@@ -552,6 +563,7 @@ impl Render for MacroEditorView {
                 div()
                     .flex()
                     .flex_row()
+                    .flex_none()
                     .items_center()
                     .gap(m.space_3)
                     .child(
@@ -564,13 +576,10 @@ impl Render for MacroEditorView {
                             div()
                                 .id("macro-draft-badge")
                                 .debug_selector(|| "macro-draft-badge".into())
-                                .px(px(6.))
-                                .py(px(2.))
-                                .rounded(px(4.))
-                                .bg(c.warning)
-                                .text_size(m.font_size_xxs)
-                                .font_weight(gpui::FontWeight::MEDIUM)
-                                .text_color(c.accent_text)
+                                .text_size(m.font_size_sm)
+                                .line_height(px(15.4))
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(c.warning)
                                 .child("Draft"),
                         )
                     }),
@@ -582,20 +591,19 @@ impl Render for MacroEditorView {
             .flex()
             .flex_col()
             .gap(m.space_2)
-            .child(
-                div()
-                    .text_size(m.font_size_md)
-                    .text_color(if over_cap { c.danger } else { c.text_muted })
-                    .child(total_line),
-            )
+            .mb(m.space_4)
+            .line_height(px(16.8))
+            .text_size(m.font_size_md)
+            .text_color(c.text_muted)
+            .child(div().child(total_line))
             .when(over_cap, |d| {
                 d.child(
                     div()
                         .id("macro-over-cap")
                         .debug_selector(|| "macro-over-cap".into())
-                        .text_size(m.font_size_md)
-                        .font_weight(gpui::FontWeight::MEDIUM)
-                        .text_color(c.danger)
+                        .role(Role::Alert)
+                        .mb(px(4.))
+                        .text_color(c.warning)
                         .child("Macro memory exceeded. No actions will be truncated."),
                 )
             })
@@ -605,35 +613,17 @@ impl Render for MacroEditorView {
                         .id("macro-delay-error")
                         .debug_selector(|| "macro-delay-error".into())
                         .role(Role::Alert)
-                        .text_size(m.font_size_md)
-                        .text_color(c.danger)
+                        .text_color(c.warning)
                         .child(format!(
                             "Delay must be an integer from 0 to {MAX_DELAY_MS} ms"
                         )),
                 )
             })
-            .child(
-                div()
-                    .text_size(m.font_size_md)
-                    .text_color(c.text_muted)
-                    .child(slot_line),
-            );
+            .child(div().child(slot_line));
 
         let mut rows_col = div().flex().flex_col().gap(m.space_2);
         let len = self.draft.len();
-        if len == 0 {
-            rows_col = rows_col.child(
-                div()
-                    .id("macro-empty-note")
-                    .p(m.space_3)
-                    .rounded(m.radius_control)
-                    .border_1()
-                    .border_color(c.border)
-                    .text_size(m.font_size_sm)
-                    .text_color(c.text_muted)
-                    .child("No actions yet. Add a text, key, or delay action below."),
-            );
-        } else {
+        if len != 0 {
             let entity = cx.entity().downgrade();
             for (row, action) in self.draft.iter().enumerate() {
                 let kind_label = action.kind.clone();
@@ -653,7 +643,7 @@ impl Render for MacroEditorView {
                         .child(
                             div()
                                 .text_size(m.font_size_md)
-                                .text_color(c.text_muted)
+                                .text_color(c.text)
                                 .child(field_label),
                         )
                         .when_some(input, |d, inp| {
@@ -669,7 +659,7 @@ impl Render for MacroEditorView {
                             d.child(
                                 div()
                                     .text_size(m.font_size_md)
-                                    .text_color(c.text_muted)
+                                    .text_color(c.text)
                                     .child("ms"),
                             )
                         })
@@ -707,7 +697,7 @@ impl Render for MacroEditorView {
                             .tooltip(Tooltip::text("Remove key from action"))
                             .absolute()
                             .top(px(-6.))
-                            .right(px(1.))
+                            .right(px(-6.))
                             .size(px(18.))
                             .rounded_full()
                             .border_1()
@@ -720,6 +710,9 @@ impl Render for MacroEditorView {
                             .text_color(c.text)
                             .when(!dirty, |d| {
                                 d.cursor_pointer()
+                                    .focusable()
+                                    .tab_stop(true)
+                                    .focus_visible(|s| s.border_color(c.focus_ring))
                                     .hover(|s| s.bg(c.control_hover))
                                     .on_click(move |_, w, cx| {
                                         cx.stop_propagation();
@@ -728,7 +721,7 @@ impl Render for MacroEditorView {
                                             .ok();
                                     })
                             })
-                            .when(dirty, |d| d.opacity(0.4))
+                            .when(dirty, |d| d.opacity(0.36))
                             .child("−");
                         keys_row =
                             keys_row.child(div().relative().child(key_field).child(remove_badge));
@@ -741,16 +734,28 @@ impl Render for MacroEditorView {
                         .tooltip(Tooltip::text("Add key"))
                         .size(px(46.))
                         .rounded(px(7.))
-                        .border_1()
+                        .map(|mut tile| {
+                            let width = Some(px(1.5).into());
+                            let edges = &mut tile.style().border_widths;
+                            edges.top = width;
+                            edges.right = width;
+                            edges.bottom = width;
+                            edges.left = width;
+                            tile
+                        })
                         .border_dashed()
                         .border_color(c.key_border)
                         .flex()
                         .items_center()
                         .justify_center()
                         .text_size(px(20.))
+                        .line_height(px(20.))
                         .text_color(c.text_muted)
                         .when(!dirty, |d| {
                             d.cursor_pointer()
+                                .focusable()
+                                .tab_stop(true)
+                                .focus_visible(|s| s.border_color(c.focus_ring))
                                 .hover(|s| s.border_color(c.accent).text_color(c.text))
                                 .on_click(move |_, w, cx| {
                                     cx.stop_propagation();
@@ -759,7 +764,7 @@ impl Render for MacroEditorView {
                                         .ok();
                                 })
                         })
-                        .when(dirty, |d| d.opacity(0.4))
+                        .when(dirty, |d| d.opacity(0.36))
                         .child("+");
                     keys_row.child(add_tile).into_any_element()
                 };
@@ -777,13 +782,20 @@ impl Render for MacroEditorView {
                 let action_head = div()
                     .flex()
                     .flex_row()
+                    .flex_wrap()
                     .items_center()
                     .gap(m.space_2)
                     .child(
                         div()
                             .id(("macro-grip", row))
                             .w(px(20.))
-                            .h(px(22.))
+                            .h(m.control_height)
+                            .flex_none()
+                            .rounded(m.radius_control)
+                            .border_1()
+                            .border_color(c.border_strong)
+                            .bg(c.control)
+                            .tooltip(Tooltip::text("Drag to reorder action"))
                             .flex()
                             .items_center()
                             .justify_center()
@@ -793,7 +805,7 @@ impl Render for MacroEditorView {
                                     .color(c.text_muted),
                             )
                             .when(!dirty, |d| {
-                                d.cursor_grab().draggable(
+                                d.cursor_grab().hover(|s| s.bg(c.control_hover)).draggable(
                                     drag_payload,
                                     |d| {
                                         div()
@@ -805,7 +817,8 @@ impl Render for MacroEditorView {
                                     },
                                     |_| SharedString::from("Reorder"),
                                 )
-                            }),
+                            })
+                            .when(dirty, |d| d.opacity(0.36)),
                     )
                     .child(
                         div()
@@ -821,8 +834,8 @@ impl Render for MacroEditorView {
                             .gap(m.space_2)
                             .child(
                                 div()
-                                    .text_size(m.font_size_md)
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_size(m.font_size_base)
+                                    .font_weight(gpui::FontWeight::BOLD)
                                     .text_color(c.text)
                                     .child(kind_label),
                             )
@@ -837,7 +850,9 @@ impl Render for MacroEditorView {
                     .child(
                         Button::new(("macro-up", row), "↑")
                             .variant(ButtonVariant::Secondary)
-                            .disabled_when(dirty || row == 0, "Already first")
+                            .aria_label(format!("Move action {} up", row + 1))
+                            .disabled_when(dirty, "Apply or revert the draft first")
+                            .disabled_when(!dirty && row == 0, "Already first")
                             .tooltip("Move action up")
                             .on_click(move |_, w, cx| {
                                 up_ent
@@ -850,7 +865,9 @@ impl Render for MacroEditorView {
                     .child(
                         Button::new(("macro-down", row), "↓")
                             .variant(ButtonVariant::Secondary)
-                            .disabled_when(dirty || row + 1 >= len, "Already last")
+                            .aria_label(format!("Move action {} down", row + 1))
+                            .disabled_when(dirty, "Apply or revert the draft first")
+                            .disabled_when(!dirty && row + 1 >= len, "Already last")
                             .tooltip("Move action down")
                             .on_click(move |_, w, cx| {
                                 dn_ent
@@ -879,9 +896,9 @@ impl Render for MacroEditorView {
                     .flex_col()
                     .gap(m.space_2)
                     .p(m.space_3)
-                    .rounded(m.radius_control)
+                    .rounded(px(8.))
                     .border_1()
-                    .border_color(c.border)
+                    .border_color(c.border_strong)
                     .bg(c.surface_sunken)
                     .child(action_head)
                     .child(body_el)
@@ -919,7 +936,8 @@ impl Render for MacroEditorView {
             .flex()
             .flex_row()
             .flex_wrap()
-            .gap(m.space_2);
+            .gap(m.space_2)
+            .mt(m.space_2);
         let first_h = self.first_focus.clone();
         for (ix, (kind, label)) in [
             ("tap", "+ tap"),
@@ -950,8 +968,10 @@ impl Render for MacroEditorView {
         let actions_bar = div()
             .flex()
             .flex_row()
+            .flex_wrap()
             .items_center()
             .gap(m.space_2)
+            .mt(m.space_2)
             .child(
                 div().debug_selector(|| "macro-apply-draft".into()).child(
                     Button::new("macro-apply-draft", "Apply draft")
@@ -996,10 +1016,12 @@ impl Render for MacroEditorView {
             .debug_selector(|| "macro-editor".into())
             .flex()
             .flex_col()
-            .gap(m.space_2)
+            .flex_grow(1.)
+            .flex_shrink_0()
             .child(header.mb(m.space_4))
-            .child(div().child(uses).child(usage_bar).mb(m.space_2))
-            .child(rows_col)
+            .child(uses)
+            .child(usage_bar)
+            .when(len != 0, |d| d.child(rows_col))
             .child(add_bar)
             .when(dirty, |d| d.child(actions_bar))
             .child(self.uses_board.clone())

@@ -13,7 +13,7 @@
 //! - Tab and Shift-Tab cycle inside the topmost modal overlay.
 //! - Closing restores the focus the window had when the overlay opened. If that handle is gone,
 //!   the caller's fallback handle gets focus.
-//! - Panels never exceed the window minus [`WINDOW_MARGIN`]. Content scrolls inside the panel.
+//! - Panels are constrained to the available window area. Content scrolls inside the panel.
 //!
 //! Key handling (Escape, Tab, menu keys) runs on the focused panel, and `push` focuses the panel,
 //! so keys work as long as focus stays inside the topmost overlay.
@@ -30,9 +30,10 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gpui::{
-    Anchor, AnyElement, App, Bounds, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent,
-    MouseButton, ParentElement, Pixels, Point, SharedString, Stateful, StatefulInteractiveElement,
-    Styled, WeakFocusHandle, Window, anchored, deferred, div, point, px,
+    Anchor, AnyElement, App, Bounds, BoxShadow, FocusHandle, InteractiveElement, IntoElement,
+    KeyDownEvent, MouseButton, ParentElement, Pixels, Point, Role, SharedString, Stateful,
+    StatefulInteractiveElement, Styled, WeakFocusHandle, Window, anchored, deferred, div, point,
+    px,
 };
 
 use gpui::prelude::FluentBuilder as _;
@@ -60,6 +61,10 @@ pub const TOP_RIGHT_NARROW: Pixels = px(760.);
 pub const TOP_RIGHT_NARROW_RIGHT: Pixels = px(16.);
 /// Space kept at each side of a top-right sheet (width is at most window minus twice this).
 const TOP_RIGHT_SIDE: Pixels = px(16.);
+/// Context menus keep a compact, consistent width and an 8px clearance when snapped.
+const MENU_WIDTH: Pixels = px(246.);
+const MENU_MARGIN: Pixels = px(8.);
+const MENU_MAX_HEIGHT: Pixels = px(380.);
 /// Gap between a popover and its trigger.
 const POPOVER_GAP: Pixels = px(4.);
 /// Smallest height budget a popover gets when neither side has room.
@@ -206,6 +211,7 @@ pub fn top_right_offsets(viewport_width: Pixels) -> (Pixels, Pixels) {
 #[derive(Clone, Copy)]
 enum Place {
     Centre,
+    UpperCentre(f32),
     TopRight,
     Trigger(Bounds<Pixels>),
     Point(Point<Pixels>),
@@ -220,6 +226,12 @@ pub struct OverlaySpec {
     close_on_scrim: bool,
     can_close: Option<CanCloseFn>,
     width: Option<Pixels>,
+    width_fraction: Option<f32>,
+    height_fraction: Option<f32>,
+    margin: Pixels,
+    narrow_right_inset: Pixels,
+    radius: Option<Pixels>,
+    canvas_scrim_opacity: Option<f32>,
     on_close: Option<CallbackFn>,
     fallback_focus: Option<FocusHandle>,
 }
@@ -233,6 +245,12 @@ impl OverlaySpec {
             close_on_scrim: false,
             can_close: None,
             width: None,
+            width_fraction: None,
+            height_fraction: None,
+            margin: WINDOW_MARGIN,
+            narrow_right_inset: TOP_RIGHT_NARROW_RIGHT,
+            radius: None,
+            canvas_scrim_opacity: None,
             on_close: None,
             fallback_focus: None,
         }
@@ -287,6 +305,7 @@ impl OverlaySpec {
             Body::Menu(Rc::new(menu)),
             Place::Point(at),
         )
+        .viewport_margin(MENU_MARGIN)
     }
 
     /// Lets a press and release on the scrim close a sheet or dialog. Default: off.
@@ -304,6 +323,50 @@ impl OverlaySpec {
     /// Overrides the panel width. It is still clamped to the window.
     pub fn width(mut self, width: Pixels) -> Self {
         self.width = Some(width);
+        self
+    }
+
+    /// Limits the panel width to a fraction of the viewport width.
+    pub fn max_width_fraction(mut self, fraction: f32) -> Self {
+        self.width_fraction = Some(fraction.clamp(0., 1.));
+        self
+    }
+
+    /// Limits the panel height to a fraction of the viewport height.
+    pub fn max_height_fraction(mut self, fraction: f32) -> Self {
+        self.height_fraction = Some(fraction.clamp(0., 1.));
+        self
+    }
+
+    /// Overrides the window clearance for a centred or anchored panel.
+    pub fn viewport_margin(mut self, margin: Pixels) -> Self {
+        self.margin = margin;
+        self
+    }
+
+    /// Horizontally centres a modal with its top at a fraction of the viewport height.
+    pub fn top_fraction(mut self, fraction: f32) -> Self {
+        debug_assert!(self.kind.is_modal());
+        self.place = Place::UpperCentre(fraction.clamp(0., 1.));
+        self
+    }
+
+    /// Sets the right clearance of a top-right sheet in windows at most 760px wide.
+    pub fn narrow_top_right_inset(mut self, inset: Pixels) -> Self {
+        self.narrow_right_inset = inset;
+        self
+    }
+
+    /// Overrides the panel's corner radius.
+    pub fn panel_radius(mut self, radius: Pixels) -> Self {
+        self.radius = Some(radius);
+        self
+    }
+
+    /// Gives a dialog the canvas background and key border with a black scrim at this opacity.
+    pub fn dialog_chrome(mut self, radius: Pixels, scrim_opacity: f32) -> Self {
+        self.radius = Some(radius);
+        self.canvas_scrim_opacity = Some(scrim_opacity);
         self
     }
 
@@ -483,33 +546,62 @@ impl OverlayStack {
         window: &mut Window,
         cx: &mut App,
     ) -> AnyElement {
-        let top_right = matches!(entry.spec.place, Place::TopRight);
-        let mut max_w = (viewport.width - WINDOW_MARGIN * 2.).max(px(120.));
-        let mut max_h = (viewport.height - WINDOW_MARGIN * 2.).max(px(80.));
-        if top_right {
-            max_w = (viewport.width - TOP_RIGHT_SIDE * 2.).max(px(120.));
-            max_h = (viewport.height - TOP_RIGHT_TOP - TOP_RIGHT_BOTTOM).max(px(80.));
+        let spec = &entry.spec;
+        let margin = spec.margin;
+        let top_right = matches!(spec.place, Place::TopRight);
+        let mut max_w = viewport.width - if top_right { TOP_RIGHT_SIDE } else { margin } * 2.;
+        let mut max_h = viewport.height - margin * 2.;
+        let height = viewport.height;
+        let (top, right) = match spec.place {
+            Place::Centre => (px(0.), px(0.)),
+            Place::UpperCentre(fraction) => {
+                let top = height * fraction;
+                max_h = height - top - margin;
+                (top, px(0.))
+            }
+            Place::TopRight => {
+                max_h = height - TOP_RIGHT_TOP - TOP_RIGHT_BOTTOM;
+                let (top, right) = top_right_offsets(viewport.width);
+                if viewport.width <= TOP_RIGHT_NARROW {
+                    (top, spec.narrow_right_inset)
+                } else {
+                    (top, right)
+                }
+            }
+            Place::Trigger(trigger) => {
+                let below = height - trigger.bottom() - margin;
+                let above = trigger.top() - margin;
+                let room = below.max(above) - POPOVER_GAP;
+                max_h = max_h.min(room.max(MIN_POPOVER_HEIGHT));
+                (px(0.), px(0.))
+            }
+            Place::Point(_) => {
+                max_h = max_h.min(MENU_MAX_HEIGHT);
+                (px(0.), px(0.))
+            }
+        };
+        if let Some(fraction) = spec.width_fraction {
+            max_w = max_w.min(viewport.width * fraction);
         }
-        if let Place::Trigger(trigger) = entry.spec.place {
-            let below = viewport.height - trigger.bottom() - WINDOW_MARGIN;
-            let above = trigger.top() - WINDOW_MARGIN;
-            let room = below.max(above) - POPOVER_GAP;
-            max_h = max_h.min(room.max(MIN_POPOVER_HEIGHT));
+        if let Some(fraction) = spec.height_fraction {
+            max_h = max_h.min(height * fraction);
         }
         let body = match &entry.spec.body {
             Body::Custom(content) => content(window, cx),
             Body::Menu(menu) => self.render_menu(entry, menu, cx),
         };
-        let panel = self.panel(entry, body, max_w, max_h, cx);
+        let panel = self.panel(entry, body, max_w.max(px(0.)), max_h.max(px(0.)), cx);
         let n = entry.id.0;
         match entry.spec.place {
-            Place::Centre | Place::TopRight => {
+            Place::Centre | Place::UpperCentre(_) | Place::TopRight => {
                 let scrim = if top_right {
                     gpui::transparent_black()
+                } else if let Some(opacity) = spec.canvas_scrim_opacity {
+                    gpui::black().alpha(opacity)
                 } else {
                     cx.theme().colors.scrim
                 };
-                let (top, right) = top_right_offsets(viewport.width);
+                let centred = matches!(spec.place, Place::Centre);
                 let id = entry.id;
                 let pressed = entry.pressed_scrim.clone();
                 let allow = entry.spec.close_on_scrim;
@@ -524,10 +616,10 @@ impl OverlayStack {
                     .left_0()
                     .size_full()
                     .flex()
-                    .when(!top_right, |d| d.items_center().justify_center())
-                    .when(top_right, |d| {
-                        d.items_start().justify_end().pt(top).pr(right)
-                    })
+                    .when(centred, |d| d.items_center())
+                    .when(!centred, |d| d.items_start().pt(top))
+                    .when(!top_right, |d| d.justify_center())
+                    .when(top_right, |d| d.justify_end().pr(right))
                     .bg(scrim)
                     .occlude()
                     .on_mouse_down(MouseButton::Left, move |event, _, _| {
@@ -548,13 +640,13 @@ impl OverlayStack {
                 .anchor(Anchor::TopLeft)
                 .attach(trigger, Anchor::BottomLeft)
                 .offset(point(px(0.), POPOVER_GAP))
-                .snap_to_window_with_margin(WINDOW_MARGIN)
+                .snap_to_window_with_margin(margin)
                 .child(panel)
                 .into_any_element(),
             Place::Point(at) => anchored()
                 .anchor(Anchor::TopLeft)
                 .position(at)
-                .snap_to_window_with_margin(WINDOW_MARGIN)
+                .snap_to_window_with_margin(margin)
                 .child(panel)
                 .into_any_element(),
         }
@@ -570,14 +662,25 @@ impl OverlayStack {
     ) -> Stateful<gpui::Div> {
         let theme = cx.theme();
         let colors = theme.colors.clone();
-        let radius = theme.metrics.radius_panel;
+        let canvas = entry.spec.canvas_scrim_opacity.is_some();
         let n = entry.id.0;
         let id = entry.id;
         let kind = entry.spec.kind;
+        let radius = entry.spec.radius.unwrap_or_else(|| match kind {
+            OverlayKind::ContextMenu => px(10.),
+            _ => theme.metrics.radius_panel,
+        });
+        let (shadow_y, shadow_blur, shadow_opacity) = match entry.spec.place {
+            Place::UpperCentre(_) => (8., 24., 0.2),
+            Place::TopRight => (12., 30., 4. / 15.),
+            Place::Point(_) => (8., 28., 1. / 3.),
+            _ => (16., 60., 4. / 15.),
+        };
         let default_width = match kind {
             OverlayKind::Sheet => Some(SHEET_WIDTH),
             OverlayKind::Dialog => Some(DIALOG_WIDTH),
-            _ => None,
+            OverlayKind::ContextMenu => Some(MENU_WIDTH),
+            OverlayKind::Popover => None,
         };
         let mut panel = div()
             .id(("vile-overlay-panel", n))
@@ -596,11 +699,22 @@ impl OverlayStack {
             .flex_col()
             .max_w(max_w)
             .max_h(max_h)
-            .bg(colors.surface_raised)
+            .bg(if canvas {
+                colors.background
+            } else {
+                colors.surface_raised
+            })
             .border_1()
-            .border_color(colors.border)
+            .border_color(if canvas {
+                colors.key_border
+            } else {
+                colors.border_strong
+            })
             .rounded(radius)
-            .shadow_lg()
+            .shadow(vec![
+                BoxShadow::new(px(0.), px(shadow_y), gpui::black().alpha(shadow_opacity))
+                    .blur_radius(px(shadow_blur)),
+            ])
             .overflow_hidden()
             .text_color(colors.text);
         if let Some(width) = entry.spec.width.or(default_width) {
@@ -639,19 +753,27 @@ impl OverlayStack {
     fn render_menu(&self, entry: &Entry, menu: &Rc<ContextMenu>, cx: &mut App) -> AnyElement {
         let theme = cx.theme();
         let colors = theme.colors.clone();
-        let radius = theme.metrics.radius_control;
         let space = theme.metrics.space_2;
         let selected = entry.selected.get();
         let mut list = div()
+            .id(("vile-context-menu", entry.id.0))
+            .role(Role::Menu)
             .flex()
             .flex_col()
-            .min_w(px(180.))
-            .max_w(px(360.))
-            .p(theme.metrics.space_1);
+            .gap(px(1.))
+            .p(theme.metrics.space_1)
+            .text_size(px(12.))
+            .line_height(px(16.8));
         for (ix, menu_entry) in menu.entries.iter().enumerate() {
             let item = match menu_entry {
                 MenuEntry::Separator => {
-                    list = list.child(div().h(px(1.)).my(theme.metrics.space_1).bg(colors.border));
+                    list = list.child(
+                        div()
+                            .h(px(1.))
+                            .my(px(2.))
+                            .mx(px(5.))
+                            .bg(colors.border_strong),
+                    );
                     continue;
                 }
                 MenuEntry::Item(item) => item,
@@ -660,22 +782,42 @@ impl OverlayStack {
             let is_selected = enabled && selected == Some(ix);
             let mut row = div()
                 .id(("vile-menu-item", entry.id.0 * 10_000 + ix))
+                .role(Role::MenuItem)
+                .aria_label(item.label.clone())
                 .flex()
                 .items_center()
-                .gap(space)
+                .gap(theme.metrics.space_4)
+                .min_h(px(29.))
                 .px(space)
                 .py(theme.metrics.space_1)
-                .rounded(radius)
+                .rounded(px(5.))
                 .text_color(if enabled {
                     colors.text
                 } else {
-                    colors.text_faint
+                    colors.text_muted
                 })
-                .child(div().flex_1().min_w_0().child(item.label.clone()));
+                .child(div().min_w_0().truncate().child(item.label.clone()));
+            if let Some(reason) = &item.disabled {
+                row = row
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(11.))
+                            .text_color(colors.text_muted)
+                            .child(reason.clone()),
+                    )
+                    .aria_description(reason.clone())
+                    .a11y_synthetic_children(|b| b.parent_node().set_disabled())
+                    .tooltip(Tooltip::text(reason.clone()));
+            }
             if let Some(hint) = &item.hint {
                 row = row.child(
                     div()
                         .flex_none()
+                        .ml_auto()
+                        .whitespace_nowrap()
+                        .text_size(px(10.))
                         .text_color(colors.text_muted)
                         .child(hint()),
                 );
@@ -683,20 +825,7 @@ impl OverlayStack {
             if is_selected {
                 row = row.bg(colors.selection);
             }
-            if let Some(reason) = &item.disabled {
-                row = row
-                    .child(
-                        div()
-                            .flex_initial()
-                            .max_w(px(180.))
-                            .min_w_0()
-                            .truncate()
-                            .text_xs()
-                            .text_color(colors.text_muted)
-                            .child(reason.clone()),
-                    )
-                    .tooltip(Tooltip::text(reason.clone()));
-            } else {
+            if enabled {
                 let stack = self.clone();
                 let id = entry.id;
                 let hover_cell = entry.selected.clone();

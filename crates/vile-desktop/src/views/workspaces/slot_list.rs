@@ -1,19 +1,21 @@
-//! Two-column feature slot list with selection, keyboard navigation, context menu, and
+//! Feature slot list with selection, keyboard navigation, context menu, and
 //! drag-and-drop (`FeatureSlotList.svelte`).
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, Bounds, Context, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent,
-    ModifiersChangedEvent, MouseButton, MouseDownEvent, ParentElement, Pixels, Point, Render, Role,
-    SharedString, StatefulInteractiveElement, Styled, Window, canvas, div, point, prelude::*, px,
+    AnyElement, App, Bounds, BoxShadow, Context, FocusHandle, InteractiveElement, IntoElement,
+    KeyDownEvent, ModifiersChangedEvent, MouseButton, MouseDownEvent, ParentElement, Pixels, Point,
+    Render, Role, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window, canvas,
+    div, fill, point, prelude::*, px, size,
 };
 use vile_app_core::registry::Platform;
 use vile_app_core::slot_menu::{SlotCell, SlotMenuContext, SlotMenuId, SlotMenuItem, slot_menu};
 use vile_app_core::slots::SlotKind;
 use vile_session::dto::ClipboardDto;
-use vile_ui::dnd::{DragMode, DraggableExt, DropTargetExt};
+use vile_ui::dnd::{DragMode, DragPayload, DraggableExt, DropTargetExt};
+use vile_ui::list::GUTTER;
 use vile_ui::overlay::{ContextMenu, MenuItem};
 use vile_ui::theme::ActiveTheme;
 use vile_ui::tooltip::Tooltip;
@@ -93,7 +95,7 @@ impl Default for SlotListHooks {
     }
 }
 
-/// Two-column vertical-major feature slot list (`FeatureSlotList.svelte`).
+/// Column-major feature slot list (`FeatureSlotList.svelte`).
 pub struct FeatureSlotList {
     kind: SlotKind,
     platform: Platform,
@@ -104,14 +106,16 @@ pub struct FeatureSlotList {
     swap_from: Option<usize>,
     hovered: Option<usize>,
     focused: Option<usize>,
-    held: Option<usize>,
-    drop_over: Option<usize>,
-    drop_mode: Rc<RefCell<Option<(usize, String)>>>,
-    alt_held: Rc<Cell<bool>>,
+    held: Option<SlotDrag>,
+    drop_mode: Option<(usize, String)>,
+    drag_release: Option<gpui::Subscription>,
+    alt_held: bool,
     clipboard: Option<ClipboardDto>,
     draft_blocked: bool,
     handles: Vec<FocusHandle>,
     bounds: Rc<RefCell<Vec<Bounds<Pixels>>>>,
+    scroll: ScrollHandle,
+    layout_offset: Rc<Cell<Point<Pixels>>>,
     root_focus: FocusHandle,
     hooks: SlotListHooks,
 }
@@ -137,13 +141,15 @@ impl FeatureSlotList {
             hovered: None,
             focused: None,
             held: None,
-            drop_over: None,
-            drop_mode: Rc::new(RefCell::new(None)),
-            alt_held: Rc::new(Cell::new(false)),
+            drop_mode: None,
+            drag_release: None,
+            alt_held: false,
             clipboard: None,
             draft_blocked: false,
             handles: Vec::new(),
             bounds: Rc::new(RefCell::new(Vec::new())),
+            scroll: ScrollHandle::new(),
+            layout_offset: Rc::new(Cell::new(Point::default())),
             root_focus,
             hooks,
         }
@@ -257,12 +263,12 @@ impl FeatureSlotList {
 
     /// Currently dragged source slot index, if any.
     pub fn held_slot(&self) -> Option<usize> {
-        self.held
+        self.held.as_ref().map(|drag| drag.from)
     }
 
     /// Current hovered drop target and live mode chip (`"Move"`, `"Swap"`, or `"Copy"`).
     pub fn drop_target(&self) -> Option<(usize, String)> {
-        self.drop_mode.borrow().clone()
+        self.drop_mode.clone()
     }
 
     /// Whether empty slot `index` currently renders `"+ New"`.
@@ -274,7 +280,10 @@ impl FeatureSlotList {
             return false;
         }
         let first_empty = self.items.iter().find(|it| it.empty).map(|it| it.index);
-        first_empty == Some(index) || self.hovered == Some(index) || self.focused == Some(index)
+        first_empty == Some(index)
+            || self.selected == index
+            || self.hovered == Some(index)
+            || self.focused == Some(index)
     }
 
     /// Tooltip / accessible description for slot `index`.
@@ -474,21 +483,37 @@ impl FeatureSlotList {
         if item.empty || self.draft_blocked {
             return None;
         }
-        self.held = Some(from);
-        let title = if item.title.is_empty() {
-            format!("Slot {from}")
-        } else {
-            item.title.clone()
-        };
-        let mode = if self.alt_held.get() { "Copy" } else { "Swap" };
-        let drag = SlotDrag {
-            kind: self.kind.id(),
-            from,
-            title,
-            mode_chip: Rc::new(RefCell::new(mode.into())),
-        };
+        let drag = self.drag_for(item);
+        self.held = Some(drag.clone());
         cx.notify();
         Some(drag)
+    }
+
+    fn drag_for(&self, item: &SlotItem) -> SlotDrag {
+        let (family, prefix) = match self.kind {
+            SlotKind::Combo => ("Combo", "C"),
+            SlotKind::Macro => ("Macro", "M"),
+            SlotKind::TapDance => ("Tap dance", "TD"),
+            SlotKind::KeyOverride => ("Key override", "KO"),
+            SlotKind::AltRepeat => ("Alternate repeat", "AR"),
+        };
+        let title = if item.title.is_empty() {
+            "Empty"
+        } else {
+            &item.title
+        };
+        let title = format!(
+            "{family} {prefix}{} · {}",
+            item.index,
+            title.replace('\n', " ")
+        );
+        let mode = if self.alt_held { "Copy" } else { "Swap" };
+        SlotDrag {
+            kind: self.kind.id(),
+            from: item.index,
+            title,
+            mode_chip: Rc::new(RefCell::new(mode.into())),
+        }
     }
 
     /// Updates drag feedback when `drag` hovers over slot `target_index`.
@@ -502,23 +527,35 @@ impl FeatureSlotList {
         if self.draft_blocked || drag.kind != self.kind.id() || drag.from == target_index {
             return false;
         }
-        let Some(target) = self.items.get(target_index) else {
+        if self.items.get(target_index).is_none() {
             return false;
-        };
-        self.alt_held.set(alt);
+        }
+        self.set_drag_target(drag, Some(target_index), alt, cx);
+        true
+    }
+
+    fn set_drag_target(
+        &mut self,
+        drag: &SlotDrag,
+        target: Option<usize>,
+        alt: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.alt_held = alt;
         let mode = if alt {
             "Copy"
-        } else if target.empty {
+        } else if target.is_some_and(|index| self.items[index].empty) {
             "Move"
         } else {
             "Swap"
         };
         *drag.mode_chip.borrow_mut() = mode.into();
-        self.held = Some(drag.from);
-        self.drop_over = Some(target_index);
-        *self.drop_mode.borrow_mut() = Some((target_index, mode.into()));
-        cx.notify();
-        true
+        let next = target.map(|index| (index, mode.into()));
+        if self.held_slot() != Some(drag.from) || self.drop_mode != next {
+            self.held = Some(drag.clone());
+            self.drop_mode = next;
+            cx.notify();
+        }
     }
 
     /// Resolves a drop of `drag` onto `target_index`.
@@ -553,11 +590,10 @@ impl FeatureSlotList {
         true
     }
 
-    /// Clears transient drag/drop indicators (on cancel, drop, or blur).
+    /// Clears transient drag/drop indicators when the drag ends.
     pub fn clear_drag_state(&mut self) {
         self.held = None;
-        self.drop_over = None;
-        self.drop_mode.borrow_mut().take();
+        self.drop_mode = None;
     }
 
     fn sync_tab_stops(&self) {
@@ -608,22 +644,62 @@ impl FeatureSlotList {
         menu
     }
 
+    fn rows_per_column(&self) -> usize {
+        if self.kind == SlotKind::Macro { 8 } else { 16 }
+    }
+
     fn move_arrow(&self, key: &str) -> Option<usize> {
         let count = self.items.len();
         let cur = self.selected;
         if cur >= count {
             return None;
         }
-        let rows = count.div_ceil(2);
-        let col_start = if cur < rows { 0 } else { rows };
-        let col_end = if cur < rows { rows } else { count };
+        let rows = self.rows_per_column();
+        let row = cur % rows;
         match key {
-            "up" => (cur > col_start).then(|| cur - 1),
-            "down" => (cur + 1 < col_end).then_some(cur + 1),
-            "right" => (cur < rows && cur + rows < count).then_some(cur + rows),
+            "up" => (row > 0).then(|| cur - 1),
+            "down" => (row + 1 < rows && cur + 1 < count).then_some(cur + 1),
+            "right" => (cur + rows < count).then_some(cur + rows),
             "left" => (cur >= rows).then(|| cur - rows),
             _ => None,
         }
+    }
+
+    fn reveal_slot(&self, index: usize) {
+        let mut bounds = self.bounds.borrow()[index];
+        let viewport = self.scroll.bounds();
+        if bounds.size.width <= px(0.) || viewport.size.height <= px(0.) {
+            return;
+        }
+        let offset = self.scroll.offset();
+        // Multiple key events can update the scroll offset before the next layout.
+        bounds.origin += offset - self.layout_offset.get();
+        let adjust = |start: Pixels, end: Pixels, min: Pixels, max: Pixels| {
+            if start < min {
+                min - start
+            } else if end > max {
+                max - end
+            } else {
+                px(0.)
+            }
+        };
+        let x = offset.x
+            + adjust(
+                bounds.left(),
+                bounds.right(),
+                viewport.left(),
+                viewport.right(),
+            );
+        let y = offset.y
+            + adjust(
+                bounds.top(),
+                bounds.bottom(),
+                viewport.top(),
+                viewport.bottom(),
+            );
+        let max = self.scroll.max_offset();
+        self.scroll
+            .set_offset(point(x.clamp(-max.x, px(0.)), y.clamp(-max.y, px(0.))));
     }
 
     fn handle_key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -660,6 +736,7 @@ impl FeatureSlotList {
                 self.anchor = Some(next);
             }
             self.focused = Some(next);
+            self.reveal_slot(next);
             window.focus(&self.handles[next], cx);
             self.select(next, false, window, cx);
             cx.notify();
@@ -745,32 +822,46 @@ impl FeatureSlotList {
         let index = item.index;
         let active = self.selected == index;
         let picked = self.picked.contains(&index);
-        let is_swap_source = self.swap_from == Some(index);
-        let is_held = self.held == Some(index);
-        let is_drop = self.drop_over == Some(index);
+        let swap_ring = self.swap_from.is_some_and(|source| {
+            source == index || self.hovered == Some(index) || self.focused == Some(index)
+        });
+        let show_ring = active || self.focused == Some(index) || swap_ring;
+        let is_held = self.held_slot() == Some(index);
+        let drop = self
+            .drop_mode
+            .as_ref()
+            .filter(|(target, _)| *target == index);
+        let drop_tint = drop.map(|(_, mode)| {
+            if mode == "Copy" {
+                (
+                    c.changed_marker,
+                    c.background.blend(c.changed_marker.alpha(0.28)),
+                )
+            } else {
+                (c.accent, c.background.blend(c.selection.alpha(0.7)))
+            }
+        });
         let handle = self.handles[index].clone();
-        let focus_ring = c.focus_ring;
-        let hover_bg = if picked && self.picked.len() > 1 {
-            c.selection.alpha(0.85)
+        let accent = c.accent;
+        let transparent = gpui::transparent_black();
+        let hover_bg = if let Some((_, fill)) = drop_tint {
+            fill
         } else if !item.empty {
             c.selection.alpha(0.75)
         } else {
-            gpui::transparent_black()
+            transparent
         };
-        let bg = if picked && self.picked.len() > 1 {
-            c.selection.alpha(0.8)
+        let bg = if let Some((_, fill)) = drop_tint {
+            fill
         } else if !item.empty {
             c.selection.alpha(0.55)
         } else {
-            gpui::transparent_black()
+            transparent
         };
-        let has_outline = is_drop || is_swap_source || active || picked;
-        let border_col = if has_outline {
-            c.accent
-        } else {
-            gpui::transparent_black()
-        };
+        let border_col =
+            drop_tint.map_or(if picked { accent } else { transparent }, |(ring, _)| ring);
         let subtle_border = c.border;
+        let empty = item.empty;
 
         let label_text: SharedString = if !item.title.is_empty() {
             item.title.clone().into()
@@ -782,8 +873,11 @@ impl FeatureSlotList {
         let tooltip = self.slot_tooltip(index).unwrap_or_default();
         let entity = cx.entity().downgrade();
         let bounds_ref = self.bounds.clone();
+        let layout_offset = self.layout_offset.clone();
+        let scroll = self.scroll.clone();
         let probe = canvas(
             move |b, _, _| {
+                layout_offset.set(scroll.offset());
                 if let Some(slot) = bounds_ref.borrow_mut().get_mut(index) {
                     *slot = b;
                 }
@@ -791,16 +885,21 @@ impl FeatureSlotList {
             |_, _, _, _| {},
         )
         .absolute()
-        .size_full();
+        .inset(px(-1.));
 
         let summary_el = if self.kind == SlotKind::Macro && !item.empty && !item.title.is_empty() {
+            let chip_bg = if theme.appearance == vile_ui::theme::Appearance::Light {
+                c.key_macro.blend(c.text.alpha(0.16))
+            } else {
+                c.key_macro
+            };
             div().flex_1().min_w_0().flex().items_center().child(
                 div()
                     .max_w_full()
                     .truncate()
-                    .px(px(6.))
+                    .px(m.space_2)
                     .rounded(px(4.))
-                    .bg(c.key_macro)
+                    .bg(chip_bg)
                     .text_size(px(10.5))
                     .line_height(px(17.))
                     .text_color(c.text)
@@ -812,6 +911,7 @@ impl FeatureSlotList {
                 .min_w_0()
                 .truncate()
                 .text_size(px(11.))
+                .line_height(px(16.))
                 .text_color(if item.empty || item.disabled {
                     c.text_muted
                 } else {
@@ -837,32 +937,48 @@ impl FeatureSlotList {
             .flex_row()
             .items_center()
             .gap(m.space_2)
-            .min_h(px(28.))
+            .h(px(28.))
+            .flex_none()
             .px(m.space_2)
             .py(m.space_1)
             .rounded(px(6.))
-            .when(has_outline, |d| d.border_2())
-            .when(!has_outline, |d| d.border_1())
+            .border_1()
             .border_color(border_col)
             .bg(bg)
-            .when(is_held, |d| d.opacity(0.45))
+            .when_some(drop_tint, |d, (ring, _)| {
+                d.shadow(vec![
+                    BoxShadow::new(px(0.), px(0.), ring.alpha(0.45)).spread_radius(px(2.)),
+                ])
+            })
+            .when(is_held, |d| d.opacity(0.38))
             .cursor_pointer()
             .hover(move |s| {
                 let st = s.bg(hover_bg);
-                if item.empty && !has_outline {
+                if empty && !picked && drop_tint.is_none() {
                     st.border_color(subtle_border)
                 } else {
                     st
                 }
             })
-            .focus_visible(move |s| s.border_color(focus_ring))
             .tooltip(Tooltip::text(tooltip))
             .child(probe)
+            .when(show_ring, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .inset(px(-1.))
+                        .rounded(px(6.))
+                        .border_2()
+                        .border_color(accent)
+                        .when(swap_ring, |ring| ring.border_dashed()),
+                )
+            })
             .child(
                 div()
                     .min_w(px(14.))
                     .flex_none()
                     .text_size(px(12.))
+                    .line_height(px(16.))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(if item.empty {
                         c.text_muted.alpha(0.5)
@@ -882,7 +998,7 @@ impl FeatureSlotList {
             })
             .when(item.changed, |d| {
                 d.child(
-                    changed_dot(c.warning, 4.)
+                    changed_dot(c.changed_marker, 4.)
                         .absolute()
                         .top(px(4.))
                         .right(px(4.)),
@@ -915,22 +1031,18 @@ impl FeatureSlotList {
             );
 
         if !item.empty && !self.draft_blocked {
-            let chip = Rc::new(RefCell::new(
-                if self.alt_held.get() { "Copy" } else { "Swap" }.into(),
-            ));
-            let drag = SlotDrag {
-                kind: self.kind.id(),
-                from: index,
-                title: if item.title.is_empty() {
-                    format!("Slot {index}")
-                } else {
-                    item.title.clone()
+            let drag = self.drag_for(item);
+            let chip = drag.mode_chip.clone();
+            let source = entity.clone();
+            cell = cell.draggable_with(
+                drag.clone(),
+                |d| {
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .child(d.title.clone())
+                        .into_any_element()
                 },
-                mode_chip: chip.clone(),
-            };
-            cell = cell.draggable(
-                drag,
-                |d| SlotGhost(d.clone()).into_any_element(),
                 move |mode| {
                     if mode == DragMode::Copy {
                         "Copy".into()
@@ -938,34 +1050,36 @@ impl FeatureSlotList {
                         SharedString::from(chip.borrow().clone())
                     }
                 },
+                move |ghost, cx| {
+                    ghost.update(cx, |ghost, _| ghost.frame_label());
+                    source
+                        .update(cx, |this, cx| {
+                            this.held = Some(drag.clone());
+                            this.drag_release = Some(cx.observe_release(ghost, |this, _, cx| {
+                                this.clear_drag_state();
+                                cx.notify();
+                            }));
+                            cx.notify();
+                        })
+                        .ok();
+                },
             );
         }
 
         if !self.draft_blocked {
-            let drag_ring = c.accent;
             let drop_entity = entity;
             let same_kind = self.kind.id();
-            cell = cell
-                .on_drag_move::<SlotDrag>(cx.listener(
-                    move |this, ev: &gpui::DragMoveEvent<SlotDrag>, window, cx| {
-                        let drag = ev.drag(cx).clone();
-                        let alt = window.modifiers().alt;
-                        this.update_drag_over(&drag, index, alt, cx);
-                    },
-                ))
-                .drop_target::<SlotDrag>(
-                    move |d| d.kind == same_kind && d.from != index,
-                    move |drag, mode, window, cx| {
-                        drop_entity
-                            .update(cx, |this, cx| {
-                                this.perform_drop(drag, index, mode == DragMode::Copy, window, cx);
-                            })
-                            .ok();
-                    },
-                    gpui::StyleRefinement::default()
-                        .border_2()
-                        .border_color(drag_ring),
-                );
+            cell = cell.drop_target::<SlotDrag>(
+                move |d| d.kind == same_kind && d.from != index,
+                move |drag, mode, window, cx| {
+                    drop_entity
+                        .update(cx, |this, cx| {
+                            this.perform_drop(drag, index, mode == DragMode::Copy, window, cx);
+                        })
+                        .ok();
+                },
+                gpui::StyleRefinement::default(),
+            );
         }
 
         cell.into_any_element()
@@ -974,49 +1088,113 @@ impl FeatureSlotList {
 
 impl Render for FeatureSlotList {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let now_focused = self.handles.iter().position(|h| h.is_focused(window));
+        let now_focused = self.handles[..self.items.len()]
+            .iter()
+            .position(|h| h.is_focused(window));
         if now_focused != self.focused {
             self.focused = now_focused;
-            if now_focused.is_none() && self.held.is_some() {
-                self.clear_drag_state();
+            if let Some(index) = now_focused {
+                self.reveal_slot(index);
             }
         }
         self.sync_tab_stops();
 
         let theme = cx.theme().clone();
         let (c, m) = (theme.colors, theme.metrics);
-        let count = self.items.len();
-        let rows = count.div_ceil(2);
-        let mut left_col = div().flex_1().min_w_0().flex().flex_col().gap(m.space_2);
-        let mut right_col = div().flex_1().min_w_0().flex().flex_col().gap(m.space_2);
-        for (ix, item) in self.items.iter().enumerate() {
-            let show_new = self.shows_new(ix);
-            let cell = self.render_cell(item, show_new, cx);
-            if ix < rows {
-                left_col = left_col.child(cell);
-            } else {
-                right_col = right_col.child(cell);
-            }
-        }
+        let rows = self.rows_per_column();
+        let multiple_columns = self.items.len() > rows;
+        let viewport = div()
+            .id("feature-slot-viewport")
+            .debug_selector(|| "feature-slot-viewport".into())
+            .size_full()
+            .min_h_0()
+            .flex()
+            .items_start()
+            .gap(m.space_2)
+            .overflow_y_scroll()
+            .when(multiple_columns, |d| d.overflow_x_scroll())
+            .track_scroll(&self.scroll)
+            .children(self.items.chunks(rows).map(|column| {
+                div()
+                    .flex_1()
+                    .min_w(px(120.))
+                    .flex()
+                    .flex_col()
+                    .gap(m.space_2)
+                    .children(
+                        column
+                            .iter()
+                            .map(|item| self.render_cell(item, self.shows_new(item.index), cx)),
+                    )
+            }));
+
+        let scroll = self.scroll.clone();
+        let scrollbar = canvas(
+            |_, _, _| {},
+            move |bounds, _, window, _| {
+                let max = scroll.max_offset().y;
+                let height = bounds.size.height;
+                if max > px(0.) && height > px(0.) {
+                    let thumb = (height * (height / (height + max))).clamp(px(0.), height);
+                    let top = (height - thumb) * (scroll.offset().y.abs() / max).clamp(0., 1.);
+                    let thumb_bounds = Bounds::new(
+                        point(bounds.left() + px(2.), bounds.top() + top),
+                        size(GUTTER - px(4.), thumb),
+                    );
+                    window.paint_quad(fill(thumb_bounds, c.border_strong).corner_radii(px(3.)));
+                }
+            },
+        )
+        .absolute()
+        .top(m.space_2)
+        .bottom(m.space_2)
+        .right(m.space_2)
+        .w(GUTTER);
 
         div()
             .id("feature-slot-list")
             .role(Role::ListBox)
             .aria_label(format!("{} slots", self.kind.id()))
             .track_focus(&self.root_focus)
-            .min_h_full()
-            .flex()
-            .flex_row()
-            .items_start()
-            .gap(m.space_2)
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
             .p(m.space_2)
+            .pr(m.space_2 + GUTTER)
             .rounded(px(10.))
             .border_1()
             .border_color(c.border)
             .bg(c.surface_sunken)
-            .on_modifiers_changed(cx.listener(|this, e: &ModifiersChangedEvent, _, _| {
-                this.alt_held.set(e.modifiers.alt);
+            .on_modifiers_changed(cx.listener(|this, e: &ModifiersChangedEvent, _, cx| {
+                this.alt_held = e.modifiers.alt;
+                if let Some(drag) = this.held.clone() {
+                    let target = this.drop_mode.as_ref().map(|(target, _)| *target);
+                    this.set_drag_target(&drag, target, e.modifiers.alt, cx);
+                }
             }))
+            .on_drag_move::<DragPayload<SlotDrag>>(cx.listener(
+                |this, event: &gpui::DragMoveEvent<DragPayload<SlotDrag>>, window, cx| {
+                    let drag = event.drag(cx).value().clone();
+                    if this.draft_blocked || drag.kind != this.kind.id() {
+                        return;
+                    }
+                    let position = event.event.position;
+                    let target = this
+                        .scroll
+                        .bounds()
+                        .contains(&position)
+                        .then(|| {
+                            this.bounds
+                                .borrow()
+                                .iter()
+                                .position(|bounds| bounds.contains(&position))
+                        })
+                        .flatten()
+                        .filter(|index| *index != drag.from);
+                    this.set_drag_target(&drag, target, window.modifiers().alt, cx);
+                },
+            ))
             .on_key_down(cx.listener(Self::handle_key_down))
             .on_mouse_down(
                 MouseButton::Left,
@@ -1027,28 +1205,7 @@ impl Render for FeatureSlotList {
                     }
                 }),
             )
-            .child(left_col)
-            .child(right_col)
-    }
-}
-
-#[derive(IntoElement)]
-struct SlotGhost(SlotDrag);
-
-impl RenderOnce for SlotGhost {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let theme = cx.theme();
-        let (c, m) = (&theme.colors, &theme.metrics);
-        div()
-            .px(m.space_3)
-            .py(m.space_1)
-            .rounded(m.radius_control)
-            .border_1()
-            .border_color(c.accent)
-            .bg(c.surface_raised)
-            .text_size(m.font_size_sm)
-            .text_color(c.text)
-            .shadow_lg()
-            .child(format!("{}: {}", self.0.from, self.0.title))
+            .child(viewport)
+            .child(scrollbar)
     }
 }

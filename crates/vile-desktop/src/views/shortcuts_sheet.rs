@@ -14,7 +14,7 @@ use gpui::{
 use vile_app_core::app::Command;
 use vile_app_core::registry::{KEY_HINTS, Platform, SHORTCUTS, Scope, format_combo, platform_of};
 use vile_ui::controls::{Button, ButtonVariant};
-use vile_ui::overlay::{OverlayId, OverlaySpec, OverlayStack};
+use vile_ui::overlay::{OverlayId, OverlaySpec, OverlayStack, TOP_RIGHT_RIGHT};
 use vile_ui::text_input::{TextInput, TextInputEvent};
 use vile_ui::theme::ActiveTheme;
 
@@ -238,7 +238,7 @@ impl Render for ShortcutsSheet {
             .flex()
             .flex_col()
             .overflow_hidden()
-            .text_size(m.font_size_md)
+            .text_size(px(12.))
             .text_color(c.text)
             .child(
                 div()
@@ -337,6 +337,7 @@ impl ShortcutsOverlay {
             };
             let spec = OverlaySpec::sheet_top_right(content)
                 .width(px(WIDTH))
+                .narrow_top_right_inset(TOP_RIGHT_RIGHT)
                 .close_on_scrim(true)
                 .fallback_focus(fallback.clone())
                 .on_close(close_hook(

@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use gpui::{
     Bounds, Entity, Modifiers, MouseButton, MouseUpEvent, PinchEvent, Pixels, ScrollDelta,
-    ScrollEvent, TestAppContext, VisualTestContext, point, px,
+    ScrollEvent, TestAppContext, VisualTestContext, point, px, size,
 };
 use vile_app_core::app::{AppModel, Command, Effect};
 use vile_app_core::geometry::{Point, marquee_keys};
@@ -20,7 +20,7 @@ use vile_desktop::views::board::paint;
 use vile_device::ReadLimits;
 use vile_device::worker::read_selected;
 use vile_session::Session;
-use vile_session::dto::{BoardKeyDto, MacroActionDto, MacroDto, TapDanceDto, ViewModel};
+use vile_session::dto::{BoardKeyDto, ComboDto, MacroActionDto, MacroDto, TapDanceDto, ViewModel};
 
 // The bundled simulator profiles, as in `crates/vile-session/tests/profiles.rs`.
 const PROFILES: [&str; 8] = [
@@ -887,6 +887,83 @@ fn middle_key(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> String {
 
 fn near(a: gpui::Point<Pixels>, b: gpui::Point<Pixels>) -> bool {
     (f32::from(a.x - b.x)).abs() < 1.0 && (f32::from(a.y - b.y)).abs() < 1.0
+}
+
+#[gpui::test]
+fn board_fit_cap_and_caption_follow_window_breakpoints(cx: &mut TestAppContext) {
+    let mut model = corne_model("tall-fit");
+    inject(&mut model, |v| {
+        for (i, key) in v.board.as_mut().unwrap().keys.iter_mut().enumerate() {
+            key.y += (i % 2) as f64 * 18.;
+        }
+    });
+    let (shell, cx) = mount(cx, model);
+    for (width, inset, cap) in [(899., 24., 360.), (900., 16., 455.), (1792., 45., 455.)] {
+        cx.simulate_resize(size(px(width), px(1084.)));
+        settle(cx);
+        let area = canvas(cx);
+        assert_eq!(area.left(), px(inset));
+        assert_eq!(area.right(), px(width - inset));
+        let fitted = shell.read_with(cx, |s, cx| {
+            let content = paint::content(&paint::board_keys(s.model(cx)));
+            s.board.read(cx).view_transform(cx).scale * content.h
+        });
+        assert!((fitted - cap).abs() < 0.01, "{width}px: {fitted}");
+        let zoom = cx.debug_bounds("zoom-controls").unwrap();
+        assert_eq!(zoom.size, size(px(112.), px(24.)));
+        assert_eq!(zoom.right(), px(width - 28.));
+        assert_eq!(zoom.bottom(), px(1074.));
+    }
+}
+
+#[gpui::test]
+fn long_combo_badge_scales_around_the_rotated_input_center(cx: &mut TestAppContext) {
+    let mut model = corne_model("combo-badge");
+    inject(&mut model, |v| {
+        let key = &mut v.board.as_mut().unwrap().keys[0];
+        key.r = 37.;
+        key.rx = key.x;
+        key.ry = key.y;
+        v.layers[0][0].wire = "Combo-input-A".into();
+        v.layers[0][1].wire = "Combo-input-B".into();
+        v.combos[0] = ComboDto {
+            index: 0,
+            keys: vec!["Combo-input-A".into(), "Combo-input-B".into()],
+            output: "KC_A".into(),
+            output_label: "Long combo output label".into(),
+        };
+    });
+    let (shell, cx) = mount(cx, model);
+    run(&shell, cx, Command::Run(CommandId::ToggleComboOverlay));
+    let mut widths = Vec::new();
+    for scale in [0.5, 1., 2.] {
+        run(&shell, cx, Command::SetBoardZoom(BoardZoom::Scale(scale)));
+        let area = canvas(cx);
+        let badge = cx.debug_bounds("combo-overlay-0").unwrap();
+        let expected = shell.read_with(cx, |s, cx| {
+            let model = s.model(cx);
+            let v = model.view().unwrap();
+            let keys = paint::board_keys(model);
+            let overlays = vile_app_core::slots::combo_overlays(&v.combos, &v.layers[0], &keys);
+            let overlay = &overlays[0];
+            s.board.read(cx).view_transform(cx).to_px(Point {
+                x: overlay.cx,
+                y: overlay.cy,
+            })
+        });
+        assert!(near(
+            badge.center(),
+            area.origin + point(px(expected.x as f32), px(expected.y as f32))
+        ));
+        assert_eq!(badge.size.height, px(22. * scale as f32));
+        let width = f32::from(badge.size.width) / scale as f32;
+        assert!(width > 44., "{badge:?}");
+        widths.push(width);
+    }
+    assert!(
+        widths.iter().all(|w| (w - widths[1]).abs() < 2.),
+        "{widths:?}"
+    );
 }
 
 #[gpui::test]

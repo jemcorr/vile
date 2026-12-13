@@ -93,7 +93,7 @@ impl KeyMenu {
             menu = menu.item(item);
         }
         let sh = shell.clone();
-        menu = menu.item(
+        menu = menu.separator().item(
             MenuItem::new("Cancel", move |window, cx| {
                 sh.update(cx, |s, cx| s.dispatch(Command::CloseMenu, window, cx))
                     .ok();

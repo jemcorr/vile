@@ -13,9 +13,9 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, Bounds, Context, DispatchPhase, Entity, FocusHandle, Focusable,
-    InteractiveElement, IntoElement, KeyDownEvent, ListAlignment, ListState, MouseDownEvent,
-    ParentElement, Pixels, Render, Role, StatefulInteractiveElement, Styled, Subscription,
-    WeakEntity, Window, canvas, div, list, prelude::*, px,
+    InteractiveElement, IntoElement, KeyDownEvent, ListAlignment, ListOffset, ListState,
+    MouseDownEvent, ParentElement, Pixels, Render, Role, StatefulInteractiveElement, Styled,
+    Subscription, WeakEntity, Window, canvas, div, list, prelude::*, px,
 };
 use vile_app_core::app::Command;
 use vile_app_core::picker::{
@@ -48,6 +48,11 @@ const HOST_SIDE: f32 = 22.;
 const MARGIN: f32 = 12.;
 const SEARCH_LIMIT: usize = 4096;
 
+/// Bottom inset for the feature editor's scrollport while the picker bar is present.
+pub(crate) fn feature_clearance(bar_height: Option<Pixels>) -> Pixels {
+    bar_height.map_or(px(128.), |height| height + px(HOST_BOTTOM + 8.))
+}
+
 type Pick = Rc<dyn Fn(usize, &mut Window, &mut App)>;
 
 /// The picker view: bar, popup, search and tiles.
@@ -61,6 +66,7 @@ pub struct PickerView {
     _input_sub: Subscription,
     _observe: Subscription,
     popup_focus: FocusHandle,
+    body_header_focus: FocusHandle,
     region_focus: FocusHandle,
     results_focus: FocusHandle,
     handles: Vec<FocusHandle>,
@@ -87,6 +93,8 @@ pub struct PickerView {
     preview: Result<vile_session::dto::KeycodeView, String>,
     kind_menu: bool,
     close_focus: FocusHandle,
+    last_popup_focus: Option<FocusHandle>,
+    builder_kind_focus: FocusHandle,
     pub(super) builder_preview_focus: FocusHandle,
     pub(super) builder_tap_focus: FocusHandle,
     pub(super) builder_layer_handles: Vec<FocusHandle>,
@@ -139,8 +147,9 @@ impl PickerView {
             _input_sub: sub,
             _observe,
             popup_focus: cx.focus_handle(),
+            body_header_focus: cx.focus_handle(),
             region_focus: cx.focus_handle(),
-            results_focus: cx.focus_handle().tab_stop(true),
+            results_focus: cx.focus_handle().tab_index(1).tab_stop(true),
             cats: Vec::new(),
             cats_rev: None,
             hits: Vec::new(),
@@ -163,6 +172,8 @@ impl PickerView {
             preview: Err(String::new()),
             kind_menu: false,
             close_focus: cx.focus_handle().tab_stop(true),
+            last_popup_focus: None,
+            builder_kind_focus: cx.focus_handle().tab_stop(true),
             builder_preview_focus: cx.focus_handle().tab_stop(true),
             builder_tap_focus: cx.focus_handle().tab_stop(true),
             builder_layer_handles: Vec::new(),
@@ -320,7 +331,7 @@ impl PickerView {
             cx.notify();
             return;
         }
-        let in_results = self.results_focus.contains_focused(window, cx);
+        let in_results = self.results_focus.is_focused(window);
         match self.ps.escape(in_results) {
             EscapeOutcome::Ignored => {}
             EscapeOutcome::FocusSearch => {
@@ -356,7 +367,19 @@ impl PickerView {
 
     fn reveal(&mut self, i: usize, cx: &mut Context<Self>) {
         if let Some(r) = self.row_of.get(i) {
-            self.list.scroll_to_reveal_item(*r);
+            let row = r + 1;
+            // A jump (for example End) can land outside the measured overdraw. In that case
+            // anchor directly to the row and let the list measure it during the next layout.
+            if self.list.item_is_below_viewport(row).is_none()
+                && row > self.list.logical_scroll_top().item_ix
+            {
+                self.list.scroll_to(ListOffset {
+                    item_ix: row,
+                    offset_in_item: px(0.),
+                });
+            } else {
+                self.list.scroll_to_reveal_item(row);
+            }
         }
         cx.notify();
     }
@@ -431,7 +454,7 @@ impl PickerView {
             self.hits = session.search_keycodes(&self.ps.query, SEARCH_LIMIT);
             self.hits_key = Some(key);
         }
-        let inner = popup_w - 2. * POPUP_PAD;
+        let inner = popup_w - 2. * (POPUP_PAD + 1.);
         let cols = (((inner + GAP) / (MIN_TILE_W + GAP)) as usize).max(1);
         self.cols.set(cols);
         let lk = (
@@ -457,9 +480,14 @@ impl PickerView {
             self.row_of = row_of;
             let new = self.rows.borrow().len();
             if scope_changed {
-                self.list.reset(new);
+                self.list.reset(0);
+                self.list.splice_focusable(
+                    0..0,
+                    std::iter::once(Some(self.body_header_focus.clone()))
+                        .chain(std::iter::repeat_n(None, new)),
+                );
             } else {
-                self.list.splice(0..old, new);
+                self.list.splice(1..old, new);
             }
             self.layout_key = Some(lk);
         }
@@ -505,8 +533,12 @@ impl Render for PickerView {
         if previous.map(|b| b.size.height) != bar_bounds.map(|b| b.size.height)
             && let Some(shell) = self.shell.upgrade()
         {
-            let board = shell.read(cx).board.clone();
-            window.defer(cx, move |_, cx| board.update(cx, |_, cx| cx.notify()));
+            let shell = shell.read(cx);
+            let (board, workspaces) = (shell.board.clone(), shell.workspaces.clone());
+            window.defer(cx, move |_, cx| {
+                board.update(cx, |_, cx| cx.notify());
+                workspaces.update(cx, |_, cx| cx.notify());
+            });
         }
         if self.ps.open {
             let pop_b = self.popup_bounds.get();
@@ -520,7 +552,8 @@ impl Render for PickerView {
         let (c, m) = (&theme.colors, &theme.metrics);
         let host = self.host.get();
         let host_w: f32 = host.size.width.into();
-        let host_side = if window.viewport_size().width < px(900.) {
+        let viewport_w = window.viewport_size().width;
+        let host_side = if viewport_w <= px(1200.) {
             18.
         } else {
             HOST_SIDE
@@ -587,8 +620,8 @@ impl Render for PickerView {
                 .flex()
                 .items_center()
                 .justify_center()
-                .min_h(px(32.))
-                .px(m.space_2)
+                .min_h(px(34.))
+                .px(px(7.))
                 .rounded(m.radius_control)
                 .border_1()
                 .border_color(if active {
@@ -597,7 +630,11 @@ impl Render for PickerView {
                     gpui::transparent_black()
                 })
                 .when(active, |d| d.bg(c.control))
-                .text_size(m.font_size_sm)
+                .text_size(if (px(900.)..=px(1200.)).contains(&viewport_w) {
+                    m.font_size_xs
+                } else {
+                    m.font_size_sm
+                })
                 .text_color(if active || ix == 0 {
                     c.text
                 } else {
@@ -653,6 +690,9 @@ impl Render for PickerView {
         });
 
         let popup = open.then(|| self.popup(popup_w, &target, choosing_base, &theme, window, cx));
+        if !open {
+            self.last_popup_focus = None;
+        }
 
         let outside = self.popup_bounds.clone();
         let bar_bounds = self.bar_bounds.clone();
@@ -739,10 +779,12 @@ impl PickerView {
             _ => (MARGIN, HOST_BOTTOM + 60., POPUP_H),
         };
         let this = cx.entity().downgrade();
-        let visible = self.ps.visible(&self.hits).len();
-        let count = self.ps.count_line(false, visible);
-        let empty = self.ps.empty_notice(false, !self.error.is_empty(), visible);
         let hint = self.ps.target_text(choosing_base, target);
+        let focus = window.focused(cx);
+        let reveal_focus = (focus != self.last_popup_focus)
+            .then(|| focus.clone())
+            .flatten();
+        self.last_popup_focus = focus;
 
         let head = div()
             .flex()
@@ -811,23 +853,32 @@ impl PickerView {
         };
         let (rows, highlight, cols) =
             (self.rows.clone(), self.highlight.clone(), self.cols.clone());
-        let results = list(self.list.clone(), move |ix, _, cx| {
-            match rows.borrow().get(ix) {
-                Some(Row::Heading(name)) => tiles::heading(name, cx),
-                Some(Row::Tiles(cells)) => {
-                    tiles::tile_row(cells, cols.get(), highlight.get(), &pick, cx)
+        let results = list(self.list.clone(), {
+            let this = this.clone();
+            move |ix, window, cx| {
+                let Some(row) = ix.checked_sub(1) else {
+                    return this
+                        .update(cx, |p, cx| p.body_header(reveal_focus.as_ref(), window, cx))
+                        .unwrap_or_else(|_| div().into_any_element());
+                };
+                match rows.borrow().get(row) {
+                    Some(Row::Heading(name)) => tiles::heading(name, cx),
+                    Some(Row::Tiles(cells)) => {
+                        tiles::tile_row(cells, cols.get(), highlight.get(), &pick, cx)
+                    }
+                    None => div().into_any_element(),
                 }
-                None => div().into_any_element(),
             }
         })
         .size_full();
 
-        let mut col = div()
+        div()
             .id("picker-popup")
             .debug_selector(|| "picker-popup".into())
             .role(Role::Group)
             .aria_label(POPUP_LABEL)
             .key_context("PickerPopup")
+            .tab_group()
             .track_focus(&self.popup_focus)
             .occlude()
             .absolute()
@@ -845,10 +896,19 @@ impl PickerView {
             .rounded(px(14.))
             .shadow_lg()
             .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
-                if e.keystroke.key == "escape" {
-                    this.escape(window, cx);
-                    cx.stop_propagation();
+                let modifiers = e.keystroke.modifiers;
+                match e.keystroke.key.as_str() {
+                    "escape" => this.escape(window, cx),
+                    "tab" if !modifiers.control && !modifiers.alt && !modifiers.platform => {
+                        if modifiers.shift {
+                            window.focus_prev(cx);
+                        } else {
+                            window.focus_next(cx);
+                        }
+                    }
+                    _ => return,
                 }
+                cx.stop_propagation();
             }))
             .child(measure(self.popup_bounds.clone(), this.clone()))
             .child(head)
@@ -859,19 +919,47 @@ impl PickerView {
                     .text_size(m.font_size_xs)
                     .text_color(c.text_muted)
                     .child(hint),
-            );
-        if self.ps.building() {
-            let builder_max = (height - 170.).clamp(90., 280.);
-            col = col.child(
+            )
+            .child(
                 div()
-                    .id("picker-builder-scroll")
-                    .debug_selector(|| "picker-builder-scroll".into())
-                    .flex_initial()
+                    .id("picker-results")
+                    .debug_selector(|| "picker-results".into())
+                    .role(Role::List)
+                    .aria_label(RESULTS_SECTION_LABEL)
+                    .track_focus(&self.results_focus)
+                    .flex_1()
                     .min_h_0()
-                    .max_h(px(builder_max))
-                    .overflow_y_scroll()
-                    .child(self.builder(window, cx)),
-            );
+                    .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
+                        if this.results_focus.is_focused(window) {
+                            this.results_key(e, window, cx);
+                        }
+                    }))
+                    .child(results),
+            )
+            .into_any_element()
+    }
+
+    // The body's first list item contains the controls above the result rows. Keeping it in
+    // the list lets a wheel gesture move continuously from builder controls to the last tile.
+    fn body_header(
+        &mut self,
+        reveal_focus: Option<&FocusHandle>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme().clone();
+        let (c, m) = (&theme.colors, &theme.metrics);
+        let visible = self.names.len();
+        let count = self.ps.count_line(false, visible);
+        let empty = self.ps.empty_notice(false, !self.error.is_empty(), visible);
+        let mut col = div()
+            .id("picker-body-header")
+            .track_focus(&self.body_header_focus)
+            .w_full()
+            .flex()
+            .flex_col();
+        if self.ps.building() {
+            col = col.child(self.builder(reveal_focus, window, cx));
         }
         if !self.error.is_empty() {
             col = col.child(
@@ -888,16 +976,17 @@ impl PickerView {
                 .role(Role::Status)
                 .mt(px(8.))
                 .mb(px(11.))
-                .text_size(m.font_size_md)
+                .text_size(m.font_size_xs)
                 .text_color(c.text_muted)
                 .child(count),
         );
         if let Some(e) = empty {
             let mut line = div()
                 .flex()
-                .flex_row()
+                .flex_wrap()
                 .items_center()
                 .mb(px(8.))
+                .text_size(m.font_size_sm)
                 .child(e.text);
             if e.offer_search_all {
                 line = line.child(
@@ -913,22 +1002,6 @@ impl PickerView {
             }
             col = col.child(line);
         }
-        col.child(
-            div()
-                .id("picker-results")
-                .debug_selector(|| "picker-results".into())
-                .role(Role::List)
-                .aria_label(RESULTS_SECTION_LABEL)
-                .track_focus(&self.results_focus)
-                .flex_1()
-                .min_h(if self.ps.building() { px(90.) } else { px(0.) })
-                .on_key_down(
-                    cx.listener(|this, e: &KeyDownEvent, window, cx| {
-                        this.results_key(e, window, cx)
-                    }),
-                )
-                .child(results),
-        )
-        .into_any_element()
+        col.into_any_element()
     }
 }

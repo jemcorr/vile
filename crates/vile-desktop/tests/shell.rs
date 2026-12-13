@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use gpui::{Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext, px};
+use gpui::{Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext, px, size};
 use vile_app_core::app::{AppModel, Command, Toast};
 use vile_app_core::focus::RegionId;
 use vile_app_core::modes::Mode;
@@ -24,8 +24,7 @@ fn fixture_copy(tag: &str) -> PathBuf {
     dst
 }
 
-fn mount<'a>(cx: &'a mut TestAppContext, tag: &str) -> (Entity<Shell>, &'a mut VisualTestContext) {
-    let path = fixture_copy(tag);
+fn init(cx: &mut TestAppContext) {
     cx.update(|cx| {
         vile_ui::text_input::bind_keys(cx);
         let (light, dark) = vile_desktop::theme::themes();
@@ -34,6 +33,11 @@ fn mount<'a>(cx: &'a mut TestAppContext, tag: &str) -> (Entity<Shell>, &'a mut V
         let b = menus::bindings(menus::current_platform(), |_| true, cx);
         cx.bind_keys(b);
     });
+}
+
+fn mount<'a>(cx: &'a mut TestAppContext, tag: &str) -> (Entity<Shell>, &'a mut VisualTestContext) {
+    let path = fixture_copy(tag);
+    init(cx);
     cx.add_window_view(move |window, cx| {
         let mut session = Session::new();
         session.open_path(&path).unwrap();
@@ -89,6 +93,88 @@ fn toolbar_tracks_the_model(cx: &mut TestAppContext) {
     assert!(s.undo.enabled(), "undo still disabled: {}", s.undo.reason);
     assert_eq!(s.count_text, "1 change");
     assert!(s.dirty);
+}
+
+#[gpui::test]
+fn shell_keeps_shared_chrome_height_and_centers_at_1920(cx: &mut TestAppContext) {
+    let (_, cx) = mount(cx, "chrome-bounds");
+    for (width, content_width, inset) in [
+        (640., 640., 0.),
+        (899., 899., 0.),
+        (900., 900., 0.),
+        (1280., 1280., 0.),
+        (2240., 1920., 160.),
+    ] {
+        cx.simulate_resize(size(px(width), px(820.)));
+        cx.run_until_parked();
+
+        let toolbar = cx.debug_bounds("toolbar").unwrap();
+        let board_toggle = cx.debug_bounds("board-view-toggle").unwrap();
+        let context = cx.debug_bounds("canvas-context").unwrap();
+        let tabs = cx.debug_bounds("workspaces").unwrap();
+        assert_eq!(toolbar.origin.x, px(inset));
+        assert_eq!(toolbar.size, size(px(content_width), px(60.)));
+        assert_eq!(board_toggle.size.height, px(40.));
+        assert_eq!(context.origin.y, toolbar.bottom());
+        assert_eq!(context.origin.x, toolbar.origin.x);
+        assert_eq!(context.size, size(px(content_width), px(80.)));
+        assert_eq!(tabs.size.height, px(40.));
+        assert_eq!(tabs.origin.x, context.origin.x + px(24.));
+    }
+}
+
+#[gpui::test]
+fn empty_actions_wrap_when_their_buttons_cannot_fit_on_one_line(cx: &mut TestAppContext) {
+    init(cx);
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let model = AppModel::with_session(Session::new(), PLATFORM, Settings::default());
+        Shell::new(model, window, cx)
+    });
+    cx.simulate_resize(size(px(640.), px(540.)));
+    cx.run_until_parked();
+    assert_eq!(
+        cx.debug_bounds("empty-actions").unwrap().size.height,
+        px(30.)
+    );
+
+    cx.simulate_resize(size(px(240.), px(540.)));
+    cx.run_until_parked();
+    let empty = cx.debug_bounds("empty-state").unwrap();
+    let actions = cx.debug_bounds("empty-actions").unwrap();
+    assert_eq!(actions.size.height, px(68.));
+    assert!(actions.origin.x >= empty.origin.x);
+    assert!(actions.right() <= empty.right());
+}
+
+#[gpui::test]
+fn long_toast_wraps_above_the_window_edge_at_minimum_size(cx: &mut TestAppContext) {
+    let (shell, cx) = mount(cx, "toast-bounds");
+    cx.simulate_resize(size(px(640.), px(540.)));
+    shell.update_in(cx, |s, _, cx| {
+        s.state.update(cx, |st, cx| {
+            st.model.toast = Some(Toast {
+                text: "The keyboard layout was read from the device and opened for editing. "
+                    .repeat(3),
+                error: false,
+                detail: String::new(),
+                sticky: true,
+                action: None,
+                seq: 1,
+            });
+            st.model.toast_visible = true;
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+
+    let toast = cx.debug_bounds("toast-host").unwrap();
+    let dismiss = cx.debug_bounds("toast-dismiss").unwrap();
+    assert!(toast.size.height > px(48.));
+    assert!(toast.size.width <= px(420.));
+    assert_eq!(toast.right(), px(616.));
+    assert_eq!(toast.bottom(), px(516.));
+    assert!(dismiss.right() < toast.right());
+    assert!(dismiss.bottom() < toast.bottom());
 }
 
 #[gpui::test]

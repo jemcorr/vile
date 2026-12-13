@@ -43,6 +43,7 @@ use crate::theme::ActiveTheme;
 /// Palette width.
 pub const PALETTE_WIDTH: gpui::Pixels = px(560.);
 const ROW_HEIGHT: gpui::Pixels = px(30.);
+const HEIGHT_FRACTION: f32 = 0.7;
 // Reserve the input, footer, gaps, and padding within the palette's 70% height limit.
 const PALETTE_CHROME: f32 = 96.;
 
@@ -543,8 +544,9 @@ impl Render for Palette {
             } else {
                 0.
             };
-            let available =
-                f32::from(window.viewport_size().height) * 0.7 - PALETTE_CHROME - notice_height;
+            let available = f32::from(window.viewport_size().height) * HEIGHT_FRACTION
+                - PALETTE_CHROME
+                - notice_height;
             let visible = (available / f32::from(ROW_HEIGHT)).floor().max(1.);
             let rows = (self.items.borrow().len() as f32).min(visible);
             root.child(
@@ -581,8 +583,13 @@ pub fn open_palette(
 ) -> (OverlayId, Entity<Palette>) {
     let palette = cx.new(|cx| Palette::new(provider, texts, window, cx));
     let view = palette.clone();
-    let spec =
-        OverlaySpec::dialog(move |_, _| view.clone().into_any_element()).width(PALETTE_WIDTH);
+    let spec = OverlaySpec::dialog(move |_, _| view.clone().into_any_element())
+        .width(PALETTE_WIDTH)
+        .viewport_margin(px(0.))
+        .max_width_fraction(0.9)
+        .max_height_fraction(HEIGHT_FRACTION)
+        .top_fraction(0.1)
+        .dialog_chrome(px(8.), 0.12);
     let id = stack.push(spec, window, cx);
     let handle = palette.read(cx).input_focus(cx);
     window.focus(&handle, cx);

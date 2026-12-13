@@ -183,13 +183,13 @@ pub fn write(dir: &Path) {
     parity_shots(&mut cx, dir);
 }
 
-/// Captures empty, compact, menu, and dialog states through the shell's command path.
+/// Captures workspace layouts, empty states, menus, and dialogs through the shell's command path.
 fn parity_shots(cx: &mut VisualTestAppContext, dir: &Path) {
     use crate::views::journals_sheet::JournalBackend;
     use vile_app_core::journals::JournalDto;
     use vile_app_core::registry::CommandId::{
         CleanJournals, CompareKeyboard, MoveLayer, OpenKeyboard, Palette, PanelAltRepeat,
-        PanelCombos, PanelKeyOverrides, PanelTapDances, RenameLayer, WriteKeyboard,
+        PanelCombos, PanelKeyOverrides, PanelMacros, PanelTapDances, RenameLayer, WriteKeyboard,
     };
 
     struct EmptyJournals;
@@ -205,6 +205,12 @@ fn parity_shots(cx: &mut VisualTestAppContext, dir: &Path) {
     }
 
     let key_id = model().view().expect("Corne view").layers[0][12].id.clone();
+    let inspect_override = || {
+        vec![
+            Command::Run(PanelKeyOverrides),
+            Command::SelectField("key_override[0].trigger".into()),
+        ]
+    };
     for (name, commands, w, h) in [
         ("empty", vec![], 1100., 760.),
         ("combos-clean", vec![Command::Run(PanelCombos)], 1100., 760.),
@@ -223,6 +229,25 @@ fn parity_shots(cx: &mut VisualTestAppContext, dir: &Path) {
             640.,
             540.,
         ),
+        (
+            "split-overrides",
+            vec![Command::Run(PanelKeyOverrides)],
+            700.,
+            700.,
+        ),
+        (
+            "wide-overrides",
+            vec![Command::Run(PanelKeyOverrides)],
+            1792.,
+            1084.,
+        ),
+        ("wide-combos", vec![Command::Run(PanelCombos)], 1792., 1084.),
+        ("wide-macros", vec![Command::Run(PanelMacros)], 1792., 1084.),
+        ("wide-tap", vec![Command::Run(PanelTapDances)], 1792., 1084.),
+        ("wide-alt", vec![Command::Run(PanelAltRepeat)], 1792., 1084.),
+        ("wide-inspection", inspect_override(), 1792., 1084.),
+        ("standard-inspection", inspect_override(), 1100., 760.),
+        ("small-inspection", inspect_override(), 640., 540.),
         ("palette", vec![Command::Menu(Palette)], 1100., 760.),
         ("layer-menu", vec![Command::LayerMenu(1)], 1100., 760.),
         ("choose-layer", vec![Command::Run(MoveLayer)], 1100., 760.),

@@ -2,7 +2,10 @@
 
 use std::path::PathBuf;
 
-use gpui::{Entity, TestAppContext, VisualTestContext};
+use gpui::{
+    Entity, Modifiers, ScrollDelta, ScrollEvent, ScrollSource, TestAppContext, TouchPhase,
+    VisualTestContext, point, px, size,
+};
 use vile_app_core::app::{AppModel, Command};
 use vile_app_core::focus::RegionId;
 use vile_app_core::inspector::{InspectorBody, InspectorModel};
@@ -317,9 +320,15 @@ fn card_collapses_and_expands_and_registers_its_region(cx: &mut TestAppContext) 
 #[gpui::test]
 fn no_selection_shows_the_hint(cx: &mut TestAppContext) {
     let (shell, cx) = mount(cx, "none");
+    cx.simulate_resize(size(px(1792.), px(900.)));
+    cx.run_until_parked();
     assert!(model(&shell, cx).is_none());
-    assert!(cx.debug_bounds("inspector-card").is_some());
     assert!(cx.debug_bounds("inspector-heading").is_none());
+    let card = cx.debug_bounds("inspector-card").unwrap();
+    let handle = cx.debug_bounds("inspector-resize").unwrap();
+    assert_eq!(card.size.width, px(280.));
+    assert_eq!(card.top(), handle.top());
+    assert_eq!(card.bottom(), handle.bottom());
 }
 
 #[gpui::test]
@@ -354,6 +363,108 @@ fn resize_handle_changes_and_saves_the_width(cx: &mut TestAppContext) {
     assert_eq!(side(&shell, cx), 240.);
     press(cx, "right");
     assert_eq!(side(&shell, cx), 240., "the width never goes under 240");
+}
+
+#[gpui::test]
+fn layer_arrows_follow_the_nearest_button_in_the_rendered_row_after_resize(
+    cx: &mut TestAppContext,
+) {
+    let (shell, cx) = mount(cx, "resize-layer-grid");
+    cx.simulate_resize(size(px(1400.), px(800.)));
+    select_basic(&shell, cx);
+    dispatch(&shell, cx, Command::SubmitKeycode("MO(1)".into()));
+    let v = insp(&shell, cx);
+    let selectors = [
+        "layer-0", "layer-1", "layer-2", "layer-3", "layer-4", "layer-5", "layer-6", "layer-7",
+        "layer-8", "layer-9",
+    ];
+    assert_eq!(
+        model(&shell, cx).unwrap().layers.unwrap().len(),
+        selectors.len()
+    );
+    assert!(cx.debug_bounds(selectors[0]).is_some());
+    let mut targets = Vec::new();
+    for (resize, width) in [("home", 240.), ("end", 320.)] {
+        click(cx, "inspector-resize");
+        press(cx, resize);
+        assert_eq!(
+            cx.debug_bounds("inspector-card").unwrap().size.width,
+            px(width)
+        );
+        let bounds = selectors.map(|selector| {
+            cx.debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} is missing after {resize}"))
+        });
+        let next_row = bounds
+            .iter()
+            .position(|b| b.top() > bounds[0].top())
+            .unwrap();
+        targets.push(next_row);
+        // Check both the first column and a position past the end of the short next row.
+        for from in [0, next_row - 1] {
+            let x = bounds[from].center().x;
+            let to = (next_row..bounds.len())
+                .min_by_key(|i| (bounds[*i].top(), (bounds[*i].center().x - x).abs()))
+                .unwrap();
+            v.update_in(cx, |v, w, cx| assert!(v.focus_item("layer", from, w, cx)));
+            press(cx, "down");
+            assert_eq!(
+                v.update_in(cx, |v, w, _| v.focused_item("layer", w)),
+                Some(to)
+            );
+            press(cx, "up");
+            let x = bounds[to].center().x;
+            let expected = (0..next_row)
+                .min_by_key(|i| (bounds[*i].center().x - x).abs())
+                .unwrap();
+            assert_eq!(
+                v.update_in(cx, |v, w, _| v.focused_item("layer", w)),
+                Some(expected)
+            );
+        }
+    }
+    assert_ne!(targets[0], targets[1], "width changes the rendered grid");
+}
+
+#[gpui::test]
+fn compact_feature_inspector_scrolls_independently_of_the_form(cx: &mut TestAppContext) {
+    let (shell, cx) = mount(cx, "feature-scroll");
+    cx.simulate_resize(size(px(640.), px(540.)));
+    dispatch(&shell, cx, Command::Run(CommandId::PanelKeyOverrides));
+    dispatch(
+        &shell,
+        cx,
+        Command::SelectField("key_override[0].trigger".into()),
+    );
+    dispatch(&shell, cx, Command::SubmitKeycode("KC_A".into()));
+    let v = insp(&shell, cx);
+    v.update(cx, |v, cx| {
+        v.set_open("hold", true, cx);
+        v.set_open("wrap", true, cx);
+        v.set_open("details", true, cx);
+    });
+    cx.run_until_parked();
+
+    let form = cx.debug_bounds("feature-form").unwrap();
+    let card = cx.debug_bounds("inspector-card").unwrap();
+    let heading = cx.debug_bounds("inspector-heading").unwrap();
+    let handle = cx.debug_bounds("inspector-resize").unwrap();
+    let toggle = cx.debug_bounds("inspector-toggle").unwrap();
+    assert!(form.right() < card.left() && card.bottom() <= form.bottom());
+    assert_eq!(card.top(), handle.top());
+    assert_eq!(card.bottom(), handle.bottom());
+    assert_eq!(heading.top(), toggle.top());
+    cx.simulate_event(ScrollEvent {
+        position: card.center(),
+        delta: ScrollDelta::Pixels(point(px(0.), px(-1000.))),
+        modifiers: Modifiers::default(),
+        touch_phase: TouchPhase::Moved,
+        source: ScrollSource::Pointer,
+    });
+    cx.run_until_parked();
+    assert_eq!(cx.debug_bounds("feature-form"), Some(form));
+    assert_eq!(cx.debug_bounds("inspector-card"), Some(card));
+    assert!(cx.debug_bounds("inspector-heading").unwrap().top() < heading.top());
 }
 
 /// vitest: lib/regions.test.ts "entryPoint > inspector: a collapsed inspector enters at its toggle"

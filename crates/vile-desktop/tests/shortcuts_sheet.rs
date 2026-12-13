@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use gpui::{Entity, TestAppContext, VisualTestContext};
+use gpui::{Entity, TestAppContext, VisualTestContext, px, size};
 use vile_app_core::app::{AppModel, Command};
 use vile_app_core::registry::{
     CommandId, KEY_HINTS, SHORTCUTS, find_shortcut, format_combo, platform_of,
@@ -14,7 +14,6 @@ use vile_desktop::startup::PLATFORM;
 use vile_desktop::views::Shell;
 use vile_desktop::views::shortcuts_sheet::{Group, MAC_NOTE};
 use vile_session::Session;
-use vile_ui::overlay::top_right_offsets;
 
 const SHORTCUTS_KEY: &str = if cfg!(target_os = "macos") {
     "cmd-/"
@@ -202,14 +201,14 @@ fn the_menu_opens_it_and_other_shortcuts_stay_blocked(cx: &mut TestAppContext) {
 
 /// Svelte anchors the sheet top-right: 68px below the window top, 24px from the right.
 #[gpui::test]
-fn the_sheet_is_anchored_top_right_like_the_review_sheet(cx: &mut TestAppContext) {
+fn the_sheet_keeps_its_24px_right_inset_on_narrow_windows(cx: &mut TestAppContext) {
     let (_shell, cx) = open(cx, "anchor");
+    cx.simulate_resize(size(px(640.), px(540.)));
     let panel = cx.debug_bounds("overlay-panel").expect("panel");
-    let win = cx.update(|w, _| w.viewport_size());
-    let (top, right) = top_right_offsets(win.width);
-    assert_eq!(panel.top(), top);
-    assert_eq!(panel.right(), win.width - right);
-    assert!(panel.size.width <= gpui::px(560.));
+    assert_eq!(panel.top(), px(68.));
+    assert_eq!(panel.right(), px(616.));
+    assert_eq!(panel.size.width, px(560.));
+    assert!(panel.bottom() <= px(516.));
 }
 
 /// The note about Tab and Keyboard navigation shows on macOS only.

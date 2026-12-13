@@ -4,7 +4,7 @@
 
 use std::path::PathBuf;
 
-use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, point};
+use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, point, px, size};
 use vile_app_core::app::{AppModel, Command};
 use vile_app_core::modes::Mode;
 use vile_app_core::registry::{COMMANDS, CommandId, filter_commands};
@@ -232,6 +232,23 @@ fn clicking_a_disabled_row_reports_the_reason_and_runs_nothing(cx: &mut TestAppC
     assert_eq!(notice(&shell, cx).as_deref(), Some("Open a layout first"));
     assert!(palette_open(&shell, cx));
     assert_eq!(mode(&shell, cx), Mode::Palette);
+}
+
+#[gpui::test]
+fn palette_starts_at_ten_percent_with_room_for_results(cx: &mut TestAppContext) {
+    let (shell, cx) = mount(cx, "upper-centre", true);
+    for height in [540., 760.] {
+        cx.simulate_resize(size(px(640.), px(height)));
+        open_palette(&shell, cx);
+        let panel = cx.debug_bounds("overlay-panel").expect("panel");
+        let rows = cx.debug_bounds("palette-rows").expect("visible results");
+        assert_eq!(panel.top(), px(height * 0.1));
+        assert_eq!(panel.size.width, px(560.));
+        assert!(panel.size.height <= px(height * 0.7));
+        assert!(rows.size.height >= px(120.) && rows.bottom() < panel.bottom());
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+    }
 }
 
 // vitest-skip: components/Palette.test.ts "scrolls the active row into view as arrow keys move it" the list is `vile_ui::list::VirtualList::scroll_to_reveal`, tested in vile-ui tests/list.rs

@@ -492,7 +492,7 @@ impl Render for JournalsSheet {
             .flex_col()
             .max_h_full()
             .text_color(c.text)
-            .text_size(m.font_size_md)
+            .text_size(px(12.))
             .child(
                 div()
                     .flex()

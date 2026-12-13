@@ -8,8 +8,9 @@
 
 use gpui::{
     App, Context, Entity, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement,
-    KeyDownEvent, ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, TextRun, WeakEntity, Window, div, prelude::*, px,
+    KeyDownEvent, ParentElement, Render, Role, ScrollHandle, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, TextRun, WeakEntity, Window, div, prelude::*,
+    px,
 };
 use vile_app_core::app::{AppModel, Command};
 use vile_app_core::modes::Mode;
@@ -22,7 +23,7 @@ use vile_ui::tooltip::Tooltip;
 
 use super::{AppState, Shell, palette};
 
-/// Width of the field and its list (`min(560px, 100vw - 32px)`; the overlay clamps to the window).
+/// Maximum width of the field and its list. The dialog can shrink to fit the window.
 const WIDTH: f32 = 560.0;
 /// Height of the list (`min(40vh, 264px)`).
 const LIST_HEIGHT: f32 = 264.0;
@@ -32,6 +33,7 @@ pub struct KeycodeDialog {
     state: Entity<AppState>,
     shell: WeakEntity<Shell>,
     input: Entity<TextInput>,
+    scroll: ScrollHandle,
     /// The text, hits, highlight and error (the core's state machine).
     pub core: KeycodeInput,
     _sub: Subscription,
@@ -83,6 +85,7 @@ impl KeycodeDialog {
             state,
             shell,
             input,
+            scroll: ScrollHandle::new(),
             core: KeycodeInput::new(&initial),
             _sub: sub,
         };
@@ -111,6 +114,7 @@ impl KeycodeDialog {
             .session()
             .search_keycodes(self.core.search_query(), COMPLETION_LIMIT);
         self.core.set_hits(hits);
+        self.scroll.scroll_to_item(0);
     }
 
     /// The field shows the core's text again (after a completion).
@@ -167,6 +171,7 @@ impl KeycodeDialog {
             }
             _ => return,
         }
+        self.scroll.scroll_to_item(self.core.active);
         cx.stop_propagation();
         cx.notify();
     }
@@ -175,7 +180,8 @@ impl KeycodeDialog {
 impl Render for KeycodeDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        let (c, m) = (&theme.colors, &theme.metrics);
+        let c = &theme.colors;
+        let list_height = (window.viewport_size().height * 0.4).min(px(LIST_HEIGHT));
         let rows = self.core.rows();
         let style = window.text_style();
         let font_size = style.font_size.to_pixels(window.rem_size());
@@ -245,7 +251,7 @@ impl Render for KeycodeDialog {
             .on_key_down(cx.listener(Self::key_down))
             .child(
                 div()
-                    .text_size(m.font_size_lg)
+                    .text_size(px(18.))
                     .font_weight(FontWeight(550.))
                     .child("Type a keycode"),
             )
@@ -260,10 +266,11 @@ impl Render for KeycodeDialog {
                         div()
                             .id("keycode-hits")
                             .debug_selector(|| "keycode-hits".into())
-                            .h(px(LIST_HEIGHT))
+                            .h(list_height)
                             .flex()
                             .flex_col()
                             .overflow_y_scroll()
+                            .track_scroll(&self.scroll)
                             .children(list),
                     )
                     .child(self.input.clone())
@@ -286,6 +293,7 @@ impl Render for KeycodeDialog {
                     .child(
                         Button::new("keycode-cancel", "Cancel")
                             .key_hint(div().text_color(c.text_muted).child("Esc"))
+                            .w_full()
                             .on_click(cx.listener(|this, _, window, cx| this.cancel(window, cx))),
                     ),
             )
@@ -331,7 +339,10 @@ impl KeycodeOverlay {
                 move |_: &mut Window, _: &mut App| dialog.clone().into_any_element()
             };
             let spec = OverlaySpec::dialog(content)
-                .width(px(WIDTH + 48.))
+                .width(px(WIDTH + 50.))
+                .viewport_margin(px(12.))
+                .max_height_fraction(0.8)
+                .dialog_chrome(px(12.), 1. / 3.)
                 .fallback_focus(fallback.clone())
                 .on_close(close_hook(
                     shell,

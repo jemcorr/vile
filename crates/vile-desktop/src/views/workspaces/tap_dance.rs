@@ -4,7 +4,7 @@
 use std::rc::Rc;
 
 use gpui::{
-    AppContext as _, Context, Entity, FocusHandle, Focusable, FontWeight, InteractiveElement,
+    App, AppContext as _, Context, Entity, FocusHandle, Focusable, FontWeight, InteractiveElement,
     IntoElement, ParentElement, Render, Role, StatefulInteractiveElement, Styled, Subscription,
     WeakEntity, Window, div, px,
 };
@@ -47,8 +47,11 @@ impl TapDanceEditorView {
     pub fn new(state: Entity<AppState>, shell: WeakEntity<Shell>, cx: &mut Context<Self>) -> Self {
         let view = state.read(cx).model.view().cloned();
         let uses_board = cx.new(|_| UsesMiniBoard::new(SlotKind::TapDance, 0, view));
-        let term_input =
-            cx.new(|cx| TextInput::new("Tapping term (ms)", cx).label("Tapping term (ms)"));
+        let term_input = cx.new(|cx| {
+            TextInput::new("Tapping term (ms)", cx)
+                .label("Tapping term (ms)")
+                .form_style()
+        });
         let field_focuses = [
             cx.focus_handle(),
             cx.focus_handle(),
@@ -74,6 +77,10 @@ impl TapDanceEditorView {
     /// Entry focus handle inside the tap-dance editor (On tap field).
     pub fn entry_focus(&self) -> FocusHandle {
         self.field_focuses[0].clone()
+    }
+
+    pub(super) fn shows_uses_board(&self, cx: &App) -> bool {
+        self.uses_board.read(cx).visible()
     }
 
     /// Syncs tapping term and mini board from the active slot.
@@ -211,6 +218,12 @@ impl Render for TapDanceEditorView {
         }
         let theme = cx.theme().clone();
         let (c, m) = (&theme.colors, &theme.metrics);
+        // The web title and usage margins collapse unless a preview makes the article flex.
+        let title_margin = if self.shows_uses_board(cx) {
+            m.space_4
+        } else {
+            m.space_4 - m.space_2
+        };
         let index = self.index;
         let model = &self.state.read(cx).model;
         let view = model.view();
@@ -241,15 +254,19 @@ impl Render for TapDanceEditorView {
 
         let term_row = div()
             .flex()
+            .flex_wrap()
             .items_center()
             .gap(m.space_2)
+            .mt(m.space_4)
             .text_size(m.font_size_md)
+            .line_height(px(16.8))
             .text_color(c.text_muted)
             .child("Tapping term")
             .child(
                 div()
                     .debug_selector(|| "tap-dance-term-input".into())
                     .w(px(78.))
+                    .flex_none()
                     .child(self.term_input.clone()),
             )
             .child("ms");
@@ -272,12 +289,16 @@ impl Render for TapDanceEditorView {
             .debug_selector(|| "tap-dance-editor".into())
             .flex()
             .flex_col()
-            .gap(m.space_4)
+            .flex_grow(1.)
+            .flex_shrink_0()
             .child(
                 div()
                     .id("tap-dance-heading")
+                    .debug_selector(|| "tap-dance-heading".into())
                     .role(Role::Heading)
+                    .mb(title_margin)
                     .text_size(px(16.))
+                    .line_height(px(22.4))
                     .font_weight(FontWeight(550.))
                     .text_color(c.text)
                     .child(format!("Tap dance {index}")),

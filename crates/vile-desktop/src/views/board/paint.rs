@@ -18,10 +18,12 @@ use vile_ui::theme::ThemeColors;
 use super::hit::{GAP, RADIUS, U};
 
 /// The CSS caps of the fitted board (`fit` in `App.svelte`, `.keyboard` in `canvas.css`).
-pub const FIT_CAP: FitCap = FitCap {
-    max_width: 1040.0,
-    max_height: 455.0,
-};
+pub(super) fn fit_cap(viewport_w: Pixels) -> FitCap {
+    FitCap {
+        max_width: 1040.0,
+        max_height: if viewport_w < px(900.) { 360.0 } else { 455.0 },
+    }
+}
 
 /// Maps SVG units to px inside the board area: the fit, or a zoomed and panned view box
 /// (`view_box_for`, `zoom_at`, `clamp_center`). Painting, hit testing and markers read only this.
@@ -35,8 +37,8 @@ pub struct ViewTransform {
 
 impl ViewTransform {
     /// The fit of `content` (SVG units) centred in an area of `area` px.
-    pub fn fit(content: VBox, area: Size) -> Self {
-        let mut scale = fit_scale(content, area, FIT_CAP);
+    pub fn fit(content: VBox, area: Size, cap: FitCap) -> Self {
+        let mut scale = fit_scale(content, area, cap);
         if scale <= 0.0 {
             scale = 0.9;
         }
@@ -551,8 +553,6 @@ impl Scene {
             }
         }
         if !self.combo_overlays.is_empty() {
-            let mut line_color = c.accent;
-            line_color.a *= 0.65;
             for ov in &self.combo_overlays {
                 let center = self.gp(o, Point { x: ov.cx, y: ov.cy });
                 for id in &ov.key_ids {
@@ -567,11 +567,11 @@ impl Scene {
                                 },
                             ),
                         );
-                        let mut b = PathBuilder::stroke(px((1.75 * s).max(1.25)));
+                        let mut b = PathBuilder::stroke(px(s));
                         b.move_to(key_center);
                         b.line_to(center);
                         if let Ok(path) = b.build() {
-                            window.paint_path(path, line_color);
+                            window.paint_path(path, c.accent);
                         }
                     }
                 }

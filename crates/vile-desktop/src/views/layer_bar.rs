@@ -270,8 +270,7 @@ impl Render for LayerBar {
             .map(|(i, (name, tip, changed))| {
                 let active = i == current;
                 let index = i.to_string();
-                let show_index =
-                    viewport_w > 1200.0 && i < 10 && name != index && name != format!("L{i}");
+                let show_index = viewport_w > 1200.0 && i < 10;
                 let bounds = self.tab_bounds.clone();
                 let rec = Rc::new(Cell::new(Bounds::default()));
                 let (click, menu, keys, actions) =
@@ -387,6 +386,11 @@ impl Render for LayerBar {
         let rename = {
             let this = this.clone();
             Button::icon("layer-rename", Icon::Pencil, "Rename layer")
+                .size(px(24.))
+                .min_h(px(24.))
+                .flex_none()
+                .p_0()
+                .text_color(c.text_muted)
                 .tooltip("Rename layer")
                 .on_click(move |_, window, cx| {
                     this.update(cx, |b, cx| {
@@ -408,7 +412,8 @@ impl Render for LayerBar {
             .min_w(px(100.))
             .child(
                 div()
-                    .text_size(m.font_size_xxs)
+                    .text_size(m.font_size_xs)
+                    .line_height(px(19.8))
                     .font_weight(gpui::FontWeight(550.))
                     .text_color(c.text_muted)
                     .child(format!("LAYER {current}")),
@@ -417,6 +422,7 @@ impl Render for LayerBar {
                 div()
                     .flex()
                     .items_center()
+                    .pt(px(3.))
                     .gap(if viewport_w < 760. { px(2.) } else { m.space_2 })
                     .child(
                         div()
@@ -429,7 +435,7 @@ impl Render for LayerBar {
                             .text_color(c.text)
                             .child(title),
                     )
-                    .child(div().flex_none().text_color(c.text_muted).child(rename)),
+                    .child(rename),
             );
         let chrome = self.chrome.clone();
         let ribbon = div()
@@ -586,7 +592,7 @@ impl LayerOverlays {
             menu = menu.item(item);
         }
         let sh = shell.clone();
-        menu = menu.item(
+        menu = menu.separator().item(
             MenuItem::new("Cancel", move |window, cx| {
                 sh.update(cx, |s, cx| s.dispatch(Command::CloseMenu, window, cx))
                     .ok();
@@ -618,6 +624,7 @@ impl LayerOverlays {
         let input = cx.new(|cx| {
             TextInput::new("", cx)
                 .max_len(NAME_MAX)
+                .form_style()
                 .initial_text(name)
                 .label("Name")
         });
@@ -633,6 +640,9 @@ impl LayerOverlays {
         };
         let spec = OverlaySpec::dialog(content)
             .width(px(320.))
+            .viewport_margin(px(12.))
+            .max_height_fraction(0.8)
+            .dialog_chrome(px(12.), 1. / 3.)
             .close_on_scrim(true)
             .fallback_focus(fallback.clone())
             .on_close(close_hook(
@@ -818,7 +828,7 @@ fn dialog(
         .flex()
         .flex_col()
         .gap(m.space_3)
-        .p(m.space_4)
+        .p(m.space_5)
         .text_color(c.text)
         // The shortcut that opened a layer rename closes it.
         .on_key_down(move |e, window, cx| {
@@ -838,11 +848,20 @@ fn dialog(
         })
         .child(
             div()
-                .text_size(m.font_size_lg)
-                .font_weight(gpui::FontWeight(550.))
+                .text_size(px(18.))
+                .line_height(px(25.2))
+                .font_weight(gpui::FontWeight(700.))
                 .child(format!("Name {kind} {index}")),
         )
         .child(input.clone())
-        .child(div().flex().gap(m.space_2).child(apply).child(cancel))
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .gap(px(5.))
+                .mb(m.space_2)
+                .child(apply)
+                .child(cancel),
+        )
         .into_any_element()
 }

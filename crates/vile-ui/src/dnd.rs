@@ -15,9 +15,12 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render,
-    SharedString, StatefulInteractiveElement, StyleRefinement, Styled, Window, div, prelude::*,
+    AnyElement, App, BoxShadow, Context, Entity, InteractiveElement, IntoElement, ParentElement,
+    Pixels, Point, Render, SharedString, StatefulInteractiveElement, StyleRefinement, Styled,
+    Window, div, prelude::*, px,
 };
+
+use crate::theme::Theme;
 
 /// What a drop does. `Copy` while Alt/Option is held.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,6 +58,8 @@ pub struct DragGhost {
     content: Rc<dyn Fn() -> AnyElement>,
     label: Rc<dyn Fn(DragMode) -> SharedString>,
     mode: Rc<Cell<DragMode>>,
+    cursor_offset: Point<Pixels>,
+    framed: bool,
     _escape: gpui::Subscription,
 }
 
@@ -67,6 +72,11 @@ impl DragGhost {
     /// The chip text for the current mode. Empty means no chip is drawn.
     pub fn chip_label(&self) -> SharedString {
         (self.label)(self.mode.get())
+    }
+
+    /// Wraps a plain label and its chip together in the standard text preview frame.
+    pub fn frame_label(&mut self) {
+        self.framed = true;
     }
 
     fn set_mode(&mut self, mode: DragMode, cx: &mut Context<Self>) {
@@ -85,24 +95,69 @@ impl Render for DragGhost {
         // pick up Alt changes. The loop ends when the ghost is dropped.
         window.request_animation_frame();
         let chip = self.chip_label();
-        div()
+        let colors = cx.try_global::<Theme>().map(|theme| &theme.colors);
+        let (background, text, accent, changed) = colors.map_or(
+            (gpui::black(), gpui::white(), gpui::white(), gpui::white()),
+            |c| (c.background, c.text, c.accent, c.changed_marker),
+        );
+        let chip_bg = background.blend(match self.mode.get() {
+            DragMode::Move => accent.alpha(0.24),
+            DragMode::Copy => changed.alpha(0.26),
+        });
+        let viewport = window.viewport_size();
+        let pointer = window.mouse_position();
+        // GPUI anchors the ghost at the drag origin relative to the pointer.
+        // Offset that origin so the preview sits beside the pointer and stays in the viewport.
+        let left = (pointer.x + px(14.))
+            .min(viewport.width - px(348.))
+            .max(px(8.));
+        let top = (pointer.y + px(14.))
+            .min(viewport.height - px(56.))
+            .max(px(8.));
+        let offset = self.cursor_offset - pointer;
+        let preview = div()
+            .debug_selector(|| "drag-preview".into())
             .flex()
             .flex_row()
             .items_center()
-            .gap_1()
+            .gap(px(10.))
+            .max_w((viewport.width - px(16.)).clamp(px(0.), px(340.)))
+            .when(self.framed, |d| {
+                d.min_h(px(34.))
+                    .px(px(9.))
+                    .py(px(6.))
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(accent)
+                    .bg(background)
+                    .text_color(text)
+                    .text_size(px(12.))
+                    .line_height(px(16.))
+                    .shadow(vec![
+                        BoxShadow::new(px(0.), px(5.), gpui::black().alpha(1. / 3.))
+                            .blur_radius(px(18.)),
+                    ])
+            })
             .child((self.content)())
             // An empty chip text draws no chip.
             .when(!chip.is_empty(), |d| {
                 d.child(
                     div()
-                        .px_1()
-                        .rounded_sm()
-                        .text_xs()
-                        .bg(gpui::black().opacity(0.75))
-                        .text_color(gpui::white())
+                        .flex_none()
+                        .px(px(6.))
+                        .py(px(2.))
+                        .rounded(px(5.))
+                        .text_size(px(10.))
+                        .line_height(px(14.))
+                        .font_weight(gpui::FontWeight(650.))
+                        .bg(chip_bg)
+                        .text_color(text)
                         .child(chip),
                 )
-            })
+            });
+        div()
+            .relative()
+            .child(preview.absolute().left(left + offset.x).top(top + offset.y))
     }
 }
 
@@ -135,27 +190,32 @@ pub trait DraggableExt: StatefulInteractiveElement + Sized {
         };
         let label: Rc<dyn Fn(DragMode) -> SharedString> = Rc::new(label);
         let ghost = Rc::new(ghost);
-        self.on_drag(payload, move |payload: &DragPayload<T>, _, window, cx| {
-            let value = payload.value.clone();
-            let ghost = ghost.clone();
-            payload.mode.set(DragMode::from_alt(window.modifiers().alt));
-            // The ghost is not on the key dispatch path, so Escape goes
-            // through a global interceptor that lives as long as the ghost.
-            let escape = cx.intercept_keystrokes(|event, window, cx| {
-                if event.keystroke.key == "escape" && cx.stop_active_drag(window) {
-                    cx.stop_propagation();
-                }
-            });
-            let ghost_view = DragGhost {
-                _escape: escape,
-                content: Rc::new(move || ghost(&value)),
-                label: label.clone(),
-                mode: payload.mode.clone(),
-            };
-            let entity = cx.new(|_| ghost_view);
-            on_ghost(&entity, cx);
-            entity
-        })
+        self.on_drag(
+            payload,
+            move |payload: &DragPayload<T>, cursor_offset, window, cx| {
+                let value = payload.value.clone();
+                let ghost = ghost.clone();
+                payload.mode.set(DragMode::from_alt(window.modifiers().alt));
+                // The ghost is not on the key dispatch path, so Escape goes
+                // through a global interceptor that lives as long as the ghost.
+                let escape = cx.intercept_keystrokes(|event, window, cx| {
+                    if event.keystroke.key == "escape" && cx.stop_active_drag(window) {
+                        cx.stop_propagation();
+                    }
+                });
+                let ghost_view = DragGhost {
+                    _escape: escape,
+                    content: Rc::new(move || ghost(&value)),
+                    label: label.clone(),
+                    mode: payload.mode.clone(),
+                    cursor_offset,
+                    framed: false,
+                };
+                let entity = cx.new(|_| ghost_view);
+                on_ghost(&entity, cx);
+                entity
+            },
+        )
     }
 }
 

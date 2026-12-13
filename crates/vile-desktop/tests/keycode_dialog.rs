@@ -4,7 +4,7 @@
 
 use std::path::PathBuf;
 
-use gpui::{Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext};
+use gpui::{Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext, px, size};
 use vile_app_core::app::{AppModel, Command, MenuKind};
 use vile_app_core::focus::RegionId;
 use vile_app_core::modes::Mode;
@@ -109,6 +109,34 @@ fn type_text(cx: &mut VisualTestContext, text: &str) {
 fn key(cx: &mut VisualTestContext, k: &str) {
     cx.simulate_keystrokes(k);
     cx.run_until_parked();
+}
+
+#[gpui::test]
+fn results_shrink_in_short_windows_and_reveal_the_active_hit(cx: &mut TestAppContext) {
+    let (shell, cx) = mount(cx, "compact-hits");
+    cx.simulate_resize(size(px(640.), px(540.)));
+    let id = a_key(&shell, cx);
+    open_dialog(&shell, cx, &id);
+    type_text(cx, "kc_");
+    let panel = cx.debug_bounds("overlay-panel").expect("panel");
+    let hits = cx.debug_bounds("keycode-hits").expect("results");
+    let count = core(&shell, cx).hits.len();
+    assert_eq!(panel.size.width, px(610.));
+    assert_eq!(hits.size.height, px(216.));
+    assert!(count >= 11);
+    for _ in 1..count {
+        key(cx, "down");
+    }
+    let last = cx
+        .debug_bounds(Box::leak(
+            format!("keycode-hit-{}", count - 1).into_boxed_str(),
+        ))
+        .expect("last result");
+    assert_eq!(core(&shell, cx).active, count - 1);
+    assert!(last.top() >= hits.top() && last.bottom() <= hits.bottom());
+    cx.simulate_resize(size(px(1100.), px(760.)));
+    let hits = cx.debug_bounds("keycode-hits").expect("results");
+    assert_eq!(hits.size.height, px(264.));
 }
 
 /// vitest: components/interactions.test.ts "explicit keycode completion > assigns the highlighted (first) suggestion when typed input is not a keycode"

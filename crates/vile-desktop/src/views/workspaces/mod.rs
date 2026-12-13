@@ -30,9 +30,13 @@ use vile_app_core::slots::{
     tap_dance_set, tap_dance_text, uses_of, uses_phrase,
 };
 use vile_session::dto::{ClipboardDto, OpDto, ViewModel};
+use vile_ui::controls::TrackedLabel;
 use vile_ui::overlay::OverlaySpec;
 use vile_ui::theme::ActiveTheme;
 
+use super::inspector::{InspectorView, feature_inspector_width};
+use super::picker;
+use super::shell::APP_MAX_WIDTH;
 use super::{AppState, Shell};
 use crate::startup::PLATFORM;
 use slot_list::{FeatureSlotList, SlotItem, SlotListHooks};
@@ -165,6 +169,7 @@ pub struct WorkspacesView {
     slots_focus: FocusHandle,
     editor_focus: FocusHandle,
     editor_placeholder_focus: FocusHandle,
+    inspector: Entity<InspectorView>,
     field_focuses: HashMap<String, FocusHandle>,
     slot_lists: HashMap<Panel, Entity<FeatureSlotList>>,
     active_slots: HashMap<Panel, usize>,
@@ -182,6 +187,7 @@ impl WorkspacesView {
         shell: WeakEntity<Shell>,
         slots_focus: FocusHandle,
         editor_focus: FocusHandle,
+        inspector: Entity<InspectorView>,
         cx: &mut Context<Self>,
     ) -> Self {
         let mut slot_lists = HashMap::new();
@@ -361,6 +367,7 @@ impl WorkspacesView {
             slots_focus,
             editor_focus,
             editor_placeholder_focus: cx.focus_handle(),
+            inspector,
             field_focuses: HashMap::new(),
             slot_lists,
             active_slots,
@@ -827,8 +834,52 @@ fn first_field_path(panel: Panel, index: usize) -> Option<String> {
 impl Render for WorkspacesView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_from_model(cx);
-        let stacked = f32::from(window.viewport_size().width) < 760.0;
-        let panel = self.state.read(cx).model.ui.panel;
+        let theme = cx.theme().clone();
+        let (c, m) = (&theme.colors, &theme.metrics);
+        let viewport = window.viewport_size();
+        let viewport_width = viewport.width.min(px(APP_MAX_WIDTH));
+        let short = viewport.height < px(850.);
+        let (panel, inspector_width) = {
+            let model = &self.state.read(cx).model;
+            let inspector_width = (!model.active_feature_path().is_empty()).then(|| {
+                px(feature_inspector_width(
+                    model.settings.panel_side,
+                    viewport_width.into(),
+                    model.settings.inspector_collapsed,
+                ))
+            });
+            (model.ui.panel, inspector_width)
+        };
+        let inspecting = inspector_width.is_some();
+        let picker_clearance = if inspecting {
+            let bar_height = self
+                .shell
+                .upgrade()
+                .and_then(|shell| shell.read(cx).chrome.picker_bar.get())
+                .map(|bar| bar.size.height);
+            let measured_clearance = picker::feature_clearance(bar_height);
+            if short {
+                measured_clearance
+            } else {
+                measured_clearance.max(px(125.))
+            }
+        } else {
+            m.space_5
+        };
+        let editor_area_width = viewport_width
+            - 2. * m.space_5
+            - inspector_width.map_or(px(0.), |width| width + m.space_5);
+        // Inspecting a key can leave less space for both panes than the window width suggests.
+        let stacked = editor_area_width <= px(650.) - 2. * m.space_5;
+        let compact_stack = short && stacked && inspecting;
+        let slots_width = px(320.);
+        let card_max_width = px(720.) + 2. * m.space_4 + px(2.);
+        let form_width = if stacked {
+            editor_area_width
+        } else {
+            editor_area_width - slots_width - m.space_4
+        };
+        let content_width = form_width.min(card_max_width) - 2. * m.space_4 - px(2.);
         let active_index = self.active_slot(panel);
         match panel {
             Panel::Combos => {
@@ -845,28 +896,32 @@ impl Render for WorkspacesView {
             }
             Panel::Macros | Panel::TapDances => {}
         }
-        let theme = cx.theme().clone();
-        let (c, m) = (&theme.colors, &theme.metrics);
         let (_, _, heading, lede) = panel_meta(panel);
         let list = self.slot_lists.get(&panel).cloned();
 
         let header = div()
             .flex()
             .flex_col()
-            .gap(px(2.))
+            .gap(m.space_2)
             .child(
                 div()
                     .id("feature-heading")
+                    .debug_selector(|| "feature-heading".into())
                     .role(Role::Heading)
-                    .text_size(px(26.))
-                    .line_height(px(30.))
-                    .font_weight(gpui::FontWeight(550.))
+                    .aria_level(1)
+                    .aria_label(heading)
                     .text_color(c.text)
-                    .child(heading),
+                    .child(TrackedLabel::new(
+                        heading,
+                        px(26.),
+                        gpui::FontWeight(550.),
+                        px(-0.7),
+                    )),
             )
             .child(
                 div()
                     .text_size(px(13.))
+                    .line_height(px(18.85))
                     .text_color(c.text_muted)
                     .child(lede),
             );
@@ -892,6 +947,7 @@ impl Render for WorkspacesView {
                     model,
                     &self.shell,
                     active_index,
+                    content_width,
                     window,
                     cx,
                 )
@@ -903,14 +959,37 @@ impl Render for WorkspacesView {
                     model,
                     &self.shell,
                     active_index,
+                    content_width,
                     window,
                     cx,
                 )
             }
         };
 
-        let editor_pane: AnyElement = div()
+        let shows_preview = match panel {
+            Panel::Combos => true,
+            Panel::Macros => self.macro_editor.read(cx).shows_uses_board(cx),
+            Panel::TapDances => self.tap_dance_editor.read(cx).shows_uses_board(cx),
+            _ => false,
+        };
+        let editor_card = div()
             .id("feature-editor")
+            .debug_selector(|| "feature-editor".into())
+            .w_full()
+            .max_w(card_max_width)
+            .min_h(gpui::relative(1.))
+            .flex()
+            .flex_col()
+            .p(m.space_4)
+            .when(shows_preview, |d| d.pb_0())
+            .rounded(px(10.))
+            .border_1()
+            .border_color(c.border_strong)
+            .bg(c.surface)
+            .child(editor_content);
+        let editor_pane = div()
+            .id("feature-form")
+            .debug_selector(|| "feature-form".into())
             .role(Role::Region)
             .aria_label(format!("{heading} editor"))
             .track_focus(&self.editor_focus)
@@ -920,56 +999,82 @@ impl Render for WorkspacesView {
             .when(stacked, |d| d.w_full())
             .when(!stacked, |d| d.h_full())
             .overflow_y_scroll()
-            .p(m.space_4)
-            .rounded(m.radius_panel)
-            .border_1()
-            .border_color(c.border)
-            .bg(c.surface)
-            .child(editor_content)
-            .into_any_element();
+            .child(editor_card);
 
         let slots_scroll = div()
             .id("feature-slots-scroll")
+            .debug_selector(|| "feature-slots-scroll".into())
             .track_focus(&self.slots_focus)
-            .min_h_0()
-            // Leave the first field row visible at the minimum window height.
-            .when(stacked, |d| {
-                d.w_full()
-                    .h(gpui::relative(0.38))
-                    .max_h(px(180.))
-                    .flex_none()
-            })
-            .when(!stacked, |d| d.w(px(320.)).flex_none().h_full())
-            .overflow_y_scroll()
-            .children(list);
-
-        div()
-            .id("feature-workspace")
-            .flex_1()
             .min_h_0()
             .flex()
             .flex_col()
-            .gap(m.space_5)
-            .p(m.space_5)
+            // Leave the first field row visible at the minimum window height.
+            .when(stacked, |d| {
+                d.w_full()
+                    .h(gpui::relative(if inspecting { 0.25 } else { 0.38 }))
+                    .max_h(px(180.))
+                    .flex_none()
+            })
+            // Keep a complete 28px slot visible inside the list's padding and border.
+            .when(compact_stack, |d| {
+                d.min_h(px(28.) + 2. * m.space_2 + px(2.))
+            })
+            .when(!stacked, |d| d.w(slots_width).flex_none().h_full())
+            .children(list);
+
+        let panes = div()
+            .id("feature-workspace-body")
+            .debug_selector(move || {
+                if stacked {
+                    "feature-workspace-stacked".into()
+                } else {
+                    "feature-workspace-split".into()
+                }
+            })
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .flex()
+            .when(stacked, |d| d.flex_col())
+            .gap(if compact_stack {
+                m.space_1
+            } else if stacked && inspecting {
+                m.space_2
+            } else {
+                m.space_4
+            })
+            .child(slots_scroll)
+            .child(editor_pane);
+
+        div()
+            .id("feature-workspace")
+            .debug_selector(|| "feature-workspace".into())
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .gap(if compact_stack { m.space_2 } else { m.space_5 })
+            .px(m.space_5)
+            .pt(m.space_4)
+            .pb(picker_clearance)
             .child(header)
             .child(
                 div()
-                    .id("feature-workspace-body")
-                    .debug_selector(move || {
-                        if stacked {
-                            "feature-workspace-stacked".into()
-                        } else {
-                            "feature-workspace-split".into()
-                        }
-                    })
                     .flex_1()
                     .min_h_0()
                     .flex()
-                    .when(stacked, |d| d.flex_col().items_stretch())
-                    .when(!stacked, |d| d.flex_row().items_stretch())
-                    .gap(m.space_4)
-                    .child(slots_scroll)
-                    .child(editor_pane),
+                    .gap(m.space_5)
+                    .child(panes)
+                    .when_some(inspector_width, |d, width| {
+                        d.child(
+                            div()
+                                .w(width)
+                                .h_full()
+                                .flex_none()
+                                .child(self.inspector.clone()),
+                        )
+                    }),
             )
     }
 }

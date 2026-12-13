@@ -128,6 +128,7 @@ pub struct TextInput {
     max_len: Option<usize>,
     disabled: bool,
     select_all_on_focus: bool,
+    form_style: bool,
     escape_bubbles: bool,
     was_focused: bool,
     undo: Vec<Snapshot>,
@@ -922,7 +923,17 @@ impl Element for TextElement {
 
 impl Render for TextInput {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let pal = palette(cx);
+        let mut pal = palette(cx);
+        if self.form_style {
+            pal.font_size = px(12.);
+            pal.line_height = px(16.8);
+            // One pixel of border and eight pixels of padding on each side of the text.
+            pal.height = pal.line_height + px(18.);
+            if let Some(theme) = cx.try_global::<Theme>() {
+                pal.control = theme.colors.surface_sunken;
+                pal.border = theme.colors.border_strong;
+            }
+        }
         let focused = self.focus_handle.is_focused(window);
         if focused && !self.was_focused && self.select_all_on_focus && !self.disabled {
             self.select_everything(window, cx);
@@ -1003,6 +1014,7 @@ impl TextInput {
             max_len: None,
             disabled: false,
             select_all_on_focus: false,
+            form_style: false,
             escape_bubbles: true,
             was_focused: false,
             undo: Vec::new(),
@@ -1038,6 +1050,12 @@ impl TextInput {
 
     pub fn select_all_on_focus(mut self, on: bool) -> Self {
         self.select_all_on_focus = on;
+        self
+    }
+
+    /// Uses the taller, recessed input treatment for inline forms.
+    pub fn form_style(mut self) -> Self {
+        self.form_style = true;
         self
     }
 

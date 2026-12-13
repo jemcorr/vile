@@ -3,14 +3,15 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, Context, InteractiveElement, IntoElement, ParentElement, Render, Role,
-    SharedString, StatefulInteractiveElement, Styled, Window, canvas, div, prelude::*, px,
-    relative,
+    AnyElement, App, AvailableSpace, Context, InteractiveElement, IntoElement, ParentElement,
+    Render, Role, SharedString, StatefulInteractiveElement, Styled, Toggled, Window, canvas, div,
+    prelude::*, px,
 };
 use vile_app_core::geometry::Box as ViewBox;
 use vile_app_core::slots::{MiniBoardData, SlotKind, use_layers, uses_board, uses_of};
 use vile_session::dto::{BoardDto, ViewModel};
 use vile_ui::theme::ActiveTheme;
+use vile_ui::tooltip::Tooltip;
 
 use crate::views::board::{
     hit::GAP,
@@ -41,6 +42,8 @@ pub struct MiniBoardProps<'a> {
     pub data: &'a MiniBoardData,
     pub layers: &'a [usize],
     pub on_layer: OnMiniLayerFn,
+    /// Minimum height of the keys area, including its inset.
+    pub min_keys_height: f32,
 }
 
 /// Renders an inert mini board preview (`MiniBoard.svelte`).
@@ -70,16 +73,28 @@ pub fn render_mini_board(props: MiniBoardProps<'_>, cx: &App) -> AnyElement {
                     .id(SharedString::from(format!("{prefix}-layer-{l}")))
                     .debug_selector(move || format!("{prefix}-layer-{l}"))
                     .role(Role::Button)
-                    .aria_selected(active)
-                    .px(px(6.))
-                    .py(px(2.))
-                    .rounded(px(4.))
+                    .aria_toggled(if active {
+                        Toggled::True
+                    } else {
+                        Toggled::False
+                    })
+                    .focusable()
+                    .tab_stop(true)
+                    .tooltip(Tooltip::text(mini_board_header(props.view, l)))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .min_h(px(24.))
+                    .px(m.space_2)
+                    .rounded(px(6.))
                     .border_1()
-                    .border_color(if active { c.accent } else { c.border })
+                    .border_color(if active { c.accent } else { c.border_strong })
                     .when(active, |d| d.bg(c.selection))
+                    .hover(|s| s.bg(c.control_hover))
+                    .focus_visible(|s| s.bg(c.control_hover).border_color(c.focus_ring))
                     .cursor_pointer()
-                    .text_size(m.font_size_xxs)
-                    .text_color(if active { c.text } else { c.text_muted })
+                    .text_size(m.font_size_md)
+                    .text_color(c.text)
                     .child(format!("Layer {l}"))
                     .on_click(move |_, window, cx| {
                         cx.stop_propagation();
@@ -100,21 +115,29 @@ pub fn render_mini_board(props: MiniBoardProps<'_>, cx: &App) -> AnyElement {
             let p = props.id_prefix.to_string();
             move || p.clone()
         })
+        .role(Role::Group)
+        .aria_label(format!("Layer {} keyboard preview", props.data.layer))
         .flex()
         .flex_col()
+        .flex_grow(1.)
+        .flex_shrink_0()
         .min_w_0()
+        .mt(m.space_4)
         .pt(m.space_3)
         .border_t_1()
         .border_color(c.key_border)
         .child(
             div()
+                .debug_selector(|| format!("{}-head", props.id_prefix))
                 .flex()
                 .flex_row()
                 .flex_wrap()
+                .flex_shrink_0()
                 .items_center()
                 .justify_between()
                 .gap(m.space_2)
-                .text_size(m.font_size_sm)
+                .text_size(m.font_size_md)
+                .line_height(px(16.8))
                 .text_color(c.text_muted)
                 .when(switcher.is_none(), |d| {
                     d.child(
@@ -155,38 +178,56 @@ fn render_board(props: &MiniBoardProps<'_>, board: &BoardDto, cx: &App) -> Optio
         &board.keys,
         &props.data.highlight,
     );
-    let markers = cfg!(debug_assertions)
-        .then(|| {
-            key_boxes.iter().zip(&keys).map(|(b, key)| {
+    let markers = if cfg!(debug_assertions) {
+        key_boxes
+            .into_iter()
+            .zip(&keys)
+            .map(|(bounds, key)| {
                 let part = if key.selected { "hit" } else { "key" };
-                div()
-                    .debug_selector(|| format!("{}-{part}-{}", props.id_prefix, key.key.id))
-                    .absolute()
-                    .left(relative(((b.x - view_box.x) / view_box.w) as f32))
-                    .top(relative(((b.y - view_box.y) / view_box.h) as f32))
-                    .w(relative((b.w / view_box.w) as f32))
-                    .h(relative((b.h / view_box.h) as f32))
+                (format!("{}-{part}-{}", props.id_prefix, key.key.id), bounds)
             })
-        })
-        .into_iter()
-        .flatten();
-    let frame = div()
-        .id(SharedString::from(format!("{}-keys", props.id_prefix)))
-        .debug_selector(|| format!("{}-keys", props.id_prefix))
-        .relative()
-        .w_full()
-        .aspect_ratio((view_box.w / view_box.h) as f32)
-        .children(markers);
+            .collect()
+    } else {
+        Vec::new()
+    };
     let colors = cx.theme().colors.clone();
     let painter = canvas(
-        |_, _, _| (),
-        move |bounds, (), window, cx| {
-            let scale = (f64::from(bounds.size.width) / view_box.w)
-                .min(f64::from(bounds.size.height) / view_box.h);
-            if scale > 0.0 {
+        move |bounds, window, cx| {
+            let width = f64::from(bounds.size.width);
+            let height = f64::from(bounds.size.height);
+            let scale = (width / view_box.w).min(height / view_box.h);
+            let mut view = ViewTransform::view_box(view_box, scale);
+            view.offset.x += (width - view_box.w * scale) / 2.;
+            view.offset.y += (height - view_box.h * scale) / 2.;
+            // The markers use the same fit as the drawing, including the letterbox.
+            let debug = (!markers.is_empty() && scale > 0.).then(|| {
+                let mut debug = div()
+                    .size_full()
+                    .children(markers.into_iter().map(|(selector, b)| {
+                        div()
+                            .debug_selector(|| selector)
+                            .absolute()
+                            .left(px((view.offset.x + b.x * scale) as f32))
+                            .top(px((view.offset.y + b.y * scale) as f32))
+                            .w(px((b.w * scale) as f32))
+                            .h(px((b.h * scale) as f32))
+                    }))
+                    .into_any_element();
+                debug.prepaint_as_root(
+                    bounds.origin,
+                    bounds.size.map(AvailableSpace::Definite),
+                    window,
+                    cx,
+                );
+                debug
+            });
+            (view, debug)
+        },
+        move |bounds, (view, debug), window, cx| {
+            if view.scale > 0. {
                 Scene {
                     keys,
-                    view: ViewTransform::view_box(view_box, scale),
+                    view,
                     colors,
                     focused: false,
                     drop: None,
@@ -197,6 +238,9 @@ fn render_board(props: &MiniBoardProps<'_>, board: &BoardDto, cx: &App) -> Optio
                 }
                 .paint(bounds, window, cx);
             }
+            if let Some(mut debug) = debug {
+                debug.paint(window, cx);
+            }
         },
     )
     .absolute()
@@ -204,9 +248,23 @@ fn render_board(props: &MiniBoardProps<'_>, board: &BoardDto, cx: &App) -> Optio
     let inset = cx.theme().metrics.space_4;
     Some(
         div()
-            .px(inset)
-            .pt(inset)
-            .child(frame.child(painter))
+            .debug_selector(|| format!("{}-keys-area", props.id_prefix))
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h(px(props.min_keys_height))
+            .overflow_hidden()
+            .p(inset)
+            .child(
+                div()
+                    .id(SharedString::from(format!("{}-keys", props.id_prefix)))
+                    .debug_selector(|| format!("{}-keys", props.id_prefix))
+                    .relative()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .child(painter),
+            )
             .into_any_element(),
     )
 }
@@ -296,6 +354,10 @@ impl Render for UsesMiniBoard {
                 board,
                 data: &data,
                 layers: &layers,
+                min_keys_height: match self.feature {
+                    SlotKind::Macro => 200.,
+                    _ => 120.,
+                },
                 on_layer: Rc::new(move |layer, _, cx| {
                     entity.update(cx, |this, cx| this.set_layer(layer, cx)).ok();
                 }),

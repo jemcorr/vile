@@ -4,12 +4,13 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, Div, ElementId, FocusHandle, FontWeight, Hsla, InteractiveElement,
-    IntoElement, KeyDownEvent, ParentElement, Role, SharedString, StatefulInteractiveElement,
-    Styled, Toggled, Window, div, prelude::*, px,
+    IntoElement, KeyDownEvent, ParentElement, Pixels, Role, SharedString,
+    StatefulInteractiveElement, Styled, Toggled, Window, div, prelude::*, px,
 };
 use vile_app_core::changes::short_label;
 use vile_app_core::style::{KeycapKind, keycap_kind};
 use vile_session::dto::{KeycodeView, ViewModel};
+use vile_ui::controls::focus_ring;
 use vile_ui::dnd::DropTargetExt;
 use vile_ui::theme::{ActiveTheme, ThemeColors};
 use vile_ui::tooltip::Tooltip;
@@ -109,8 +110,12 @@ pub fn render_field(props: FieldProps, _window: &Window, cx: &App) -> AnyElement
     let theme = cx.theme();
     let (c, m) = (&theme.colors, &theme.metrics);
     let sm = props.size == FieldSize::Sm;
-    let box_size = if sm { px(46.) } else { px(60.) };
-    let caption_w = if sm { px(60.) } else { px(88.) };
+    let size = if sm { 46. } else { 60. };
+    let box_size = px(size);
+    let scale = size / 56.;
+    // Reserve the square in the row, and let the caption use the adjacent gap.
+    // This leaves neighboring controls with distinct hit areas.
+    let caption_w = box_size + m.space_3;
     let empty = props.key.as_ref().is_none_or(|k| k.code == 0);
     let primary_text = match &props.key {
         Some(k) if k.code != 0 => k.label.replace('\n', " "),
@@ -125,95 +130,107 @@ pub fn render_field(props: FieldProps, _window: &Window, cx: &App) -> AnyElement
     {
         tooltip_text.push_str(&format!("\nWas {}", short_label(Some(previous))));
     }
-    let bg = keycap_bg(c, props.key.as_ref());
-    let full_aria = format!("{}: {}", props.aria_label, primary_text);
+    let full_aria = format!(
+        "{}: {}{}",
+        props.aria_label,
+        primary_text,
+        if props.changed { ", changed" } else { "" }
+    );
 
-    let on_select = props.on_select.clone();
-    let on_edit = props.on_edit.clone();
-    let on_clear = props.on_clear.clone();
-    let on_drop = props.on_drop_wire.clone();
-    let focus = props.focus_handle.clone();
+    let on_select = props.on_select;
+    let on_edit = props.on_edit;
+    let on_clear = props.on_clear;
+    let on_drop = props.on_drop_wire;
+    let focus = props.focus_handle;
     let active = props.active;
-    let focus_ring = c.focus_ring;
-    let drop_ring = c.accent;
-
-    let mut legend = div()
-        .w_full()
-        .h_full()
-        .px(px(4.))
-        .flex()
-        .flex_col()
-        .items_center()
-        .justify_center()
-        .overflow_hidden();
-    if !empty && let Some(k) = &props.key {
-        let hold = matches!(
-            keycap_kind(k.code, &k.category),
-            KeycapKind::ModTap | KeycapKind::LayerTap
-        );
-        let mut lines: Vec<&str> = k.label.split('\n').collect();
-        if hold {
-            lines.reverse();
-        }
-        for (li, line) in lines.into_iter().enumerate() {
-            let is_hold = hold && li == 0;
-            let text_sz = if is_hold {
-                px(10.)
-            } else if sm || line.chars().count() > 4 {
-                px(12.)
-            } else {
-                px(15.)
-            };
-            let line_h = if is_hold {
-                px(11.)
-            } else if sm {
-                px(13.)
-            } else {
-                px(16.)
-            };
-            let color = if is_hold { c.text_muted } else { c.key_text };
-            legend = legend.child(
-                div()
-                    .max_w_full()
-                    .text_center()
-                    .text_size(text_sz)
-                    .line_height(line_h)
-                    .text_color(color)
-                    .child(line.to_string()),
-            );
-        }
-    }
-
+    let group = SharedString::from(props.id);
     let mut keycap = div()
-        .id(ElementId::Name(SharedString::from(props.id.clone())))
         .debug_selector({
             let path = props.path.clone();
             move || format!("field-{path}")
         })
-        .role(Role::Button)
-        .aria_label(full_aria)
-        .track_focus(&focus)
         .relative()
         .flex_none()
         .size(box_size)
-        .rounded(px(7.))
-        .bg(bg)
-        .when(active, |d| d.border_2().border_color(c.accent))
-        .when(!active, |d| d.border_1().border_color(c.key_border))
-        .when(empty, |d| d.opacity(0.4))
-        .cursor_pointer()
-        .hover(move |s| {
-            if active {
-                s
-            } else {
-                s.border_color(c.border_strong)
-            }
+        .rounded(px(7. * scale))
+        .bg(keycap_bg(c, props.key.as_ref()))
+        .border_color(if active { c.accent } else { c.key_border })
+        .when(!active, |d| {
+            d.group_hover(group.clone(), |s| s.border_color(c.border_strong))
         })
-        .focus_visible(move |s| s.border_color(focus_ring))
+        .when(empty, |d| d.opacity(0.4));
+    let outline = px(if active { 2. } else { 1.5 } * scale).into();
+    let border_widths = &mut keycap.style().border_widths;
+    border_widths.top = Some(outline);
+    border_widths.bottom = Some(outline);
+    border_widths.left = Some(outline);
+    border_widths.right = Some(outline);
+
+    if let Some(k) = &props.key {
+        let hold = matches!(
+            keycap_kind(k.code, &k.category),
+            KeycapKind::ModTap | KeycapKind::LayerTap
+        );
+        let mut lines: Vec<&str> = k.label.lines().collect();
+        if hold {
+            lines.reverse();
+        }
+        let line_height = px(17. * scale);
+        let mut legend = div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .flex_col()
+            .justify_center();
+        for (i, line) in lines.into_iter().enumerate() {
+            let is_hold = hold && i == 0;
+            legend = legend.child(
+                div()
+                    .truncate()
+                    .text_center()
+                    .text_size(px(if is_hold { 10. } else { 16. } * scale))
+                    .line_height(line_height)
+                    .text_color(if is_hold { c.text_muted } else { c.key_text })
+                    .child(line.to_owned()),
+            );
+        }
+        keycap = keycap.child(legend);
+    }
+
+    if props.changed {
+        keycap = keycap.child(
+            changed_dot(c.changed_marker, 6. * scale)
+                .absolute()
+                .top(px(3. * scale))
+                .right(px(4. * scale)),
+        );
+    }
+
+    let focus_color = c.focus_ring;
+    let drop_style = focus_ring(gpui::StyleRefinement::default(), c.accent);
+    let mut button = div()
+        .id(ElementId::Name(group.clone()))
+        .group(group)
+        .role(Role::Button)
+        .aria_label(full_aria)
+        .aria_toggled(if active {
+            Toggled::True
+        } else {
+            Toggled::False
+        })
+        .track_focus(&focus)
+        .tab_stop(true)
+        .flex()
+        .flex_col()
+        .flex_none()
+        .items_center()
+        .gap(m.space_1)
+        .w(caption_w)
+        .rounded(px(7.))
+        .cursor_pointer()
+        .focus_visible(move |style| focus_ring(style, focus_color))
         .tooltip(Tooltip::text(tooltip_text))
-        .child(legend)
         .on_click({
-            let focus = focus.clone();
             let on_select = on_select.clone();
             let on_edit = on_edit.clone();
             move |e, window, cx| {
@@ -249,45 +266,44 @@ pub fn render_field(props: FieldProps, _window: &Window, cx: &App) -> AnyElement
             move |drag, _, window, cx| {
                 on_drop(drag.wire.clone(), window, cx);
             },
-            gpui::StyleRefinement::default()
-                .border_2()
-                .border_color(drop_ring)
-                .rounded(px(7.)),
-        );
+            drop_style,
+        )
+        .child(keycap);
 
-    if props.changed {
-        keycap = keycap.child(
-            changed_dot(c.warning, 5.)
-                .absolute()
-                .top(px(4.))
-                .right(px(4.)),
-        );
-    }
-
-    let mut wrapper = div().flex().flex_col().items_center().gap(m.space_1);
-    wrapper = wrapper.child(keycap);
     if let Some(label) = props.label {
-        wrapper = wrapper.child(
+        button = button.child(
             div()
-                .w(caption_w)
+                .debug_selector({
+                    let path = props.path;
+                    move || format!("field-caption-{path}")
+                })
+                .w_full()
                 .truncate()
                 .text_center()
                 .text_size(px(if sm { 11. } else { 12. }))
+                .line_height(px(if sm { 15.4 } else { 16.8 }))
                 .text_color(c.text_muted)
                 .child(label),
         );
     }
     if let Some(hint) = props.hint {
-        wrapper = wrapper.child(
+        button = button.child(
             div()
-                .w(caption_w)
+                .w_full()
                 .text_center()
                 .text_size(m.font_size_xs)
                 .text_color(c.text_muted)
                 .child(hint),
         );
     }
-    wrapper.into_any_element()
+    div()
+        .w(box_size)
+        .flex_none()
+        .flex()
+        .flex_col()
+        .items_center()
+        .child(button)
+        .into_any_element()
 }
 
 /// Renders an encoder/plain horizontal row (`<Field plain />` in `Field.svelte`).
@@ -427,8 +443,17 @@ pub(super) fn keycode_pair(from: AnyElement, to: AnyElement, cx: &App) -> Div {
         .child(div().w(px(60.)).flex_none().child(to))
 }
 
-/// Groups modifier, layer, or option controls under a labeled divider.
+/// Groups modifier or layer chips under a labeled divider.
 pub(super) fn toggle_group(title: &'static str, controls: Div, cx: &App) -> Div {
+    toggle_section(title, controls, true, cx)
+}
+
+/// Groups the switches under their options legend.
+pub(super) fn options_group(controls: Div, cx: &App) -> Div {
+    toggle_section("Options", controls, false, cx)
+}
+
+fn toggle_section(title: &'static str, controls: Div, divider: bool, cx: &App) -> Div {
     let (c, m) = (&cx.theme().colors, &cx.theme().metrics);
     div()
         .flex()
@@ -444,20 +469,44 @@ pub(super) fn toggle_group(title: &'static str, controls: Div, cx: &App) -> Div 
                 .font_weight(FontWeight(550.))
                 .text_color(c.text_muted)
                 .child(title)
-                .child(div().flex_1().h(px(1.)).bg(c.border)),
+                .when(divider, |d| d.child(div().flex_1().h(px(1.)).bg(c.border))),
         )
         .child(controls)
 }
 
-/// Places the chips and option switches side by side when the card has room.
+/// Places chips and switches in equal columns, matching the feature editor form.
 pub(super) fn toggle_columns(chips: Div, options: Div, cx: &App) -> Div {
     div()
+        .w_full()
         .flex()
-        .flex_wrap()
         .items_start()
         .gap(cx.theme().metrics.space_5)
-        .child(chips.flex_basis(px(220.)).flex_grow_1().min_w_0())
-        .child(options.flex_basis(px(220.)).flex_grow_1().min_w_0())
+        .child(
+            chips
+                .debug_selector(|| "toggle-chips-column".into())
+                .flex_1()
+                .min_w_0(),
+        )
+        .child(
+            options
+                .debug_selector(|| "toggle-options-column".into())
+                .flex_1()
+                .min_w_0(),
+        )
+}
+
+/// Fits the widest chip label with its padding and border before adding a column.
+pub(super) fn chip_columns(
+    content_width: Pixels,
+    preferred_columns: u16,
+    min_chip_width: Pixels,
+    cx: &App,
+) -> u16 {
+    let metrics = &cx.theme().metrics;
+    let column_width = (content_width - metrics.space_5) / 2.;
+    let gap = metrics.space_2;
+    let fit = f32::from(column_width + gap) / f32::from(min_chip_width + gap);
+    (fit as u16).clamp(1, preferred_columns)
 }
 
 /// Renders a layer or modifier chip with checkbox semantics and keyboard activation.
@@ -508,18 +557,27 @@ pub fn checkbox_chip(
 /// Renders one clickable vertical option switch row matching `canvas.css` `.override-options`.
 #[allow(clippy::too_many_arguments)]
 pub fn option_switch_row(
-    id: ElementId,
-    selector: &'static str,
-    track_selector: Option<&'static str>,
+    id: (&'static str, usize),
+    name: &'static str,
+    enabled_selector: &'static str,
     label: &'static str,
     tooltip: &'static str,
     on: bool,
+    compact: bool,
     on_toggle: impl Fn(&mut Window, &mut App) + 'static,
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
     let (c, m) = (&theme.colors, &theme.metrics);
-    let mut track = div()
+    let (prefix, _) = id;
+    let track = div()
+        .debug_selector(move || {
+            if name == "enabled" {
+                enabled_selector.into()
+            } else {
+                format!("{prefix}-track-{name}")
+            }
+        })
         .relative()
         .flex_none()
         .w(px(27.))
@@ -537,12 +595,9 @@ pub fn option_switch_row(
                 .rounded_full()
                 .bg(if on { c.text } else { c.text_muted }),
         );
-    if let Some(sel) = track_selector {
-        track = track.debug_selector(move || sel.into());
-    }
     div()
         .id(id)
-        .debug_selector(move || selector.into())
+        .debug_selector(move || format!("{prefix}-{name}"))
         .role(Role::Switch)
         .aria_label(label)
         .aria_toggled(if on { Toggled::True } else { Toggled::False })
@@ -553,11 +608,11 @@ pub fn option_switch_row(
         .flex_row()
         .items_center()
         .justify_between()
-        .gap(m.space_3)
-        .min_h(px(32.))
+        .gap(if compact { m.space_2 } else { m.space_3 })
+        .min_h(if compact { px(28.) } else { px(32.) })
         .mx(-m.space_2)
         .px(m.space_2 - px(1.))
-        .py(m.space_2 - px(1.))
+        .py(if compact { m.space_1 } else { m.space_2 } - px(1.))
         .rounded(px(6.))
         .border_1()
         .border_color(gpui::transparent_black())

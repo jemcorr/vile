@@ -4,8 +4,12 @@
 
 use std::path::PathBuf;
 
-use gpui::{Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext};
+use gpui::{
+    Entity, Modifiers, MouseButton, ScrollDelta, ScrollEvent, TestAppContext, TouchPhase,
+    VisualTestContext, point, px, size,
+};
 use vile_app_core::app::{AppModel, Command};
+use vile_app_core::picker::BuildKind;
 use vile_app_core::registry::CommandId;
 use vile_app_core::settings::Settings;
 use vile_desktop::startup::PLATFORM;
@@ -438,6 +442,100 @@ fn escape_in_results_returns_to_search(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
     assert!(!is_open(&shell, cx));
+}
+
+#[gpui::test]
+fn compact_picker_scrolls_the_builder_and_results_together(cx: &mut TestAppContext) {
+    let (shell, cx) = mount(cx, "shared-body");
+    cx.simulate_resize(size(px(640.), px(540.)));
+    cx.run_until_parked();
+    show(&shell, cx, "Layers");
+
+    let search = cx.debug_bounds("picker-search").unwrap();
+    let selector = cx.debug_bounds("builder-kind").unwrap();
+    let body = cx.debug_bounds("picker-results").unwrap();
+    assert_eq!(selector.size.width, px(270.));
+    assert!(body.contains(&selector.center()));
+
+    // Scroll from a builder control. The body must continue into the result rows.
+    cx.simulate_event(ScrollEvent {
+        position: selector.center(),
+        delta: ScrollDelta::Pixels(point(px(0.), px(-650.))),
+        touch_phase: TouchPhase::Moved,
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    assert_eq!(cx.debug_bounds("picker-search"), Some(search));
+    assert!(
+        cx.debug_bounds("builder-kind")
+            .is_none_or(|kind| kind.bottom() <= body.top()),
+    );
+    assert!(names(&shell, cx).iter().any(|name| {
+        cx.debug_bounds(Box::leak(format!("tile-{name}").into_boxed_str()))
+            .is_some_and(|tile| body.contains(&tile.center()))
+    }));
+}
+
+#[gpui::test]
+fn compact_builder_tab_reveals_its_preview(cx: &mut TestAppContext) {
+    let (shell, cx) = mount(cx, "builder-tab-reveal");
+    cx.simulate_resize(size(px(640.), px(540.)));
+    cx.run_until_parked();
+    show(&shell, cx, "Layers");
+    shell.update_in(cx, |s, _, cx| {
+        s.picker
+            .update(cx, |p, cx| p.set_build_state(BuildKind::Lt, 2, 0, cx));
+    });
+    cx.run_until_parked();
+
+    let body = cx.debug_bounds("picker-results").unwrap();
+    let preview = cx.debug_bounds("builder-preview").unwrap();
+    assert!(preview.bottom() > body.bottom());
+
+    // From search, the tab stops are kind, layer, tap key, preview, and results.
+    for _ in 0..4 {
+        cx.simulate_keystrokes("tab");
+        cx.run_until_parked();
+    }
+    let preview = cx.debug_bounds("builder-preview").unwrap();
+    assert!(body.contains(&preview.center()), "{body:?}, {preview:?}");
+    assert!(preview.bottom() <= body.bottom());
+}
+
+#[gpui::test]
+fn wrapped_tile_copy_can_grow_past_the_minimum_height(cx: &mut TestAppContext) {
+    let (shell, cx) = mount(cx, "wrapped-tile");
+    show(&shell, cx, "Search");
+    query(&shell, cx, "QK_CLEAR_EEPROM");
+    let tile = cx.debug_bounds("tile-QK_CLEAR_EEPROM").unwrap();
+    assert!(
+        tile.size.height > px(vile_desktop::views::picker_tiles::TILE_H),
+        "{tile:?}",
+    );
+}
+
+#[gpui::test]
+fn keyboard_reveals_unmeasured_rows_in_the_compact_picker(cx: &mut TestAppContext) {
+    let (shell, cx) = mount(cx, "keyboard-reveal");
+    cx.simulate_resize(size(px(640.), px(540.)));
+    cx.run_until_parked();
+    let target = select_key(&shell, cx);
+    show(&shell, cx, "Search");
+    let last = names(&shell, cx).pop().expect("browse results");
+    let body = cx.debug_bounds("picker-results").unwrap();
+    let selector: &'static str = Box::leak(format!("tile-{last}").into_boxed_str());
+    assert!(cx.debug_bounds(selector).is_none());
+
+    cx.simulate_click(body.center(), Modifiers::default());
+    cx.simulate_keystrokes("end");
+    cx.run_until_parked();
+    let tile = cx
+        .debug_bounds(selector)
+        .expect("End reveals the last tile");
+    assert!(body.contains(&tile.center()));
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(wire(&shell, cx, &target), last);
 }
 
 /// Tile drag onto the inspector's tap button writes the base through `drop_patch`.

@@ -409,6 +409,7 @@ fn context_menu_at_window_edge_stays_inside_window(cx: &mut TestAppContext) {
         cx,
     );
     let b = panel_bounds(cx);
+    assert_eq!(b.size.width, px(246.));
     assert!(
         b.left() >= win.left()
             && b.top() >= win.top()

@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use gpui::{
-    AnyElement, App, FocusHandle, InteractiveElement, IntoElement, ParentElement,
+    AnyElement, App, FocusHandle, InteractiveElement, IntoElement, ParentElement, Pixels,
     StatefulInteractiveElement, Styled, WeakEntity, Window, div, px,
 };
 use vile_app_core::app::AppModel;
@@ -16,7 +16,8 @@ use vile_ui::theme::ActiveTheme;
 
 use super::combo::field_props_for;
 use super::field::{
-    checkbox_chip, keycode_pair, option_switch_row, render_field, toggle_columns, toggle_group,
+    checkbox_chip, chip_columns, keycode_pair, option_switch_row, options_group, render_field,
+    toggle_columns, toggle_group,
 };
 use crate::views::Shell;
 
@@ -59,6 +60,7 @@ pub fn render_alt_repeat_editor(
     model: &AppModel,
     shell: &WeakEntity<Shell>,
     index: usize,
+    content_width: Pixels,
     window: &Window,
     cx: &App,
 ) -> AnyElement {
@@ -107,7 +109,8 @@ pub fn render_alt_repeat_editor(
         cx,
     );
 
-    let mut mods_chips = div().grid().grid_cols(4).gap(m.space_2);
+    let mod_columns = chip_columns(content_width, 4, px(38.), cx);
+    let mut mods_chips = div().grid().grid_cols(mod_columns).gap(m.space_2);
     for (ix, bit) in MOD_BITS.iter().enumerate() {
         let on = has_bit(u32::from(ar.allowed_mods), bit.bit);
         let label = lookup(MOD_LABELS, bit.name).unwrap_or(bit.name);
@@ -139,22 +142,14 @@ pub fn render_alt_repeat_editor(
         let mut next_ar = ar.clone();
         next_ar.options = toggle_bit(u32::from(ar.options), bit.bit) as u8;
         let sh = shell.clone();
-        let bit_name = bit.name;
-        let row_selector: &'static str = match bit_name {
-            "enabled" => "ar-opt-enabled",
-            "default_to_this_alt_key" => "ar-opt-default_to_this_alt_key",
-            "bidirectional" => "ar-opt-bidirectional",
-            "ignore_mod_handedness" => "ar-opt-ignore_mod_handedness",
-            _ => Box::leak(format!("ar-opt-{bit_name}").into_boxed_str()),
-        };
-        let track_sel = (bit_name == "enabled").then_some("ar-enabled");
         option_rows = option_rows.child(option_switch_row(
-            ("ar-opt", ix).into(),
-            row_selector,
-            track_sel,
+            ("ar-opt", ix),
+            bit.name,
+            "ar-enabled",
             label,
             tip,
             on,
+            false,
             move |w, cx| {
                 apply_alt_repeat(
                     next_ar.clone(),
@@ -185,7 +180,7 @@ pub fn render_alt_repeat_editor(
         .child(keycode_pair(key_field, alt_field, cx))
         .child(toggle_columns(
             toggle_group("Allowed modifiers", mods_chips, cx),
-            toggle_group("Options", option_rows, cx),
+            options_group(option_rows, cx),
             cx,
         ))
         .into_any_element()

@@ -4,12 +4,14 @@
 
 use std::borrow::Cow;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui::{
-    AnyElement, App, AppContext, AssetSource, ClickEvent, ElementId, Empty, Entity, FocusHandle,
-    FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton, MouseUpEvent, Orientation,
-    ParentElement, Pixels, RenderOnce, Result, Role, SharedString, StatefulInteractiveElement,
-    Styled, Toggled, Transformation, Window, div, px, radians, svg,
+    AnyElement, App, AppContext, AssetSource, BoxShadow, ClickEvent, ElementId, Empty, Entity,
+    FocusHandle, FontWeight, Hsla, InteractiveElement, IntoElement, LineLayout, MouseButton,
+    MouseUpEvent, Orientation, ParentElement, Pixels, Refineable, RenderOnce, Result, Role,
+    SharedString, StatefulInteractiveElement, StyleRefinement, Styled, TextAlign, TextStyle,
+    Toggled, Transformation, Window, canvas, div, px, radians, svg,
 };
 
 use crate::theme::ActiveTheme;
@@ -174,6 +176,112 @@ impl RenderOnce for Label {
     }
 }
 
+/// Shapes a static, single-line ASCII label with custom letter spacing. Put its accessible
+/// text on the containing heading or label, since the canvas only paints glyphs.
+#[derive(IntoElement)]
+pub struct TrackedLabel {
+    text: SharedString,
+    size: Pixels,
+    weight: FontWeight,
+    tracking: Pixels,
+    leading: Option<f32>,
+    suffix_color: Option<(usize, Hsla)>,
+}
+
+impl TrackedLabel {
+    /// Uses the theme's system font and base line-height ratio.
+    pub fn new(
+        text: impl Into<SharedString>,
+        size: Pixels,
+        weight: FontWeight,
+        tracking: Pixels,
+    ) -> Self {
+        Self {
+            text: text.into(),
+            size,
+            weight,
+            tracking,
+            leading: None,
+            suffix_color: None,
+        }
+    }
+
+    /// Sets the line-height ratio.
+    pub fn leading(mut self, leading: f32) -> Self {
+        self.leading = Some(leading);
+        self
+    }
+
+    /// Paints the last `len` ASCII characters in `color`.
+    pub fn suffix_color(mut self, len: usize, color: Hsla) -> Self {
+        self.suffix_color = Some((len, color));
+        self
+    }
+}
+
+impl RenderOnce for TrackedLabel {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        debug_assert!(self.text.is_ascii() && !self.text.contains('\n'));
+        let theme = cx.theme();
+        let style = TextStyle {
+            color: theme.colors.text,
+            font_family: theme.ui_font.clone(),
+            font_weight: self.weight,
+            ..TextStyle::default()
+        };
+        let len = self.text.len();
+        let mut runs = vec![style.to_run(len)];
+        if let Some((suffix_len, color)) = self.suffix_color {
+            let suffix_len = suffix_len.min(len);
+            runs[0].len -= suffix_len;
+            runs.push(gpui::TextRun {
+                color,
+                ..style.to_run(suffix_len)
+            });
+        }
+        let mut line = window
+            .text_system()
+            .shape_line(self.text, self.size, &runs, None);
+        let mut runs = line.runs.clone();
+        for run in &mut runs {
+            run.glyphs = std::mem::take(&mut run.glyphs)
+                .into_vec()
+                .into_iter()
+                .map(|mut glyph| {
+                    glyph.position.x += self.tracking * glyph.index as f32;
+                    glyph
+                })
+                .collect();
+        }
+        let width = (line.width() + self.tracking * len as f32).max(px(0.));
+        *line = Arc::new(LineLayout {
+            font_size: line.font_size,
+            width,
+            ascent: line.ascent,
+            descent: line.descent,
+            len,
+            runs,
+        });
+        let line_height = self.size * self.leading.unwrap_or(theme.metrics.line_height_base);
+        canvas(
+            |_, _, _| (),
+            move |bounds, _, window, cx| {
+                let _ = line.paint(
+                    bounds.origin,
+                    line_height,
+                    TextAlign::Left,
+                    None,
+                    window,
+                    cx,
+                );
+            },
+        )
+        .w(width)
+        .h(line_height)
+        .flex_none()
+    }
+}
+
 /// Button look.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ButtonVariant {
@@ -186,6 +294,15 @@ pub enum ButtonVariant {
     Ghost,
     /// Square 30px, no fill or border (`.icon-button`).
     Icon,
+}
+
+/// Paints a keyboard focus ring inside the control without changing its bounds.
+pub fn focus_ring(style: StyleRefinement, color: Hsla) -> StyleRefinement {
+    style.border_color(color).shadow(vec![
+        BoxShadow::new(px(0.), px(0.), color)
+            .spread_radius(px(2.))
+            .inset(),
+    ])
 }
 
 type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
@@ -208,6 +325,9 @@ pub struct Button {
     tooltip: Option<SharedString>,
     on_click: Option<ClickHandler>,
     focus_handle: Option<FocusHandle>,
+    pressed: Option<bool>,
+    compact: bool,
+    style: StyleRefinement,
 }
 
 impl Button {
@@ -224,6 +344,9 @@ impl Button {
             tooltip: None,
             on_click: None,
             focus_handle: None,
+            pressed: None,
+            compact: false,
+            style: StyleRefinement::default(),
         }
     }
 
@@ -241,6 +364,18 @@ impl Button {
     /// Sets the variant.
     pub fn variant(mut self, variant: ButtonVariant) -> Self {
         self.variant = variant;
+        self
+    }
+
+    /// Sets the accessible on/off state of a toggle button.
+    pub fn pressed(mut self, pressed: bool) -> Self {
+        self.pressed = Some(pressed);
+        self
+    }
+
+    /// Uses the small control height and typography.
+    pub fn compact(mut self) -> Self {
+        self.compact = true;
         self
     }
 
@@ -300,6 +435,12 @@ impl Button {
     }
 }
 
+impl Styled for Button {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
+    }
+}
+
 impl RenderOnce for Button {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
@@ -348,10 +489,26 @@ impl RenderOnce for Button {
             ButtonVariant::Icon => el.w(m.control_height).h(m.control_height).p(m.space_1),
             _ => el.px(m.space_2).py(m.space_1),
         };
-        el = el.focus_visible(|s| s.border_color(c.focus_ring));
+        if self.compact {
+            el = el
+                .min_h(m.control_height_sm)
+                .text_size(m.font_size_sm)
+                .px(m.space_2)
+                .py_0();
+        }
+        el.style().refine(&self.style);
+        el = el.focus_visible(|s| focus_ring(s, c.focus_ring));
+        if let Some(pressed) = self.pressed {
+            el = el.aria_toggled(if pressed {
+                Toggled::True
+            } else {
+                Toggled::False
+            });
+        }
 
         if let Some(icon) = self.icon {
-            el = el.child(IconElement::new(icon).color(fg));
+            let color = self.style.text.color.unwrap_or(fg);
+            el = el.child(IconElement::new(icon).color(color));
         }
         if let Some(label) = self.label.filter(|l| !l.is_empty()) {
             el = el.child(Label::new(label));

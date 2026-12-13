@@ -114,14 +114,12 @@ fn renders_a_tab_per_layer_and_marks_the_current(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn displays_layer_names_and_shows_indices_only_for_named_layers_in_wide_windows(
-    cx: &mut TestAppContext,
-) {
+fn displays_layer_indices_above_1200_even_for_default_labels(cx: &mut TestAppContext) {
     let (shell, cx) = mount(cx, "labels");
     cx.simulate_resize(size(px(1400.), px(800.)));
     cx.run_until_parked();
     assert!(cx.debug_bounds("layer-tab-label-0-L0").is_some());
-    assert!(cx.debug_bounds("layer-tab-index-0").is_none());
+    assert!(cx.debug_bounds("layer-tab-index-0").is_some());
 
     dispatch(
         &shell,
@@ -136,7 +134,7 @@ fn displays_layer_names_and_shows_indices_only_for_named_layers_in_wide_windows(
     assert!(cx.debug_bounds("layer-tab-label-0-Navigation").is_some());
     assert!(cx.debug_bounds("layer-tab-index-0").is_some());
 
-    cx.simulate_resize(size(px(1100.), px(760.)));
+    cx.simulate_resize(size(px(1200.), px(760.)));
     cx.run_until_parked();
     assert!(cx.debug_bounds("layer-tab-label-0-Navigation").is_some());
     assert!(cx.debug_bounds("layer-tab-index-0").is_none());
@@ -221,7 +219,12 @@ fn rename_shortcut_opens_the_dialog_for_the_layer(cx: &mut TestAppContext) {
         assert_eq!((r.kind, r.index), ("layer", 2));
         assert_eq!(s.model(cx).ui.layer, 2);
     });
-    assert!(cx.debug_bounds("rename-dialog").is_some());
+    let panel = bounds(cx, "overlay-panel");
+    assert_eq!(panel.size.width, px(320.));
+    assert!(
+        (f32::from(panel.size.height) - 172.).abs() <= 2.,
+        "{panel:?}"
+    );
     // The same shortcut closes it.
     cx.simulate_keystrokes(RENAME);
     cx.run_until_parked();
@@ -242,6 +245,8 @@ fn alt_enter_opens_the_layer_menu(cx: &mut TestAppContext) {
         assert_eq!(m.ui.layer, 3);
         assert!(!s.overlays.is_empty());
     });
+    let panel = bounds(cx, "overlay-panel");
+    assert_eq!(panel.size, size(px(246.), px(363.)));
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
     shell.read_with(cx, |s, cx| {

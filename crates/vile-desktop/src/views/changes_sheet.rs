@@ -421,6 +421,8 @@ impl Render for ChangesSheet {
         let c = cx.theme().colors.clone();
         let compare = s.compare.iter().map(|o| {
             Button::new(SharedString::from(format!("compare-{}", o.base)), o.label)
+                .compact()
+                .pressed(o.pressed)
                 .variant(if o.pressed {
                     ButtonVariant::Secondary
                 } else {
@@ -556,6 +558,8 @@ impl Render for ChangesSheet {
                     .child(
                         div()
                             .flex()
+                            .flex_wrap()
+                            .justify_end()
                             .gap(px(8.))
                             .ml_auto()
                             .when(s.save_elsewhere, |d| {

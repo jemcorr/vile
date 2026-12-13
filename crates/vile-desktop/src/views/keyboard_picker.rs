@@ -157,9 +157,7 @@ impl KeyboardPickerView {
                     .aria_label("Keyboards")
                     .flex()
                     .flex_col()
-                    .gap(m.space_2)
-                    .max_h(px(360.))
-                    .overflow_y_scroll();
+                    .gap(m.space_2);
 
                 for (i, d) in devices.iter().enumerate() {
                     let why = refusal(d, picker.mode, uid);
@@ -394,6 +392,9 @@ impl KeyboardPickerOverlay {
             };
             let spec = OverlaySpec::dialog(content)
                 .width(px(WIDTH))
+                .viewport_margin(px(12.))
+                .max_height_fraction(0.8)
+                .panel_radius(px(14.))
                 .close_on_scrim(false)
                 .fallback_focus(fallback.clone())
                 .on_close(close_hook(

@@ -3,8 +3,12 @@
 
 use std::path::PathBuf;
 
-use gpui::{Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext, px};
+use gpui::{
+    Entity, Modifiers, MouseButton, ScrollDelta, ScrollEvent, ScrollSource, TestAppContext,
+    TouchPhase, VisualTestContext, point, px,
+};
 use vile_app_core::app::{AppModel, Command};
+use vile_app_core::bits::KEY_OVERRIDE_OPTION_BITS;
 use vile_app_core::geometry::empty_matrix_cells;
 use vile_app_core::registry::CommandId;
 use vile_app_core::settings::{self, BoardView, BoardZoom, Settings};
@@ -230,30 +234,52 @@ fn macro_draft_pill_tracks_macro_draft_state(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn compact_toolbar_and_stacked_workspaces_trigger_below_breakpoints(cx: &mut TestAppContext) {
-    // 860x700 -> toolbar is compact (< 900) and stays inside viewport; workspace (>= 760) is split.
-    {
-        let (shell, cx) = mount_size(cx, "compact-860", false, 860.0, 700.0);
-        let save = cx.debug_bounds("save").expect("save button missing");
-        assert!(
-            save.right() <= px(860.0),
-            "compact toolbar save button clipped past 860px: {:?}",
-            save
-        );
-        shell.update_in(cx, |s, window, cx| {
-            s.dispatch(Command::Run(CommandId::PanelCombos), window, cx);
-        });
-        cx.run_until_parked();
-        assert!(cx.debug_bounds("feature-workspace-split").is_some());
-    }
+    let (shell, cx) = mount_size(cx, "compact-860", false, 860.0, 700.0);
+    let save = cx.debug_bounds("save").expect("save button missing");
+    assert!(save.right() <= px(860.0), "Save is clipped: {save:?}");
 
-    // 700x700 -> workspace (< 760) stacks vertically.
-    {
-        let (shell, cx) = mount_size(cx, "compact-700", false, 700.0, 700.0);
+    shell.update_in(cx, |s, window, cx| {
+        s.dispatch(Command::Run(CommandId::PanelCombos), window, cx);
+    });
+    for width in [860., 760., 759., 700., 651., 650., 640.] {
+        cx.simulate_resize(gpui::size(px(width), px(700.)));
+        cx.run_until_parked();
+        let list = cx.debug_bounds("feature-slots-scroll").unwrap();
+        let card = cx.debug_bounds("feature-editor").unwrap();
+        if width <= 650. {
+            assert_eq!(list.left(), card.left());
+            assert_eq!(list.bottom() + px(16.), card.top());
+        } else {
+            assert_eq!(list.size.width, px(320.));
+            assert_eq!(list.right() + px(16.), card.left());
+            assert_eq!(list.top(), card.top());
+        }
+    }
+}
+
+#[gpui::test]
+fn feature_card_caps_painted_width_independently_of_scroll_viewport(cx: &mut TestAppContext) {
+    let (shell, cx) = mount_size(cx, "wide-feature-card", false, 1792., 1084.);
+    for panel in [
+        CommandId::PanelCombos,
+        CommandId::PanelMacros,
+        CommandId::PanelTapDances,
+        CommandId::PanelKeyOverrides,
+        CommandId::PanelAltRepeat,
+    ] {
         shell.update_in(cx, |s, window, cx| {
-            s.dispatch(Command::Run(CommandId::PanelCombos), window, cx);
+            s.dispatch(Command::Run(panel), window, cx);
         });
         cx.run_until_parked();
-        assert!(cx.debug_bounds("feature-workspace-stacked").is_some());
+        let heading = cx.debug_bounds("feature-heading").unwrap();
+        let card = cx.debug_bounds("feature-editor").unwrap();
+        let form = cx.debug_bounds("feature-form").unwrap();
+        assert_eq!(heading.top(), px(156.), "{panel:?}");
+        assert!((f32::from(card.top()) - 243.).abs() <= 1., "{panel:?}");
+        assert_eq!(form.size.width, px(1408.), "{panel:?}");
+        assert_eq!(card.size.width, px(754.), "{panel:?}");
+        assert_eq!(card.origin, form.origin, "{panel:?}");
+        assert!(card.bottom() >= form.bottom(), "{panel:?}");
     }
 }
 
@@ -298,6 +324,203 @@ fn minimum_viewport_keeps_the_stacked_override_fields_visible(cx: &mut TestAppCo
             "{selector} at {field:?} must fit inside {body:?}"
         );
     }
+}
+
+#[gpui::test]
+fn minimum_viewport_keeps_override_fields_reachable_with_picker_visible(cx: &mut TestAppContext) {
+    let (shell, cx) = mount_size(cx, "compact-override-picker", false, 640., 540.);
+    shell.update_in(cx, |s, window, cx| {
+        s.dispatch(Command::Run(CommandId::PanelKeyOverrides), window, cx);
+    });
+    cx.run_until_parked();
+
+    for (selector, path) in [
+        ("field-key_override[0].trigger", "key_override[0].trigger"),
+        (
+            "field-key_override[0].replacement",
+            "key_override[0].replacement",
+        ),
+        ("field-key_override[0].trigger", "key_override[0].trigger"),
+    ] {
+        let field = cx.debug_bounds(selector).unwrap();
+        let form = cx.debug_bounds("feature-form").unwrap();
+        assert!(
+            field.left() >= form.left()
+                && field.right() <= form.right()
+                && field.top() >= form.top()
+                && field.bottom() <= form.bottom(),
+            "{selector} at {field:?}, form {form:?}"
+        );
+        cx.simulate_click(field.center(), Modifiers::default());
+        cx.run_until_parked();
+        shell.read_with(cx, |s, cx| {
+            assert_eq!(s.model(cx).active_feature_path(), [path])
+        });
+        let picker = cx.debug_bounds("picker-bar").unwrap();
+        let form = cx.debug_bounds("feature-form").unwrap();
+        assert!(
+            form.bottom() < picker.top(),
+            "form {form:?}, picker {picker:?}"
+        );
+        let list = cx.debug_bounds("feature-slot-viewport").unwrap();
+        let first_slot = cx.debug_bounds("slot-keyOverride-0").unwrap();
+        assert_eq!(first_slot.size.height, px(28.));
+        assert!(
+            first_slot.top() >= list.top() && first_slot.bottom() <= list.bottom(),
+            "first slot {first_slot:?}, list viewport {list:?}"
+        );
+    }
+
+    // Scrolling down to the last switch leaves the slot list and inspector in place.
+    let form = cx.debug_bounds("feature-form").unwrap();
+    let list = cx.debug_bounds("feature-slots-scroll").unwrap();
+    let inspector = cx.debug_bounds("inspector-card").unwrap();
+    let enabled_before_scroll = cx.debug_bounds("ko-enabled").unwrap().center();
+    assert!(enabled_before_scroll.y > form.bottom());
+    cx.simulate_event(ScrollEvent {
+        position: form.center(),
+        delta: ScrollDelta::Pixels(point(px(0.), form.center().y - enabled_before_scroll.y)),
+        modifiers: Modifiers::default(),
+        touch_phase: TouchPhase::Moved,
+        source: ScrollSource::Pointer,
+    });
+    cx.run_until_parked();
+    assert_eq!(cx.debug_bounds("feature-slots-scroll"), Some(list));
+    assert_eq!(cx.debug_bounds("inspector-card"), Some(inspector));
+    let enabled = cx.debug_bounds("ko-enabled").unwrap().center();
+    assert!(
+        form.contains(&enabled),
+        "Enabled at {enabled:?}, form {form:?}"
+    );
+    let options = |cx: &mut VisualTestContext| {
+        shell.read_with(cx, |s, cx| {
+            s.model(cx).view().unwrap().key_overrides[0].options
+        })
+    };
+    let before = options(cx);
+    cx.simulate_click(enabled, Modifiers::default());
+    cx.run_until_parked();
+    assert_eq!(options(cx), before ^ (1 << 7));
+}
+
+#[gpui::test]
+fn selected_override_fields_leave_every_switch_center_clickable(cx: &mut TestAppContext) {
+    for (width, height, tag) in [(1100., 760., "mid"), (1792., 1084., "wide")] {
+        let (shell, cx) = mount_size(cx, tag, false, width, height);
+        shell.update_in(cx, |s, window, cx| {
+            s.dispatch(Command::Run(CommandId::PanelKeyOverrides), window, cx);
+            s.dispatch(
+                Command::SelectField("key_override[0].trigger".into()),
+                window,
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        let options = |cx: &mut VisualTestContext| {
+            shell.read_with(cx, |s, cx| {
+                s.model(cx).view().unwrap().key_overrides[0].options
+            })
+        };
+        for state in ["expanded", "resized", "collapsed"] {
+            match state {
+                "resized" => {
+                    let resize = cx.debug_bounds("inspector-resize").unwrap();
+                    cx.simulate_click(resize.origin + point(px(2.), px(40.)), Modifiers::default());
+                    cx.simulate_keystrokes("end");
+                    cx.run_until_parked();
+                    assert_eq!(
+                        cx.debug_bounds("inspector-card").unwrap().size.width,
+                        px(320.)
+                    );
+                }
+                "collapsed" => {
+                    let toggle = cx.debug_bounds("inspector-toggle").unwrap();
+                    cx.simulate_click(toggle.center(), Modifiers::default());
+                    cx.run_until_parked();
+                    assert!(shell.read_with(cx, |s, cx| s.model(cx).settings.inspector_collapsed));
+                }
+                _ => {}
+            }
+            let form = cx
+                .debug_bounds("feature-form")
+                .unwrap_or_else(|| panic!("missing form at {width} with {state} inspector"));
+            let inspector = cx.debug_bounds("inspector-card").unwrap();
+            assert!(
+                form.right() < inspector.left(),
+                "form {form:?}, inspector {inspector:?}"
+            );
+            for (field, selector) in [
+                ("key_override[0].trigger", "field-key_override[0].trigger"),
+                (
+                    "key_override[0].replacement",
+                    "field-key_override[0].replacement",
+                ),
+            ] {
+                let target = cx.debug_bounds(selector).unwrap().center();
+                cx.simulate_click(target, Modifiers::default());
+                cx.run_until_parked();
+                shell.read_with(cx, |s, cx| {
+                    assert_eq!(s.model(cx).active_feature_path(), [field])
+                });
+                for (bit, switch) in KEY_OVERRIDE_OPTION_BITS.iter().zip([
+                    "ko-opt-track-activation: trigger down",
+                    "ko-opt-track-activation: required mod down",
+                    "ko-opt-track-activation: negative mod up",
+                    "ko-opt-track-one mod",
+                    "ko-opt-track-no reregister trigger",
+                    "ko-opt-track-no unregister on other key down",
+                    "ko-enabled",
+                ]) {
+                    let center = cx.debug_bounds(switch).unwrap().center();
+                    assert!(
+                        form.contains(&center),
+                        "{state} inspector at {width}: {switch} at {center:?}, form {form:?}"
+                    );
+                    let before = options(cx);
+                    cx.simulate_click(center, Modifiers::default());
+                    cx.run_until_parked();
+                    assert_eq!(
+                        options(cx),
+                        before ^ (1 << bit.bit),
+                        "{state} at {width}: {switch}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[gpui::test]
+fn tall_feature_split_reserves_at_least_the_reference_picker_inset(cx: &mut TestAppContext) {
+    let (shell, cx) = mount_size(cx, "tall-feature-picker", false, 1792., 1084.);
+    shell.update_in(cx, |s, window, cx| {
+        s.dispatch(Command::Run(CommandId::PanelKeyOverrides), window, cx);
+    });
+    cx.run_until_parked();
+    let trigger = cx.debug_bounds("field-key_override[0].trigger").unwrap();
+    cx.simulate_click(trigger.center(), Modifiers::default());
+    cx.run_until_parked();
+    let form = cx.debug_bounds("feature-form").unwrap();
+    let card = cx.debug_bounds("feature-editor").unwrap();
+    let picker = cx.debug_bounds("picker-bar").unwrap();
+    let workspace = cx.debug_bounds("feature-workspace").unwrap();
+    assert_eq!(
+        form.bottom(),
+        workspace.bottom() - px(125.),
+        "wide form {form:?}, picker {picker:?}"
+    );
+    assert_eq!(card.bottom(), form.bottom());
+
+    // A taller wrapped bar can require more than the reference inset.
+    cx.simulate_resize(gpui::size(px(640.), px(850.)));
+    cx.run_until_parked();
+    let picker = cx.debug_bounds("picker-bar").unwrap();
+    let form = cx.debug_bounds("feature-form").unwrap();
+    let workspace = cx.debug_bounds("feature-workspace").unwrap();
+    assert!(
+        form.bottom() < workspace.bottom() - px(125.) && form.bottom() < picker.top(),
+        "narrow form {form:?}, picker {picker:?}"
+    );
 }
 
 #[gpui::test]

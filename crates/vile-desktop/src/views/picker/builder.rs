@@ -6,8 +6,8 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, ElementId, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent,
-    ParentElement, Role, SharedString, StatefulInteractiveElement, Styled, Toggled, Window, div,
-    prelude::*, px,
+    ParentElement, Role, SharedString, StatefulInteractiveElement, Styled, Toggled, Window, canvas,
+    div, prelude::*, px,
 };
 use vile_app_core::app::Command;
 use vile_app_core::picker::{
@@ -40,7 +40,18 @@ struct Chip {
     click: Act,
 }
 
-fn chip(ch: Chip, theme: &Theme) -> AnyElement {
+fn reveal_control() -> impl IntoElement {
+    canvas(
+        |bounds, window, _| window.request_autoscroll(bounds.dilate(px(2.))),
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
+}
+
+fn chip(ch: Chip, theme: &Theme, reveal_focus: Option<&FocusHandle>) -> AnyElement {
     let (c, m) = (&theme.colors, &theme.metrics);
     let selector = ch.id.to_string();
     let on = ch.on;
@@ -50,6 +61,7 @@ fn chip(ch: Chip, theme: &Theme) -> AnyElement {
         .role(ch.role)
         .aria_label(ch.label.clone())
         .aria_toggled(if ch.on { Toggled::True } else { Toggled::False })
+        .relative()
         .flex()
         .items_center()
         .justify_center()
@@ -81,7 +93,9 @@ fn chip(ch: Chip, theme: &Theme) -> AnyElement {
         })
         .focus_visible(|s| s.border_color(c.focus_ring));
     el = match ch.handle {
-        Some(h) => el.track_focus(&h),
+        Some(h) => el
+            .children((reveal_focus == Some(&h)).then(reveal_control))
+            .track_focus(&h),
         None => el.focusable().tab_stop(true),
     };
     el = el.on_click(move |_, window, cx| {
@@ -186,7 +200,12 @@ impl PickerView {
     }
 
     /// The builder block, drawn while `PickerState::building`.
-    pub(super) fn builder(&mut self, window: &Window, cx: &mut gpui::Context<Self>) -> AnyElement {
+    pub(super) fn builder(
+        &mut self,
+        reveal_focus: Option<&FocusHandle>,
+        window: &Window,
+        cx: &mut gpui::Context<Self>,
+    ) -> AnyElement {
         let theme = cx.theme().clone();
         let (c, m) = (&theme.colors, &theme.metrics);
         let kind = self.ps.build_kind;
@@ -212,14 +231,15 @@ impl PickerView {
             .role(Role::ComboBox)
             .aria_label(BUILD_LABEL)
             .aria_expanded(self.kind_menu)
-            .focusable()
-            .tab_stop(true)
+            .track_focus(&self.builder_kind_focus)
+            .relative()
+            .children((reveal_focus == Some(&self.builder_kind_focus)).then(reveal_control))
             .flex()
             .items_center()
             .gap(m.space_2)
             .px(m.space_2)
             .py(m.space_1)
-            .max_w(px(300.))
+            .max_w(px(270.))
             .border_1()
             .border_color(c.border_strong)
             .rounded(m.radius_control)
@@ -271,7 +291,7 @@ impl PickerView {
                 .role(Role::ListBox)
                 .flex()
                 .flex_col()
-                .max_w(px(300.))
+                .max_w(px(270.))
                 .border_1()
                 .border_color(c.border_strong)
                 .rounded(m.radius_control)
@@ -340,6 +360,7 @@ impl PickerView {
                             })),
                         },
                         &theme,
+                        reveal_focus,
                     )));
                 }
                 for _ in chunk.len()..5 {
@@ -351,7 +372,7 @@ impl PickerView {
         }
 
         if kind.uses_mods() {
-            root = root.child(self.mod_toggles(&theme, &act, window, cx));
+            root = root.child(self.mod_toggles(&theme, &act, reveal_focus, window, cx));
         }
 
         if kind.uses_tap() {
@@ -372,11 +393,14 @@ impl PickerView {
                     })),
                 },
                 &theme,
+                reveal_focus,
             )));
         }
 
         match &self.preview {
-            Ok(preview) => root = root.child(self.preview_tile(preview, kind, &theme, cx)),
+            Ok(preview) => {
+                root = root.child(self.preview_tile(preview, kind, &theme, reveal_focus, cx))
+            }
             Err(e) => {
                 root = root.child(
                     div()
@@ -394,6 +418,7 @@ impl PickerView {
         &mut self,
         theme: &Theme,
         act: Wrap<'_>,
+        reveal_focus: Option<&FocusHandle>,
         window: &Window,
         cx: &mut gpui::Context<Self>,
     ) -> AnyElement {
@@ -433,6 +458,7 @@ impl PickerView {
                     })),
                 },
                 theme,
+                reveal_focus,
             ));
         }
         let now = mod_side(value);
@@ -467,6 +493,7 @@ impl PickerView {
                     })),
                 },
                 theme,
+                reveal_focus,
             ));
         }
         let small = |t: &'static str| {
@@ -497,6 +524,7 @@ impl PickerView {
         preview: &KeycodeView,
         kind: BuildKind,
         theme: &Theme,
+        reveal_focus: Option<&FocusHandle>,
         cx: &mut gpui::Context<Self>,
     ) -> AnyElement {
         let (c, m) = (&theme.colors, &theme.metrics);
@@ -513,6 +541,8 @@ impl PickerView {
             .role(Role::Button)
             .aria_label(preview_text(preview))
             .track_focus(&self.builder_preview_focus)
+            .relative()
+            .children((reveal_focus == Some(&self.builder_preview_focus)).then(reveal_control))
             .focus_visible(|s| s.border_color(c.focus_ring))
             .w(px(130.))
             .min_h(px(47.))

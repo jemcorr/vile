@@ -13,13 +13,13 @@ use gpui::{
     AnyWindowHandle, Context, Entity, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Render, Role,
     SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window, div, prelude::*,
-    px,
+    px, relative,
 };
 use vile_app_core::app::{AppModel, Command, Effect, KeyTarget, Timer};
 use vile_app_core::focus::RegionId;
 use vile_app_core::modes::{Mode, Panel};
 use vile_app_core::registry::{CommandId, format_shortcut};
-use vile_ui::controls::Button;
+use vile_ui::controls::{Button, focus_ring};
 use vile_ui::focus::{RegionHost, Roving, RovingKey};
 use vile_ui::overlay::{OverlayId, OverlayStack};
 use vile_ui::palette::open_palette;
@@ -33,6 +33,8 @@ use super::{
 use crate::apply::Notice;
 use crate::menus;
 use crate::startup::{PLATFORM, trace};
+
+pub(super) const APP_MAX_WIDTH: f32 = 1920.;
 
 /// The regions that report focus to the model.
 const FOCUS_REGIONS: [RegionId; 9] = [
@@ -256,7 +258,14 @@ impl Shell {
         let workspaces = {
             let (state, shell) = (state.clone(), cx.entity().downgrade());
             cx.new(|cx| {
-                workspaces::WorkspacesView::new(state, shell, slots_focus, editor_focus, cx)
+                workspaces::WorkspacesView::new(
+                    state,
+                    shell,
+                    slots_focus,
+                    editor_focus,
+                    inspector.clone(),
+                    cx,
+                )
             })
         };
         let workspace_tab_handles: Vec<FocusHandle> = (0..WORKSPACE_TABS.len())
@@ -464,7 +473,9 @@ impl Shell {
             && m.toast
                 .as_ref()
                 .is_some_and(|t| t.error || t.sticky || t.action.is_some());
-        let floating_tools = !m.ui.canvas_panel || !m.active_feature_path().is_empty();
+        let has_board = m.view().is_some_and(|v| v.board.is_some());
+        let tools_visible =
+            has_board && (!m.ui.canvas_panel || !m.active_feature_path().is_empty());
         let mut visible = vec![RegionId::Toolbar, RegionId::Workspaces];
         if m.ui.canvas_panel {
             visible.push(RegionId::Slots);
@@ -473,8 +484,10 @@ impl Shell {
             visible.push(RegionId::Ribbon);
             visible.push(RegionId::Board);
         }
-        if floating_tools {
+        if tools_visible && m.ui.side_visible {
             visible.push(RegionId::Inspector);
+        }
+        if tools_visible {
             visible.push(RegionId::Picker);
         }
         if interactive {
@@ -575,6 +588,7 @@ impl Shell {
 
     fn empty_state(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let c = cx.theme().colors.clone();
+        let m = cx.theme().metrics.clone();
         fn run(
             id: CommandId,
             cx: &mut Context<Shell>,
@@ -585,45 +599,56 @@ impl Shell {
         }
         let open = run(CommandId::Open, cx);
         let read = run(CommandId::OpenKeyboard, cx);
+        let shortcut = |id| {
+            div()
+                .text_size(m.font_size_xs)
+                .text_color(c.text_muted)
+                .child(format_shortcut(id, PLATFORM))
+        };
         // The board's focus handle sits here while there is no board, so the window has a focus
         // path (and shortcuts reach the shell) with nothing open.
         div()
+            .id("empty-state")
+            .debug_selector(|| "empty-state".into())
             .flex_1()
             .track_focus(&self.board_focus)
             .flex()
             .flex_col()
             .items_center()
             .justify_center()
-            .gap_4()
+            .gap(m.space_3)
+            .px(m.space_5)
             .child(
                 div()
-                    .text_2xl()
+                    .id("empty-heading")
+                    .role(Role::Heading)
+                    .aria_level(1)
+                    .text_size(px(24.))
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_center()
                     .text_color(c.text)
                     .child("Edit your keyboard visually."),
             )
             .child(
                 div()
+                    .id("empty-actions")
+                    .debug_selector(|| "empty-actions".into())
                     .flex()
-                    .gap_2()
+                    .max_w_full()
+                    .flex_wrap()
+                    .justify_center()
+                    .gap(m.space_2)
                     .child(
-                        Button::new(
-                            "empty-open",
-                            format!(
-                                "Open a Vial layout {}",
-                                format_shortcut(CommandId::Open, PLATFORM)
-                            ),
-                        )
-                        .on_click(move |e, w, cx| open(e, w, cx)),
+                        Button::new("empty-open", "Open a Vial layout")
+                            .gap(px(13.))
+                            .key_hint(shortcut(CommandId::Open))
+                            .on_click(move |e, w, cx| open(e, w, cx)),
                     )
                     .child(
-                        Button::new(
-                            "empty-read",
-                            format!(
-                                "Read a keyboard {}",
-                                format_shortcut(CommandId::OpenKeyboard, PLATFORM)
-                            ),
-                        )
-                        .on_click(move |e, w, cx| read(e, w, cx)),
+                        Button::new("empty-read", "Read a keyboard")
+                            .gap(px(13.))
+                            .key_hint(shortcut(CommandId::OpenKeyboard))
+                            .on_click(move |e, w, cx| read(e, w, cx)),
                     ),
             )
     }
@@ -702,6 +727,8 @@ impl Render for Shell {
         report_focus(&self.regions, &self.state, window, cx);
         let c = cx.theme().colors.clone();
         let m = cx.theme().metrics.clone();
+        let font_family = cx.theme().ui_font.clone();
+        let app_max_width = px(APP_MAX_WIDTH);
         let state = self.state.clone();
         let (has_board, canvas_panel, panel, busy, warnings) = {
             let model = &state.read(cx).model;
@@ -714,7 +741,6 @@ impl Render for Shell {
             )
         };
         let viewport_w = f32::from(window.viewport_size().width);
-        let compact = viewport_w > 0.0 && viewport_w < 900.0;
         let toolbar = div()
             .track_focus(&self.toolbar_focus)
             .child(toolbar::render(&state, viewport_w, cx));
@@ -725,6 +751,7 @@ impl Render for Shell {
             self.workspace_tabs_roving.sync(window);
             let mut tabs = div()
                 .id("workspaces")
+                .debug_selector(|| "workspaces".into())
                 .track_focus(&self.workspaces_focus)
                 .role(Role::TabList)
                 .aria_label("Workspace panels")
@@ -754,6 +781,10 @@ impl Render for Shell {
                         .aria_label(*label)
                         .aria_selected(selected)
                         .track_focus(&handle)
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .min_h(m.control_height)
                         .px(if viewport_w <= 1100. {
                             m.space_2
                         } else {
@@ -767,11 +798,11 @@ impl Render for Shell {
                         } else {
                             gpui::transparent_black()
                         })
-                        .focus_visible(move |s| s.border_color(c.focus_ring))
+                        .focus_visible(move |s| focus_ring(s, c.focus_ring))
                         .cursor_pointer()
                         .hover(|s| s.bg(c.control_hover).text_color(c.text))
                         .when(selected, |d| d.bg(c.control))
-                        .text_size(px(11.))
+                        .text_size(m.font_size_sm)
                         .text_color(if selected { c.text } else { c.text_muted })
                         .child(*label)
                         .on_click(cx.listener(move |this, _, window, cx| {
@@ -814,8 +845,8 @@ impl Render for Shell {
                     .id("board-area")
                     .flex_1()
                     .min_w_0()
-                    .p_4()
-                    .when(compact, |d| d.px(px(28.)).pb(px(10.)))
+                    .pt(m.space_4)
+                    .px(board::board_inset(window.viewport_size().width))
                     .flex()
                     .flex_col()
                     .child(self.board.clone())
@@ -823,9 +854,11 @@ impl Render for Shell {
             };
             let context = div()
                 .id("canvas-context")
+                .debug_selector(|| "canvas-context".into())
                 .flex()
+                .flex_none()
                 .items_center()
-                .when(compact, |d| d.min_h(px(80.)))
+                .min_h(px(80.))
                 .px(m.space_5)
                 .py(m.space_3)
                 .border_b_1()
@@ -845,7 +878,7 @@ impl Render for Shell {
                         .flex_row()
                         .relative()
                         .child(area)
-                        .child(self.inspector.clone())
+                        .when(!canvas_panel, |d| d.child(self.inspector.clone()))
                         .child(self.picker.clone()),
                 )
                 .into_any_element()
@@ -991,13 +1024,18 @@ impl Render for Shell {
             .relative()
             .flex()
             .flex_col()
+            .items_center()
             .bg(c.background)
             .text_color(c.text)
-            .text_sm()
+            .font_family(font_family)
+            .text_size(m.font_size_base)
+            .line_height(relative(m.line_height_base))
             .child(
                 div()
                     .relative()
                     .flex_1()
+                    .w_full()
+                    .max_w(app_max_width)
                     .flex()
                     .flex_col()
                     .min_h_0()
@@ -1020,6 +1058,8 @@ impl Render for Shell {
                         .id("core-warnings")
                         .debug_selector(|| "core-warnings".into())
                         .role(Role::Status)
+                        .w_full()
+                        .max_w(app_max_width)
                         .px_4()
                         .py_1()
                         .text_xs()
@@ -1028,7 +1068,14 @@ impl Render for Shell {
                 )
             })
             .when_some(notice, |d, n: SharedString| {
-                d.child(div().px_4().text_color(c.danger).child(n))
+                d.child(
+                    div()
+                        .w_full()
+                        .max_w(app_max_width)
+                        .px_4()
+                        .text_color(c.danger)
+                        .child(n),
+                )
             })
             .when_some(toast, |d, t| {
                 d.child(
@@ -1037,8 +1084,8 @@ impl Render for Shell {
                         .debug_selector(|| "toast-host".into())
                         .track_focus(&self.toast_focus)
                         .absolute()
-                        .bottom(px(56.))
-                        .right(px(24.))
+                        .bottom(m.space_5)
+                        .right(m.space_5)
                         .child(t),
                 )
             })

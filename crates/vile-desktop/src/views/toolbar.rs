@@ -14,7 +14,9 @@ use vile_app_core::registry::{
     CommandId, find_shortcut, format_shortcut, gpui_keystroke, platform_of,
 };
 use vile_app_core::settings::{BoardView, ThemeMode, next_theme_mode};
-use vile_ui::controls::{Button, ButtonVariant, Icon, IconElement, Label};
+use vile_ui::controls::{
+    Button, ButtonVariant, Icon, IconElement, Label, TrackedLabel, focus_ring,
+};
 use vile_ui::theme::ActiveTheme;
 use vile_ui::tooltip::Tooltip;
 
@@ -259,6 +261,7 @@ pub fn render(
     };
     let mut header = div()
         .id("toolbar")
+        .debug_selector(|| "toolbar".into())
         .role(Role::Toolbar)
         .aria_label("Document")
         .flex()
@@ -272,15 +275,21 @@ pub fn render(
         .bg(c.surface_raised)
         .child(
             div()
-                .flex()
-                .flex_row()
-                .items_baseline()
+                .id("brand")
+                .role(Role::Label)
+                .aria_label("vile.")
                 .flex_none()
                 .mr(if narrow_header { m.space_3 } else { px(20.) })
-                .text_size(px(25.))
-                .font_weight(gpui::FontWeight::BOLD)
-                .child(div().text_color(c.text).child("vile"))
-                .child(div().text_color(c.text_muted).child(".")),
+                .child(
+                    TrackedLabel::new(
+                        "vile.",
+                        m.font_size_display,
+                        gpui::FontWeight::BOLD,
+                        px(-1.7),
+                    )
+                    .leading(1.)
+                    .suffix_color(1, c.text_muted),
+                ),
         )
         .child(
             div()
@@ -289,7 +298,7 @@ pub fn render(
                 .flex()
                 .flex_row()
                 .items_baseline()
-                .gap(px(0.))
+                .gap(m.space_2)
                 .tooltip(Tooltip::text(
                     s.keyboard_title
                         .clone()
@@ -299,7 +308,6 @@ pub fn render(
                     div()
                         .self_center()
                         .flex_none()
-                        .mr(px(8.))
                         .child(IconElement::new(Icon::File).color(c.text_muted)),
                 )
                 .child(
@@ -312,8 +320,9 @@ pub fn render(
                 .when(!narrow_header, |d| {
                     d.child(
                         div()
+                            .flex_none()
                             .ml(px(7.))
-                            .text_size(px(11.))
+                            .text_size(m.font_size_sm)
                             .text_color(c.text_muted)
                             .child(Label::new(s.doc_type.clone()).color(c.text_muted)),
                     )
@@ -357,7 +366,9 @@ pub fn render(
                             format!("Macro draft M{idx}")
                         },
                     )
-                    .variant(ButtonVariant::Secondary)
+                    .variant(ButtonVariant::Ghost)
+                    .border_color(c.border_strong)
+                    .text_color(c.changed_marker)
                     .tooltip(format!("Open macro M{idx} to apply or discard the draft"))
                     .on_click(on_draft),
                 ),
@@ -374,8 +385,8 @@ pub fn render(
             .leading_icon(Icon::Command)
             .key_hint(
                 div()
-                    .px(px(6.))
-                    .py(px(1.))
+                    .ml(px(5.))
+                    .p(m.space_1)
                     .rounded(px(4.))
                     .bg(c.control)
                     .text_size(px(10.))
@@ -394,8 +405,8 @@ pub fn render(
     } else {
         save_btn.key_hint(
             div()
+                .ml(px(5.))
                 .text_size(px(10.))
-                .opacity(0.65)
                 .child(format_shortcut(CommandId::Save, PLATFORM)),
         )
     };
@@ -422,31 +433,39 @@ pub fn render(
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap(px(2.))
-                .p(px(2.))
-                .rounded(m.radius_control)
+                .gap(m.space_1)
+                .p(m.space_1)
+                .rounded(px(9.))
                 .border_1()
                 .border_color(c.border)
                 .bg(c.surface_sunken)
                 .child(
                     div().debug_selector(|| "board-view-keyboard".into()).child(
                         Button::new("board-view-keyboard", "Keyboard")
+                            .pressed(keyboard_active)
                             .variant(if keyboard_active {
                                 ButtonVariant::Secondary
                             } else {
                                 ButtonVariant::Ghost
                             })
+                            .text_size(m.font_size_sm)
+                            .px(m.space_3)
+                            .tooltip("Physical layout from the definition")
                             .on_click(run(CommandId::ViewKeyboard, cx)),
                     ),
                 )
                 .child(
                     div().debug_selector(|| "board-view-matrix".into()).child(
                         Button::new("board-view-matrix", "Matrix")
+                            .pressed(matrix_active)
                             .variant(if matrix_active {
                                 ButtonVariant::Secondary
                             } else {
                                 ButtonVariant::Ghost
                             })
+                            .text_size(m.font_size_sm)
+                            .px(m.space_3)
+                            .tooltip("Electrical rows and columns, as stored in the .vil file")
                             .on_click(run(CommandId::ViewMatrix, cx)),
                     ),
                 ),
@@ -466,6 +485,7 @@ pub fn render(
             .id("changes")
             .role(Role::Button)
             .aria_label(s.count_text.clone())
+            .ml(px(5.))
             .flex_none()
             .flex()
             .flex_row()
@@ -484,7 +504,7 @@ pub fn render(
             .hover(move |st| st.bg(c.control))
             .focusable()
             .tab_stop(true)
-            .focus_visible(move |st| st.border_color(c.focus_ring))
+            .focus_visible(move |st| focus_ring(st, c.focus_ring))
             .tooltip(Tooltip::text(s.count_title.clone()))
             .on_click(move |e, w, cx| {
                 cx.stop_propagation();
@@ -498,7 +518,7 @@ pub fn render(
                     .bg(if s.dirty {
                         c.changed_marker
                     } else {
-                        c.text_faint
+                        c.text_muted
                     }),
             )
             .child(Label::new(changes_label)),

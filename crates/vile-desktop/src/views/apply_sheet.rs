@@ -674,8 +674,6 @@ impl ApplySheet {
             .id("apply-changes")
             .debug_selector(|| "apply-changes".into())
             .aria_label("Planned changes")
-            .max_h(px(300.))
-            .overflow_y_scroll()
             .min_w_0()
             .w_full()
             .flex()
@@ -1278,6 +1276,9 @@ impl ApplyOverlay {
                 let guard_sheet = sheet.clone();
                 let spec = OverlaySpec::sheet(content)
                     .width(px(WIDTH))
+                    .viewport_margin(px(12.))
+                    .max_height_fraction(0.86)
+                    .panel_radius(px(14.))
                     .close_on_scrim(false)
                     .can_close(move |cx| !guard_sheet.read(cx).writing())
                     .fallback_focus(fallback.clone())

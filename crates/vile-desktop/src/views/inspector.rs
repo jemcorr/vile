@@ -1,5 +1,4 @@
-//! The key inspector: a floating card over the board's top-right corner (`Inspector.svelte`
-//! inside the `aside.floating-card` of `App.svelte`, styled by `canvas.css`).
+//! The key inspector, floating over Keymap and in its own feature editor column.
 //!
 //! The texts, labels and tooltips come from `vile_app_core::inspector`; edits go to the model as
 //! [`Command`]s through the shell. The card width and the collapsed flag live in the model's
@@ -12,7 +11,8 @@ use std::rc::Rc;
 use gpui::{
     AnyElement, App, Bounds, Context, ElementId, Entity, FocusHandle, InteractiveElement,
     IntoElement, ParentElement, Pixels, Render, Role, SharedString, StatefulInteractiveElement,
-    Styled, Subscription, Toggled, WeakEntity, Window, canvas, div, prelude::*, px,
+    Styled, Subscription, Toggled, Transformation, WeakEntity, Window, canvas, div, prelude::*, px,
+    radians, svg,
 };
 use vile_app_core::app::{Command, Effect};
 use vile_app_core::inspector::{
@@ -24,7 +24,7 @@ use vile_app_core::picker::{
     mod_side, set_mod_side, toggle_mod,
 };
 use vile_session::dto::KeycodeView;
-use vile_ui::controls::{Axis, Button, ButtonVariant, Disclosure, Icon, ResizeHandle, ResizeLimit};
+use vile_ui::controls::{Axis, Button, ButtonVariant, Icon, ResizeHandle, ResizeLimit};
 use vile_ui::dnd::DropTargetExt;
 use vile_ui::focus::{Roving, RovingKey, roving_keys};
 use vile_ui::theme::{ActiveTheme, Theme};
@@ -52,7 +52,16 @@ pub fn side_max(viewport: f32) -> f32 {
 
 /// The card width shown for the saved width `saved`: kept inside 240 and [`side_max`].
 pub fn side_width(saved: f64, viewport: f32) -> f32 {
-    (saved as f32).min(side_max(viewport))
+    (saved as f32).clamp(SIDE_MIN, side_max(viewport))
+}
+
+/// Width the feature workspace reserves for the inspector and its collapse toggle.
+pub fn feature_inspector_width(saved: f64, viewport: f32, collapsed: bool) -> f32 {
+    if collapsed {
+        160.
+    } else {
+        side_width(saved, viewport)
+    }
 }
 
 type Act = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -93,7 +102,16 @@ struct Choice {
     title: Option<SharedString>,
     handle: Option<FocusHandle>,
     click: Option<Act>,
-    big: bool,
+    style: ChoiceStyle,
+    bounds: Option<Rc<Cell<Bounds<Pixels>>>>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ChoiceStyle {
+    Standard,
+    TapAction,
+    Segment,
+    Modifier,
 }
 
 impl Choice {
@@ -110,7 +128,8 @@ impl Choice {
             title: None,
             handle: None,
             click: None,
-            big: false,
+            style: ChoiceStyle::Standard,
+            bounds: None,
         }
     }
 }
@@ -119,6 +138,26 @@ impl Choice {
 fn choice(ch: Choice, theme: &Theme) -> AnyElement {
     let (c, m) = (&theme.colors, &theme.metrics);
     let on = ch.on == Some(true);
+    let big = ch.style == ChoiceStyle::TapAction;
+    let segmented = matches!(ch.style, ChoiceStyle::Segment | ChoiceStyle::Modifier);
+    let (bg, border, fg, hover_bg) = match (ch.style, on) {
+        (ChoiceStyle::Segment, true) => (c.control, c.border_strong, c.text, c.control_hover),
+        (ChoiceStyle::Modifier, true) => (
+            c.selection,
+            gpui::transparent_black(),
+            c.text,
+            c.selection_hover,
+        ),
+        (ChoiceStyle::Segment | ChoiceStyle::Modifier, false) => (
+            gpui::transparent_black(),
+            gpui::transparent_black(),
+            c.text_muted,
+            c.control_hover,
+        ),
+        (_, true) => (c.selection, c.accent, c.text, c.selection_hover),
+        (ChoiceStyle::TapAction, false) => (c.key_layer, c.key_border, c.text, c.control_hover),
+        (_, false) => (c.control, c.border_strong, c.text, c.control_hover),
+    };
     let mut el = div()
         .id(ch.id)
         .debug_selector({
@@ -131,27 +170,25 @@ fn choice(ch: Choice, theme: &Theme) -> AnyElement {
         .flex()
         .items_center()
         .justify_center()
-        .px(m.space_2)
-        .py(m.space_1)
-        .min_h(px(if ch.big { 49. } else { 27. }))
-        .min_w(px(if ch.big { 56. } else { 0. }))
+        .px(if big { m.space_3 } else { m.space_2 })
+        .py(if big { m.space_2 } else { m.space_1 })
+        .min_h(px(if big {
+            49.
+        } else if segmented {
+            0.
+        } else {
+            27.
+        }))
+        .min_w(px(if big { 56. } else { 0. }))
         .border_1()
         .rounded(m.radius_control)
-        .text_size(if ch.big {
-            m.font_size_xxl
-        } else {
-            m.font_size_xs
-        })
-        .text_color(c.text)
-        .border_color(if on { c.accent } else { c.border_strong })
-        .bg(if on {
-            c.selection
-        } else if ch.big {
-            c.key_layer
-        } else {
-            c.control
-        })
-        .child(ch.label);
+        .text_size(if big { m.font_size_xxl } else { px(10.) })
+        .line_height(px(if big { 26.6 } else { 14. }))
+        .text_color(fg)
+        .border_color(border)
+        .bg(bg)
+        .child(ch.label)
+        .when_some(ch.bounds, |el, bounds| el.relative().child(measure(bounds)));
     if let Some(on) = ch.on {
         el = el.aria_toggled(if ch.mixed {
             Toggled::Mixed
@@ -171,13 +208,7 @@ fn choice(ch: Choice, theme: &Theme) -> AnyElement {
     }
     el = el
         .cursor_pointer()
-        .hover(move |s| {
-            s.bg(if on {
-                c.selection_hover
-            } else {
-                c.control_hover
-            })
-        })
+        .hover(move |s| s.bg(hover_bg))
         .focus_visible(|s| s.border_color(c.focus_ring));
     el = match &ch.handle {
         Some(h) => el.track_focus(h),
@@ -198,8 +229,43 @@ fn choice(ch: Choice, theme: &Theme) -> AnyElement {
 fn muted_small(theme: &Theme, text: impl Into<SharedString>) -> gpui::Div {
     div()
         .text_size(theme.metrics.font_size_sm)
+        .line_height(px(15.4))
         .text_color(theme.colors.text_muted)
         .child(text.into())
+}
+
+fn segmented_well(theme: &Theme) -> gpui::Div {
+    div()
+        .flex()
+        .flex_wrap()
+        .self_start()
+        .gap(theme.metrics.space_1)
+        .p(theme.metrics.space_1)
+        .rounded(px(9.))
+        .border_1()
+        .border_color(theme.colors.border)
+        .bg(theme.colors.surface_sunken)
+}
+
+/// Find the nearest button across the gap to the next rendered row.
+fn adjacent_layer_button(
+    bounds: &[Rc<Cell<Bounds<Pixels>>>],
+    current: usize,
+    direction: f32,
+) -> Option<usize> {
+    let from = bounds.get(current)?.get();
+    let x = from.center().x;
+    bounds
+        .iter()
+        .enumerate()
+        .filter_map(|(i, bounds)| {
+            let bounds = bounds.get();
+            let dy = f32::from(bounds.top() - from.top()) * direction;
+            let dx = f32::from(bounds.center().x - x).abs();
+            (dy > 0. && bounds.size.width > px(0.)).then_some((i, dy, dx))
+        })
+        .min_by(|(_, ay, ax), (_, by, bx)| ay.total_cmp(by).then_with(|| ax.total_cmp(bx)))
+        .map(|(i, _, _)| i)
 }
 
 /// Left and Right (and Home and End) move over the enabled items; `wrap` closes the ring.
@@ -384,18 +450,39 @@ impl InspectorView {
         label: &'static str,
         default: bool,
         cx: &mut Context<Self>,
-    ) -> (bool, Disclosure) {
+    ) -> (bool, AnyElement) {
         let open = self.is_open(key, default);
         let this = cx.entity().downgrade();
-        let d = Disclosure::new(key, label, open).on_toggle(move |_, _, cx| {
-            this.update(cx, |v, cx| {
-                let now = v.is_open(key, default);
-                v.open.insert(key, !now);
-                cx.notify();
-            })
-            .ok();
-        });
-        (open, d)
+        let c = cx.theme().colors.clone();
+        let row = div()
+            .id(key)
+            .role(Role::Button)
+            .aria_label(label)
+            .aria_expanded(open)
+            .focusable()
+            .tab_stop(true)
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .cursor_pointer()
+            .rounded(px(4.))
+            .hover(|s| s.bg(c.control_hover))
+            .focus_visible(|s| s.bg(c.control_hover).text_color(c.focus_ring))
+            .text_size(px(11.))
+            .line_height(px(15.4))
+            .text_color(c.text_muted)
+            .child(if open { "▾" } else { "▸" })
+            .child(label)
+            .on_click(move |_, _, cx| {
+                cx.stop_propagation();
+                this.update(cx, |v, cx| {
+                    let now = v.is_open(key, default);
+                    v.open.insert(key, !now);
+                    cx.notify();
+                })
+                .ok();
+            });
+        (open, row.into_any_element())
     }
 
     /// The `Modifiers.svelte` control for `view`; `on_change` gets the new value.
@@ -412,18 +499,14 @@ impl InspectorView {
         let sides = format!("{name}-sides");
         let tr = self.group(&toggles, MOD_TOGGLES.len(), window, cx);
         let sr = self.group(&sides, 2, window, cx);
-        let mut group = div()
+        let mut group = segmented_well(&theme)
             .id(ElementId::Name(format!("{name}-group").into()))
             .debug_selector({
                 let s = format!("{name}-group");
                 move || s.clone()
             })
             .role(Role::Group)
-            .aria_label(view.group_label().to_string())
-            .flex()
-            .flex_row()
-            .flex_wrap()
-            .gap(theme.metrics.space_1);
+            .aria_label(view.group_label().to_string());
         if view.group_focusable() {
             let handle = self
                 .disabled_handles
@@ -436,6 +519,7 @@ impl InspectorView {
         for (i, (bit, text)) in MOD_TOGGLES.iter().enumerate() {
             let pressed = mod_pressed(view.value, *bit);
             let mut ch = Choice::new(format!("{name}-{text}"), *text);
+            ch.style = ChoiceStyle::Modifier;
             ch.on = Some(pressed == Pressed::On);
             ch.mixed = pressed == Pressed::Mixed;
             if view.disabled {
@@ -448,15 +532,14 @@ impl InspectorView {
             group = group.child(choice(ch, &theme));
         }
         let side_now = mod_side(view.value);
-        let mut side_group = div()
+        let mut side_group = segmented_well(&theme)
             .id(ElementId::Name(format!("{name}-side-group").into()))
             .role(Role::RadioGroup)
-            .aria_label(SIDE_LABEL)
-            .flex()
-            .gap(theme.metrics.space_1);
+            .aria_label(SIDE_LABEL);
         side_group = roving_keys(side_group, &sr, nav_h(vec![!view.disabled; 2], true));
         for (i, side) in ModSide::ALL.into_iter().enumerate() {
             let mut ch = Choice::new(format!("{name}-side-{}", side.id()), side.name());
+            ch.style = ChoiceStyle::Segment;
             ch.role = Role::RadioButton;
             ch.on = Some(side_now == side);
             ch.title = Some(side.title().into());
@@ -504,7 +587,7 @@ impl InspectorView {
     ) -> AnyElement {
         let theme = cx.theme().clone();
         let roving = self.group(name, buttons.len(), window, cx);
-        let columns = 8;
+        let bounds: Vec<_> = buttons.iter().map(|_| Rc::default()).collect();
         let mut grid = div()
             .id(ElementId::Name(format!("{name}-grid").into()))
             .role(Role::Group)
@@ -513,16 +596,18 @@ impl InspectorView {
             .flex_row()
             .flex_wrap()
             .gap(theme.metrics.space_1);
+        let navigation_bounds = bounds.clone();
         grid = roving_keys(grid, &roving, move |cur, key, len| match key {
             RovingKey::Left => cur.checked_sub(1),
             RovingKey::Right => (cur + 1 < len).then_some(cur + 1),
-            RovingKey::Up => cur.checked_sub(columns),
-            RovingKey::Down => (cur + columns < len).then_some(cur + columns),
+            RovingKey::Up => adjacent_layer_button(&navigation_bounds, cur, -1.),
+            RovingKey::Down => adjacent_layer_button(&navigation_bounds, cur, 1.),
             RovingKey::Home => Some(0),
             RovingKey::End => len.checked_sub(1),
         });
         for (i, b) in buttons.iter().enumerate() {
             let mut ch = Choice::new(format!("{name}-{}", b.index), b.label.clone());
+            ch.bounds = Some(bounds[i].clone());
             ch.on = Some(b.pressed);
             ch.handle = self.handle(name, i);
             let (index, f) = (b.index as u8, on_pick.clone());
@@ -582,7 +667,7 @@ impl InspectorView {
             let run = run.clone();
             let mut ch = Choice::new("tap-action", base_text);
             ch.on = Some(t.choosing);
-            ch.big = true;
+            ch.style = ChoiceStyle::TapAction;
             ch.title = Some(core::base_button_title(base_view).into());
             ch.click = Some(Rc::new(move |w, cx| run(Command::ToggleBaseTarget, w, cx)));
             // WP3.5a: a picker tile dropped here sets the base (`drop_patch`).
@@ -608,7 +693,7 @@ impl InspectorView {
             div()
                 .flex()
                 .flex_col()
-                .gap(m.space_2)
+                .gap(px(6.))
                 .child(muted_small(theme, core::TAP_ACTION_LABEL))
                 .child(tap_button)
                 .child(muted_small(theme, core::base_caption(base_view)))
@@ -636,12 +721,10 @@ impl InspectorView {
         if open {
             let roving = self.group("hold", t.hold_options.len(), window, cx);
             let enabled: Vec<bool> = t.hold_options.iter().map(|o| !o.disabled).collect();
-            let mut radios = div()
+            let mut radios = segmented_well(theme)
                 .id("hold-group")
                 .role(Role::RadioGroup)
-                .aria_label(core::HOLD_GROUP_LABEL)
-                .flex()
-                .gap(m.space_1);
+                .aria_label(core::HOLD_GROUP_LABEL);
             radios = roving_keys(radios, &roving, nav_h(enabled, true));
             for (i, o) in t.hold_options.iter().enumerate() {
                 radios = radios.child(self.hold_radio(i, o, &run, theme));
@@ -689,6 +772,7 @@ impl InspectorView {
 
     fn hold_radio(&self, i: usize, o: &HoldOption, run: &Run, theme: &Theme) -> AnyElement {
         let mut ch = Choice::new(format!("hold-{}", o.kind), o.name);
+        ch.style = ChoiceStyle::Segment;
         ch.role = Role::RadioButton;
         ch.on = Some(o.checked);
         if o.disabled {
@@ -707,7 +791,6 @@ impl InspectorView {
     fn body(
         &mut self,
         m: &InspectorModel,
-        keys: &[KeycodeView],
         theme: &Theme,
         window: &Window,
         cx: &mut Context<Self>,
@@ -764,7 +847,6 @@ impl InspectorView {
             }
             out.push(d.into_any_element());
         }
-        let _ = keys;
         out
     }
 }
@@ -773,9 +855,10 @@ impl Render for InspectorView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let (c, m) = (&theme.colors, &theme.metrics);
-        let (hidden, collapsed, saved, selected) = {
+        let (feature, hidden, collapsed, saved, selected) = {
             let model = &self.state.read(cx).model;
             (
+                model.ui.canvas_panel,
                 (model.ui.canvas_panel && model.active_feature_path().is_empty())
                     || !model.ui.side_visible,
                 model.settings.inspector_collapsed,
@@ -783,67 +866,103 @@ impl Render for InspectorView {
                 model.ui.selection.len(),
             )
         };
-        if hidden {
+        if feature || hidden {
             self.chrome.card.set(Bounds::default());
+        }
+        if hidden {
             return div().into_any_element();
         }
         let run = self.run();
         let viewport = f32::from(window.viewport_size().width);
         let width = side_width(saved, viewport);
 
-        let label: SharedString = if collapsed {
-            "Show inspector".into()
+        let label = if collapsed {
+            "Show inspector"
         } else {
-            "Hide inspector".into()
+            "Hide inspector"
         };
         let toggle = {
             let run = run.clone();
-            let mut b = Button::icon("inspector-toggle", Icon::Chevron, label.clone())
-                .track_focus(&self.toggle_focus)
-                .tooltip(label)
-                .on_click(move |_, window, cx| {
-                    run(
-                        Command::Run(vile_app_core::registry::CommandId::ToggleInspector),
-                        window,
-                        cx,
-                    )
-                });
-            b = b.aria_label(if collapsed {
-                "Show inspector"
-            } else {
-                "Hide inspector"
-            });
+            let shell = self.shell.clone();
             div()
-                .id("inspector-toggle-wrap")
+                .id("inspector-toggle")
                 .debug_selector(|| "inspector-toggle".into())
+                .role(Role::Button)
+                .aria_label(label)
                 .aria_expanded(!collapsed)
+                .track_focus(&self.toggle_focus)
+                .tooltip(Tooltip::text(label))
+                .size(px(23.))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .border_1()
+                .border_color(gpui::transparent_black())
+                .rounded(m.radius_control)
+                .hover(|s| s.bg(c.control_hover))
+                .focus_visible(|s| s.border_color(c.focus_ring))
+                .cursor_pointer()
                 .opacity(0.7)
-                .child(b)
+                .child(
+                    svg()
+                        .path(Icon::Chevron.path())
+                        .text_color(c.text)
+                        .size(px(14.))
+                        .when(collapsed, |icon| {
+                            icon.with_transformation(Transformation::rotate(radians(
+                                std::f32::consts::PI,
+                            )))
+                        }),
+                )
+                .on_click(move |_, window, cx| {
+                    cx.stop_propagation();
+                    if feature {
+                        shell
+                            .update(cx, |shell, cx| {
+                                shell.state.update(cx, |state, _| {
+                                    let collapsed = &mut state.model.settings.inspector_collapsed;
+                                    *collapsed = !*collapsed;
+                                });
+                                shell.after(vec![Effect::SaveSettings], window, cx);
+                            })
+                            .ok();
+                    } else {
+                        run(
+                            Command::Run(vile_app_core::registry::CommandId::ToggleInspector),
+                            window,
+                            cx,
+                        );
+                    }
+                })
         };
-        let heading = div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .justify_between()
-            .gap(m.space_3)
-            .min_h(px(22.))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(m.space_3)
-                    .child(
-                        div()
-                            .text_size(m.font_size_xs)
-                            .font_weight(gpui::FontWeight(550.))
-                            .text_color(c.text_muted)
-                            .child("KEY INSPECTOR"),
-                    )
-                    .when(collapsed && selected > 0, |d| {
-                        d.child(muted_small(&theme, format!("{selected} selected")))
-                    }),
-            )
-            .child(toggle);
+        let (heading, inline_toggle) = if feature && !collapsed {
+            (None, Some(toggle))
+        } else {
+            let row = div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(m.space_3)
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(m.space_3)
+                        .child(
+                            div()
+                                .text_size(m.font_size_xs)
+                                .font_weight(gpui::FontWeight(550.))
+                                .text_color(c.text_muted)
+                                .child("KEY INSPECTOR"),
+                        )
+                        .when(!feature && collapsed && selected > 0, |d| {
+                            d.child(muted_small(&theme, format!("{selected} selected")))
+                        }),
+                )
+                .child(toggle);
+            (Some(row), None)
+        };
 
         let mut card = div()
             .id("inspector-card")
@@ -857,10 +976,10 @@ impl Render for InspectorView {
             .flex_col()
             .flex_none()
             .max_h_full()
-            .child(measure(self.chrome.card.clone()))
+            .when(!feature, |d| d.child(measure(self.chrome.card.clone())))
             .bg(c.surface)
             .border_1()
-            .border_color(c.border_strong)
+            .border_color(if feature { c.border } else { c.border_strong })
             .text_size(m.font_size_md)
             .text_color(c.text);
         if collapsed {
@@ -868,22 +987,26 @@ impl Render for InspectorView {
                 .px(m.space_3)
                 .py(m.space_2)
                 .rounded(px(999.))
-                .child(heading);
+                .children(heading);
         } else {
             card = card
-                .w(px(width))
+                .when(feature, |d| d.w_full())
+                .when(!feature, |d| d.w(px(width)))
+                .rounded(px(if feature { 12. } else { 10. }));
+            let contents = div()
+                .id("inspector-contents")
+                .flex()
+                .flex_col()
+                .min_h_0()
                 .p(m.space_4)
-                .gap(m.space_4)
-                .rounded(px(10.))
+                .gap(px(14.))
                 .overflow_y_scroll()
-                .child(heading);
-            let keys = self.keys(cx);
-            let view_model = self.inspected(cx);
-            card = match view_model {
-                None => card.child(
+                .children(heading);
+            let contents = match self.inspected(cx) {
+                None => contents.children(inline_toggle).child(
                     div()
-                        .text_size(m.font_size_md)
-                        .line_height(px(20.))
+                        .text_size(px(13.))
+                        .line_height(px(18.2))
                         .text_color(c.text_muted)
                         .child(
                             "Select a key on the board to edit its tap action, modifiers and hold behavior.",
@@ -895,46 +1018,53 @@ impl Render for InspectorView {
                         .debug_selector(|| "inspector-heading".into())
                         .text_size(px(17.))
                         .font_weight(gpui::FontWeight(550.))
-                        .line_height(px(24.))
+                        .line_height(px(23.8))
+                        .min_w_0()
                         .max_w(px(235.))
                         .child(im.heading.clone());
                     let h2 = match im.heading_title.clone() {
                         Some(t) => h2.tooltip(Tooltip::text(t)).into_any_element(),
                         None => h2.into_any_element(),
                     };
-                    let mut col = div().flex().flex_col().gap(m.space_4).child(h2);
+                    let title = div()
+                        .flex()
+                        .items_start()
+                        .justify_between()
+                        .gap(m.space_2)
+                        .child(h2)
+                        .children(inline_toggle);
+                    let mut col = div().flex().flex_col().gap(m.space_4).child(title);
                     if let Some(slot) = &im.slot {
                         col = col.child(self.slot(slot, &theme, &run));
                     }
-                    for el in self.body(&im, &keys, &theme, window, cx) {
+                    for el in self.body(&im, &theme, window, cx) {
                         col = col.child(el);
                     }
-                    card.child(col)
+                    contents.child(col)
                 }
             };
+            card = card.child(contents);
         }
 
         let this = cx.entity().downgrade();
-        let card_h = f32::from(self.chrome.card.get().size.height);
-        let handle_h = if card_h > 0.0 { px(card_h) } else { px(120.) };
         let handle = (!collapsed).then(|| {
-            let max = side_max(viewport);
             let drag = this.clone();
             let reset = this.clone();
             let limit = this.clone();
             let commit = this.clone();
             div()
                 .absolute()
-                .top(px(INSET))
-                .h(handle_h)
-                .right(px(width + INSET - 4.))
+                .occlude()
+                .top(px(-1.))
+                .bottom(px(-1.))
+                .left(px(-5.))
                 .w(px(8.))
                 .debug_selector(|| "inspector-resize".into())
                 .child(
-                    ResizeHandle::new("inspector-resize", Axis::Vertical, "Resize editor panel")
-                        .quiet(true)
+                    ResizeHandle::new("inspector-resize", Axis::Vertical, "Resize inspector")
                         .on_drag(move |delta, window, cx| {
                             drag.update(cx, |v, cx| {
+                                let viewport = f32::from(window.viewport_size().width);
                                 let now = side_width(
                                     v.state.read(cx).model.settings.panel_side,
                                     viewport,
@@ -956,7 +1086,9 @@ impl Render for InspectorView {
                                 .update(cx, |v, cx| {
                                     let to = match which {
                                         ResizeLimit::Min => SIDE_MIN,
-                                        ResizeLimit::Max => max,
+                                        ResizeLimit::Max => {
+                                            side_max(f32::from(window.viewport_size().width))
+                                        }
                                     };
                                     v.set_side(to, window, cx)
                                 })
@@ -964,6 +1096,18 @@ impl Render for InspectorView {
                         }),
                 )
         });
+        let card = card.children(handle);
+
+        if feature {
+            return div()
+                .relative()
+                .size_full()
+                .flex()
+                .flex_col()
+                .items_end()
+                .child(card)
+                .into_any_element();
+        }
 
         let ribbon = self.chrome.ribbon.get();
         self.seen_ribbon.set(ribbon);
@@ -1007,7 +1151,6 @@ impl Render for InspectorView {
             .flex_col()
             .items_end()
             .child(card)
-            .children(handle)
             .into_any_element()
     }
 }

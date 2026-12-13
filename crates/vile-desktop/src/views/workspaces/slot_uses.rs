@@ -4,7 +4,7 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, InteractiveElement, IntoElement, ParentElement, Role, SharedString,
+    AnyElement, App, ElementId, InteractiveElement, IntoElement, ParentElement, Role,
     StatefulInteractiveElement, Styled, Window, div, px,
 };
 use vile_app_core::modes::ChangeJump;
@@ -28,20 +28,30 @@ pub struct UseChip {
     pub jump: Option<ChangeJump>,
 }
 
-fn field_label(field: &str) -> &str {
-    match field {
-        "trigger" | "key" | "keys" => "trigger",
-        "output" => "output",
-        "onTap" | "on_tap" => "tap",
-        "onHold" | "on_hold" => "hold",
-        "onDoubleTap" | "on_double_tap" => "double tap",
-        "onTapHold" | "on_tap_hold" => "tap & hold",
-        "replacement" => "replacement",
-        "alternate" | "altKeycode" | "alt_keycode" => "alternate",
-        "keycode" => "keycode",
-        "action" | "actions" => "action",
-        _ => field,
+fn field_label(field: &str) -> String {
+    if let Some(action) = field
+        .strip_prefix("action")
+        .filter(|s| !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit()))
+    {
+        return format!("Action {action}");
     }
+    let label = match field {
+        "trigger1" => "Trigger 1",
+        "trigger2" => "Trigger 2",
+        "trigger3" => "Trigger 3",
+        "trigger4" => "Trigger 4",
+        "output" => "Output",
+        "tap" => "Tap",
+        "hold" => "Hold",
+        "doubleTap" => "Double tap",
+        "tapHold" => "Tap and hold",
+        "trigger" => "Trigger",
+        "replacement" => "Replacement",
+        "key" => "Key",
+        "alternate" => "Alternate",
+        _ => field,
+    };
+    label.into()
 }
 
 fn title_case_first(s: &str) -> String {
@@ -52,23 +62,42 @@ fn title_case_first(s: &str) -> String {
     }
 }
 
-fn key_name<'a>(view: &'a ViewModel, key_id: &'a str) -> &'a str {
-    view.board
+fn key_name<'a>(view: &'a ViewModel, layer: usize, key_id: &'a str) -> &'a str {
+    if let Some(name) = view
+        .board
         .as_ref()
         .and_then(|b| b.keys.iter().find(|k| k.id == key_id))
         .and_then(|k| k.name.as_deref())
         .filter(|n| !n.is_empty())
-        .unwrap_or(key_id)
+    {
+        return name;
+    }
+    if layer != 0
+        && let Some(base) = view
+            .layers
+            .first()
+            .and_then(|cells| cells.iter().find(|cell| cell.id == key_id))
+        && !matches!(base.kind.as_str(), "no" | "trns" | "macro" | "tapDance")
+    {
+        return &base.label;
+    }
+    key_id
 }
 
 /// Builds the chip text, hover title, and jump target for one slot use.
 pub fn describe_use(view: &ViewModel, u: &SlotUseDto) -> UseChip {
     match &u.place {
         PlaceDto::Key { layer, key_id } => {
-            let name = key_name(view, key_id);
+            let name = key_name(view, *layer, key_id);
+            let layer_name = view
+                .names
+                .layers
+                .get(layer)
+                .filter(|name| !name.is_empty())
+                .map_or_else(String::new, |name| format!(" ({name})"));
             UseChip {
-                label: format!("L{layer} · {name}"),
-                title: format!("Key {name} on layer {layer}"),
+                label: format!("Layer {layer} · {name}"),
+                title: format!("Layer {layer}{layer_name}, key {key_id}. Show it"),
                 jump: Some(ChangeJump::Keys {
                     layer: *layer,
                     key_ids: vec![key_id.clone()],
@@ -81,15 +110,11 @@ pub fn describe_use(view: &ViewModel, u: &SlotUseDto) -> UseChip {
             clockwise,
         } => {
             let num = knob + 1;
-            let short = if *clockwise { "CW" } else { "CCW" };
-            let long = if *clockwise {
-                "clockwise"
-            } else {
-                "counterclockwise"
-            };
+            let direction = if *clockwise { "↻" } else { "↺" };
+            let label = format!("Layer {layer} · knob {num} {direction}");
             UseChip {
-                label: format!("L{layer} · Knob {num} {short}"),
-                title: format!("Knob {num} {long} on layer {layer}"),
+                title: format!("{label}. Show it"),
+                label,
                 jump: Some(ChangeJump::Layer { layer: *layer }),
             }
         }
@@ -102,10 +127,10 @@ pub fn describe_use(view: &ViewModel, u: &SlotUseDto) -> UseChip {
             let family = kind
                 .map(|k| title_case_first(nouns(k).0))
                 .unwrap_or_else(|| feature.clone());
-            let f_label = field_label(field);
+            let label = format!("{family} {index} · {}", field_label(field));
             UseChip {
-                label: format!("{family} {index} · {f_label}"),
-                title: format!("{family} {index}, {f_label}"),
+                title: format!("{label}. Show it"),
+                label,
                 jump: kind.map(|k| ChangeJump::Slot {
                     panel: panel_of(k),
                     index: *index,
@@ -119,16 +144,16 @@ pub fn describe_use(view: &ViewModel, u: &SlotUseDto) -> UseChip {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SlotUsesData {
     pub visible: Vec<UseChip>,
-    pub overflow: usize,
+    pub overflow: Option<UseChip>,
     pub total: usize,
 }
 
-/// Builds visible chips (up to [`USES_LIMIT`]) and overflow count for `kind[index]`.
+/// Builds visible chips and an overflow chip that opens the first hidden use.
 pub fn build_slot_uses(view: Option<&ViewModel>, kind: SlotKind, index: usize) -> SlotUsesData {
     let Some(view) = view else {
         return SlotUsesData {
             visible: Vec::new(),
-            overflow: 0,
+            overflow: None,
             total: 0,
         };
     };
@@ -139,7 +164,15 @@ pub fn build_slot_uses(view: Option<&ViewModel>, kind: SlotKind, index: usize) -
         .take(USES_LIMIT)
         .map(|u| describe_use(view, u))
         .collect();
-    let overflow = total.saturating_sub(USES_LIMIT);
+    let overflow = uses.get(USES_LIMIT).map(|u| {
+        let next = describe_use(view, u);
+        let hidden = total - USES_LIMIT;
+        UseChip {
+            label: format!("+{hidden}"),
+            title: format!("Show the next of the {hidden} more: {}", next.label),
+            jump: next.jump,
+        }
+    });
     SlotUsesData {
         visible,
         overflow,
@@ -161,17 +194,26 @@ pub fn render_slot_uses(
 
     if data.total == 0 {
         return div()
-            .id("slot-uses-empty")
-            .debug_selector(|| "slot-uses-empty".into())
-            .text_size(m.font_size_md)
-            .text_color(c.text_muted)
-            .child("Unused")
+            .flex()
+            .mt(m.space_2)
+            .child(
+                div()
+                    .id("slot-uses-empty")
+                    .debug_selector(|| "slot-uses-empty".into())
+                    .text_size(m.font_size_md)
+                    .text_color(c.text_muted)
+                    .tooltip(Tooltip::text(
+                        "No key, knob, combo, tap dance, override or macro plays this slot",
+                    ))
+                    .child("Unused"),
+            )
             .into_any_element();
     }
 
     let mut row = div()
         .id("slot-uses")
         .debug_selector(|| "slot-uses".into())
+        .mt(m.space_2)
         .flex()
         .flex_row()
         .flex_wrap()
@@ -184,54 +226,64 @@ pub fn render_slot_uses(
                 .child("Used by"),
         );
     for (ix, chip) in data.visible.into_iter().enumerate() {
-        let on_jump = on_jump.clone();
-        let jump = chip.jump.clone();
-        row = row.child(
-            div()
-                .id(("slot-use-chip", ix))
-                .debug_selector(move || format!("slot-use-chip-{ix}"))
-                .role(Role::Button)
-                .aria_label(chip.title.clone())
-                .flex()
-                .items_center()
-                .min_h(px(24.))
-                .px(m.space_2)
-                .rounded(px(6.))
-                .border_1()
-                .border_color(c.border)
-                .cursor_pointer()
-                .hover(|s| s.bg(c.control_hover).border_color(c.border_strong))
-                .tooltip(Tooltip::text(chip.title))
-                .text_size(m.font_size_md)
-                .text_color(c.text)
-                .child(chip.label)
-                .on_click(move |_, window, cx| {
-                    cx.stop_propagation();
-                    if let Some(target) = &jump {
-                        on_jump(target.clone(), window, cx);
-                    }
-                }),
-        );
+        row = row.child(render_use_chip(
+            ("slot-use-chip", ix).into(),
+            || format!("slot-use-chip-{ix}"),
+            chip,
+            on_jump.clone(),
+            cx,
+        ));
     }
-    if data.overflow > 0 {
-        let rest = data.overflow;
-        row = row.child(
-            div()
-                .id("slot-uses-overflow")
-                .debug_selector(|| "slot-uses-overflow".into())
-                .flex()
-                .items_center()
-                .min_h(px(24.))
-                .px(m.space_2)
-                .rounded(px(6.))
-                .border_1()
-                .border_color(c.border)
-                .bg(c.surface_sunken)
-                .text_size(m.font_size_md)
-                .text_color(c.text_muted)
-                .child(SharedString::from(format!("+{rest}"))),
-        );
+    if let Some(chip) = data.overflow {
+        row = row.child(render_use_chip(
+            "slot-uses-overflow".into(),
+            || "slot-uses-overflow".into(),
+            chip,
+            on_jump,
+            cx,
+        ));
     }
 
     row.into_any_element()
+}
+
+fn render_use_chip(
+    id: ElementId,
+    debug_selector: impl FnOnce() -> String,
+    chip: UseChip,
+    on_jump: JumpFn,
+    cx: &App,
+) -> AnyElement {
+    let theme = cx.theme();
+    let (c, m) = (&theme.colors, &theme.metrics);
+    let element = div()
+        .id(id)
+        .debug_selector(debug_selector)
+        .flex()
+        .items_center()
+        .min_h(m.control_height_sm)
+        .px(m.space_2)
+        .rounded(px(6.))
+        .border_1()
+        .border_color(c.border_strong)
+        .text_size(m.font_size_md)
+        .text_color(c.text)
+        .tooltip(Tooltip::text(chip.title.clone()))
+        .child(chip.label);
+    if let Some(target) = chip.jump {
+        return element
+            .role(Role::Button)
+            .aria_label(chip.title)
+            .focusable()
+            .tab_stop(true)
+            .cursor_pointer()
+            .hover(|s| s.bg(c.control_hover))
+            .focus_visible(|s| s.bg(c.control_hover).border_color(c.focus_ring))
+            .on_click(move |_, window, cx| {
+                cx.stop_propagation();
+                on_jump(target.clone(), window, cx);
+            })
+            .into_any_element();
+    }
+    element.into_any_element()
 }

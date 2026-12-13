@@ -27,12 +27,12 @@ use gpui::{
     AccessibleAction, AnyView, Bounds, Context, DispatchPhase, Entity, FocusHandle,
     InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, ParentElement, PinchEvent, Pixels, Render, Role, ScrollEvent, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window, canvas, div, prelude::*,
-    px,
+    StatefulInteractiveElement, Styled, Subscription, TextRun, WeakEntity, Window, canvas, div,
+    prelude::*, px,
 };
 use vile_app_core::app::{Command, KeyTarget, encoder_label, visible_encoder_paths};
 use vile_app_core::geometry::{
-    Box as VBox, Point, REVEAL_MARGIN, RevealRect, Size, clamp_center, clamp_scale,
+    Box as VBox, FitCap, Point, REVEAL_MARGIN, RevealRect, Size, clamp_center, clamp_scale,
     empty_matrix_cells, fit_scale, reveal_shift, rotate, view_box_for, zoom_at,
 };
 use vile_app_core::registry::{CommandId, KeyLike, shortcut_label};
@@ -52,6 +52,17 @@ use crate::startup::PLATFORM;
 use hit::{Gesture, U, painted_key};
 use paint::{Scene, ViewTransform};
 
+/// Horizontal inset shared by the board frame and the caption's positioning.
+pub(super) fn board_inset(viewport_w: Pixels) -> Pixels {
+    if viewport_w >= px(1500.) {
+        px(45.)
+    } else if viewport_w < px(900.) || viewport_w > px(1200.) {
+        px(24.)
+    } else {
+        px(16.)
+    }
+}
+
 /// The board view: pointer gesture, hover and the measured area.
 pub struct BoardView {
     state: Entity<AppState>,
@@ -61,6 +72,7 @@ pub struct BoardView {
     chrome: Rc<Chrome>,
     /// The board area as last laid out (window coordinates).
     area: Rc<Cell<Bounds<Pixels>>>,
+    fit_cap: FitCap,
     gesture: Option<Gesture>,
     drop: Option<String>,
     /// The painted key under the pointer.
@@ -100,6 +112,7 @@ impl BoardView {
             layer_bar,
             chrome,
             area: Rc::new(Cell::new(Bounds::default())),
+            fit_cap: paint::fit_cap(px(0.)),
             gesture: None,
             drop: None,
             hover: None,
@@ -142,7 +155,7 @@ impl BoardView {
             h: f64::from(f32::from(a.size.height)),
         };
         let content = paint::content(&self.keys(cx));
-        let fit_s = fit_scale(content, size, paint::FIT_CAP);
+        let fit_s = fit_scale(content, size, self.fit_cap);
         let zoom = self.state.read(cx).model.settings.board_zoom;
         let s = match zoom {
             BoardZoom::Fit => fit_s,
@@ -171,7 +184,7 @@ impl BoardView {
     pub fn view_transform(&self, cx: &gpui::App) -> ViewTransform {
         let f = self.frame(cx);
         if !f.live() {
-            return ViewTransform::fit(f.content, f.size);
+            return ViewTransform::fit(f.content, f.size, self.fit_cap);
         }
         ViewTransform::view_box(view_box_for(f.c, f.size, f.s), f.s)
     }
@@ -603,6 +616,8 @@ fn key_tooltip(text: SharedString) -> impl Fn(&mut Window, &mut gpui::App) -> An
 
 impl Render for BoardView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let viewport_w = window.viewport_size().width;
+        self.fit_cap = paint::fit_cap(viewport_w);
         let board_keys = self.keys(cx);
         let content = paint::content(&board_keys);
         if self.content != Some(content) {
@@ -797,45 +812,62 @@ impl Render for BoardView {
         };
         let c = cx.theme().colors.clone();
         let m = cx.theme().metrics.clone();
-        let viewport_w = window.viewport_size().width;
-        // In the compact layout, reserve the picker's wrapped rows above the caption.
-        let picker_clearance = if viewport_w > px(0.) && viewport_w < px(900.) {
+        // The reference viewport ends above the 24px board padding and 45px keyboard inset.
+        // Add room for the picker when its category bar wraps on small windows.
+        let picker_clearance = if viewport_w < px(900.) {
             self.chrome
                 .picker_bar
                 .get()
-                .map_or(px(0.), |bar| (bar.size.height - px(38.)).max(px(0.)))
+                .map_or(px(0.), |bar| (bar.size.height - px(44.)).max(px(0.)))
         } else {
             px(0.)
         };
         let combo_editing = self.state.read(cx).model.ui.combo_editing;
+        let badge_font = window.text_style().font();
         let overlay_pills: Vec<_> = overlays
             .iter()
             .map(|ov| {
                 let pt = view.to_px(Point { x: ov.cx, y: ov.cy });
-                let label = if ov.label.is_empty() {
-                    format!("Combo {}", ov.index)
-                } else {
-                    ov.label.replace('\n', " ")
+                let label: SharedString = ov
+                    .label
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ")
+                    .into();
+                let s = view.scale as f32;
+                let font_size = px(11. * s);
+                let run = TextRun {
+                    len: label.len(),
+                    font: badge_font.clone(),
+                    color: c.text,
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
                 };
+                let text_width = window
+                    .text_system()
+                    .shape_line(label.clone(), font_size, &[run], None)
+                    .width;
+                let width = (text_width + px(12. * s)).max(px(44. * s));
+                let height = px(22. * s);
                 let index = ov.index;
                 div()
                     .id(("combo-overlay", index))
                     .debug_selector(move || format!("combo-overlay-{index}"))
                     .absolute()
-                    .left(px(pt.x as f32))
-                    .top(px(pt.y as f32))
-                    .ml(px(-22.))
-                    .mt(px(-11.))
-                    .min_w(px(44.))
-                    .h(px(22.))
-                    .px(px(6.))
+                    .left(px(pt.x as f32) - width / 2.)
+                    .top(px(pt.y as f32) - height / 2.)
+                    .w(width)
+                    .h(height)
                     .flex()
                     .items_center()
                     .justify_center()
-                    .rounded(px(6.))
+                    .rounded(px(6. * s))
                     .bg(c.selection)
-                    .text_size(px(11.))
+                    .text_size(font_size)
+                    .line_height(px(14. * s))
                     .text_color(c.text)
+                    .whitespace_nowrap()
                     .child(label)
             })
             .collect();
@@ -913,7 +945,8 @@ impl Render for BoardView {
                 .flex()
                 .items_center()
                 .justify_center()
-                .size(px(20.))
+                .w(px(30.))
+                .h(px(20.))
                 .rounded(px(6.))
                 .text_color(c.text_muted)
                 .tooltip(Tooltip::text(tip))
@@ -938,12 +971,15 @@ impl Render for BoardView {
         let caption = div()
             .id("board-caption")
             .debug_selector(|| "board-caption".into())
+            .absolute()
+            .bottom(px(10.))
+            .left(px(28.) - board_inset(viewport_w))
+            .right(px(28.) - board_inset(viewport_w))
             .flex()
             .flex_row()
             .items_center()
             .justify_between()
             .gap(m.space_4)
-            .pt(m.space_2)
             .text_size(px(10.))
             .text_color(c.text_muted)
             .child(
@@ -960,9 +996,14 @@ impl Render for BoardView {
                     .child(legend_label),
             )
             .when(viewport_w > px(1000.), |d| {
-                d.child(div().ml_auto().child(format!(
-                    "Shift- or {toggle_key}-click to add or remove · Double-click to type a keycode"
-                )))
+                d.child(
+                    div()
+                        .ml_auto()
+                        .text_size(if viewport_w <= px(1200.) { px(9.) } else { px(10.) })
+                        .child(format!(
+                            "Shift- or {toggle_key}-click to add or remove · Double-click to type a keycode"
+                        )),
+                )
             })
             .child(
                 div()
@@ -1205,9 +1246,10 @@ impl Render for BoardView {
             }))
             .size_full()
             .min_w_0()
+            .relative()
             .flex()
             .flex_col()
-            .gap_3()
+            .pb(px(69.) + picker_clearance)
             .child(self.layer_bar.clone())
             .children(combo_banner)
             .child(
@@ -1216,7 +1258,6 @@ impl Render for BoardView {
                     .debug_selector(|| "board-canvas".into())
                     .relative()
                     .flex_1()
-                    .mb(picker_clearance)
                     .min_h(px(120.))
                     .when(self.hover.is_some(), |d| d.cursor_pointer())
                     .on_mouse_down(MouseButton::Left, cx.listener(Self::down))
