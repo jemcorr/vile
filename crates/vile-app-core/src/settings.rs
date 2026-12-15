@@ -106,10 +106,13 @@ pub struct Settings {
     /// Whether update checks run automatically in the background.
     #[serde(deserialize_with = "lenient")]
     pub auto_updates: bool,
+    /// Whether vim keys drive navigation and editing.
+    #[serde(deserialize_with = "lenient")]
+    pub vim_mode: bool,
 }
 
 impl Default for Settings {
-    /// System theme, keyboard view, fit zoom, 280 side width, inspector open, auto updates off.
+    /// System theme, keyboard view, fit zoom, 280 side width, inspector open, auto updates off, vim mode off.
     fn default() -> Self {
         Settings {
             theme: ThemeMode::System,
@@ -118,6 +121,7 @@ impl Default for Settings {
             panel_side: DEFAULT_PANEL_SIDE,
             inspector_collapsed: false,
             auto_updates: false,
+            vim_mode: false,
         }
     }
 }

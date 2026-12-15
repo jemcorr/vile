@@ -122,6 +122,7 @@ fn round_trip_save_and_load() {
         panel_side: 300.0,
         inspector_collapsed: true,
         auto_updates: true,
+        vim_mode: false,
     };
     save(&path, &settings).expect("save");
     assert_eq!(load(&path), settings);
@@ -131,6 +132,25 @@ fn round_trip_save_and_load() {
     assert!(text.contains("\"inspectorCollapsed\""));
     assert!(text.contains("\"autoUpdates\""));
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn vim_mode_defaults_false_and_round_trips() {
+    assert!(!Settings::default().vim_mode);
+
+    let enabled: Settings = serde_json::from_str(r#"{"vimMode": true}"#).expect("deserialize");
+    assert!(enabled.vim_mode);
+
+    let invalid: Settings = serde_json::from_str(r#"{"vimMode": "yes"}"#).expect("deserialize");
+    assert!(!invalid.vim_mode);
+
+    let saved = Settings {
+        vim_mode: true,
+        ..Settings::default()
+    };
+    let text = serde_json::to_string(&saved).expect("serialize");
+    let loaded: Settings = serde_json::from_str(&text).expect("deserialize");
+    assert_eq!(loaded, saved);
 }
 
 #[test]

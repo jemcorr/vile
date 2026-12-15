@@ -830,6 +830,7 @@ impl AppModel {
             CommandId::ThemeSystem => self.settings.theme == ThemeMode::System,
             CommandId::ThemeLight => self.settings.theme == ThemeMode::Light,
             CommandId::ThemeDark => self.settings.theme == ThemeMode::Dark,
+            CommandId::ToggleVimMode => self.settings.vim_mode,
             _ => false,
         }
     }

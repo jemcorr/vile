@@ -760,6 +760,21 @@ fn inspector_collapse_is_remembered() {
     assert!(fx.contains(&Effect::SaveSettings));
 }
 
+#[test]
+fn vim_mode_toggle_is_remembered() {
+    let mut m = corne();
+    assert!(!m.settings.vim_mode);
+    assert!(!m.menu_checked(CommandId::ToggleVimMode));
+    let fx = m.dispatch(Command::Run(CommandId::ToggleVimMode));
+    assert!(m.settings.vim_mode);
+    assert!(fx.contains(&Effect::SaveSettings));
+    assert!(m.menu_checked(CommandId::ToggleVimMode));
+    let fx = m.dispatch(Command::Run(CommandId::ToggleVimMode));
+    assert!(!m.settings.vim_mode);
+    assert!(fx.contains(&Effect::SaveSettings));
+    assert!(!m.menu_checked(CommandId::ToggleVimMode));
+}
+
 /// vitest: App.test.ts "desktop editing workflow > uses a base patch when the inspector base slot is active"
 #[test]
 fn picker_patches_the_base_when_the_base_slot_is_active() {

@@ -248,6 +248,7 @@ pub fn menu_bar(platform: Platform) -> Vec<MenuSpec> {
                 check(C::ThemeDark, "Theme: Dark"),
                 SEP,
                 cmd(C::ToggleInspector, "Show or Hide Inspector"),
+                check(C::ToggleVimMode, "Vim Keys"),
                 SEP,
                 cmd(C::ZoomIn, "Zoom In"),
                 cmd(C::ZoomOut, "Zoom Out"),
@@ -311,7 +312,12 @@ pub fn always_enabled(command: MenuCommand) -> bool {
         MenuCommand::Quit | MenuCommand::CloseWindow => true,
         MenuCommand::Command(c) => matches!(
             c,
-            C::CheckUpdates | C::Shortcuts | C::ThemeSystem | C::ThemeLight | C::ThemeDark
+            C::CheckUpdates
+                | C::Shortcuts
+                | C::ThemeSystem
+                | C::ThemeLight
+                | C::ThemeDark
+                | C::ToggleVimMode
         ),
     }
 }
@@ -323,7 +329,7 @@ pub fn open_during_dialogs(command: MenuCommand) -> bool {
         MenuCommand::Quit | MenuCommand::CloseWindow => true,
         MenuCommand::Command(c) => matches!(
             c,
-            C::CheckUpdates | C::ThemeSystem | C::ThemeLight | C::ThemeDark
+            C::CheckUpdates | C::ThemeSystem | C::ThemeLight | C::ThemeDark | C::ToggleVimMode
         ),
     }
 }

@@ -411,6 +411,7 @@ mod tests {
         CommandId::ThemeLight,
         CommandId::ThemeDark,
         CommandId::ToggleInspector,
+        CommandId::ToggleVimMode,
         CommandId::GoToLayer,
     ];
 

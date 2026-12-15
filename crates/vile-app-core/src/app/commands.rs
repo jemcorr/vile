@@ -96,6 +96,10 @@ impl AppModel {
                 self.settings.inspector_collapsed = !self.settings.inspector_collapsed;
                 out.push(Effect::SaveSettings);
             }
+            ToggleVimMode => {
+                self.settings.vim_mode = !self.settings.vim_mode;
+                out.push(Effect::SaveSettings);
+            }
             GoToLayer => {
                 let count = self.view.as_ref().map_or(0, |v| v.layer_count);
                 if let Some(layer) = arg.filter(|l| *l < count) {

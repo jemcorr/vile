@@ -109,6 +109,7 @@ command_ids! {
     GoToLayer => "goToLayer",
     TransparentKeys => "transparentKeys",
     SwapKeys => "swapKeys",
+    ToggleVimMode => "toggleVimMode",
 }
 
 /// Whether a `navigator.platform` string names an Apple platform.
@@ -1115,6 +1116,11 @@ pub static COMMANDS: &[PaletteCommand] = &[
         arg: CommandArg::None,
     },
     PaletteCommand {
+        id: CommandId::ToggleVimMode,
+        title: "View: vim keys",
+        arg: CommandArg::None,
+    },
+    PaletteCommand {
         id: CommandId::GoToLayer,
         title: "Layer: go to…",
         arg: CommandArg::Layer,
@@ -1205,6 +1211,7 @@ pub fn command_reason(
             | ThemeLight
             | ThemeDark
             | Shortcuts
+            | ToggleVimMode
     ) {
         return "";
     }
