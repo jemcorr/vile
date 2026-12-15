@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted.
+Accepted. Key-normalization helper superseded by ADR 0005.
 
 ## Date
 
