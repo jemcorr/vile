@@ -1,5 +1,14 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+
+- Vim keys (View › Vim Keys, or the palette): `h j k l`, `gg`/`G`, `v`,
+  `gt`/`gT`, `⌃w w`, `⌃d`/`⌃u`, `x`, `dd`, `yy`, `p`, `u`/`⌃r`, `i`, `c`,
+  `:`, `/` and `?`. Off by default; text fields keep typing normally.
+- Home and End jump to the first and last key on the board.
+
 ## [0.9.0] - 2026-12-13
 
 ### Changed
