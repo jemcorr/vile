@@ -6256,7 +6256,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "vile-app-core"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -6270,7 +6270,7 @@ dependencies = [
 
 [[package]]
 name = "vile-apply"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -6283,7 +6283,7 @@ dependencies = [
 
 [[package]]
 name = "vile-cli"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "anyhow",
  "assert_cmd",
@@ -6299,7 +6299,7 @@ dependencies = [
 
 [[package]]
 name = "vile-core"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -6310,7 +6310,7 @@ dependencies = [
 
 [[package]]
 name = "vile-desktop"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -6343,7 +6343,7 @@ dependencies = [
 
 [[package]]
 name = "vile-device"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "hidapi",
  "serde",
@@ -6356,7 +6356,7 @@ dependencies = [
 
 [[package]]
 name = "vile-export"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "resvg 0.51.0",
  "svg2pdf",
@@ -6370,7 +6370,7 @@ dependencies = [
 
 [[package]]
 name = "vile-fw"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "cc",
  "libloading 0.7.4",
@@ -6385,7 +6385,7 @@ dependencies = [
 
 [[package]]
 name = "vile-plan"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -6397,7 +6397,7 @@ dependencies = [
 
 [[package]]
 name = "vile-session"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -6409,7 +6409,7 @@ dependencies = [
 
 [[package]]
 name = "vile-sim"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -6420,7 +6420,7 @@ dependencies = [
 
 [[package]]
 name = "vile-ui"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "futures",
  "gpui",
