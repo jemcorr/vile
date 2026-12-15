@@ -6,13 +6,13 @@ use std::path::PathBuf;
 use gpui::{Entity, TestAppContext, VisualTestContext, px, size};
 use vile_app_core::app::{AppModel, Command};
 use vile_app_core::registry::{
-    CommandId, KEY_HINTS, SHORTCUTS, find_shortcut, format_combo, platform_of,
+    CommandId, KEY_HINTS, Platform, SHORTCUTS, find_shortcut, format_combo, platform_of,
 };
 use vile_app_core::settings::Settings;
 use vile_desktop::menus;
 use vile_desktop::startup::PLATFORM;
 use vile_desktop::views::Shell;
-use vile_desktop::views::shortcuts_sheet::{Group, MAC_NOTE};
+use vile_desktop::views::shortcuts_sheet::{Group, MAC_NOTE, groups as sheet_groups, rows};
 use vile_session::Session;
 
 const SHORTCUTS_KEY: &str = if cfg!(target_os = "macos") {
@@ -209,6 +209,17 @@ fn the_sheet_keeps_its_24px_right_inset_on_narrow_windows(cx: &mut TestAppContex
     assert_eq!(panel.right(), px(616.));
     assert_eq!(panel.size.width, px(560.));
     assert!(panel.bottom() <= px(516.));
+}
+
+/// The vim group is listed last, and only while vim mode is on.
+#[test]
+fn vim_rows_are_grouped_last_and_only_when_on() {
+    let on = sheet_groups(&rows(Platform::Mac, true), "");
+    let last = on.last().expect("a last group");
+    assert_eq!(last.heading, "Vim");
+    assert!(last.rows.iter().any(|r| r.label == "Move"));
+    let off = sheet_groups(&rows(Platform::Mac, false), "");
+    assert!(!off.iter().any(|g| g.heading == "Vim"));
 }
 
 /// The note about Tab and Keyboard navigation shows on macOS only.

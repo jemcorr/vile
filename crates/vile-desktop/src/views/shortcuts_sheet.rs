@@ -12,7 +12,9 @@ use gpui::{
     WeakEntity, Window, div, prelude::*, px,
 };
 use vile_app_core::app::Command;
-use vile_app_core::registry::{KEY_HINTS, Platform, SHORTCUTS, Scope, format_combo, platform_of};
+use vile_app_core::registry::{
+    KEY_HINTS, Platform, SHORTCUTS, Scope, VIM_HINTS, format_combo, platform_of,
+};
 use vile_ui::controls::{Button, ButtonVariant};
 use vile_ui::overlay::{OverlayId, OverlaySpec, OverlayStack, TOP_RIGHT_RIGHT};
 use vile_ui::text_input::{TextInput, TextInputEvent};
@@ -26,13 +28,14 @@ use crate::startup::PLATFORM;
 const WIDTH: f32 = 560.0;
 
 /// The group headings, in order.
-pub const GROUPS: [(Scope, &str); 6] = [
+pub const GROUPS: [(Scope, &str); 7] = [
     (Scope::Global, "Everywhere"),
     (Scope::Board, "Board"),
     (Scope::Ribbon, "Layer tabs"),
     (Scope::Slots, "Slot lists"),
     (Scope::Picker, "Keycode picker"),
     (Scope::Dialog, "Dialogs"),
+    (Scope::Vim, "Vim"),
 ];
 
 /// The note shown on macOS only.
@@ -58,8 +61,9 @@ pub struct Group {
     pub rows: Vec<Row>,
 }
 
-/// Every row for `platform`: registry shortcuts first, then the documented keys.
-pub fn rows(platform: Platform) -> Vec<Row> {
+/// Every row for `platform`: registry shortcuts first, then the documented keys. The vim keys
+/// follow only when vim mode is on.
+pub fn rows(platform: Platform, vim: bool) -> Vec<Row> {
     let mac = platform == Platform::Mac;
     let shortcuts = SHORTCUTS.iter().map(|s| Row {
         scope: s.scope,
@@ -75,7 +79,12 @@ pub fn rows(platform: Platform) -> Vec<Row> {
         label: h.label.to_string(),
         keys: vec![(if mac { h.keys.mac } else { h.keys.other }).to_string()],
     });
-    shortcuts.chain(hints).collect()
+    let vim_hints = VIM_HINTS.iter().filter(|_| vim).map(|h| Row {
+        scope: h.scope,
+        label: h.label.to_string(),
+        keys: vec![(if mac { h.keys.mac } else { h.keys.other }).to_string()],
+    });
+    shortcuts.chain(hints).chain(vim_hints).collect()
 }
 
 /// The groups of `rows` that match `query` (label or key text, case-insensitive, trimmed).
@@ -112,8 +121,13 @@ pub struct ShortcutsSheet {
 }
 
 impl ShortcutsSheet {
-    /// A sheet for the current platform.
-    pub fn new(shell: WeakEntity<Shell>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    /// A sheet for the current platform. `vim` lists the vim keys too.
+    pub fn new(
+        shell: WeakEntity<Shell>,
+        vim: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let input = cx.new(|cx| TextInput::new("Filter", cx).label("Filter shortcuts"));
         let sub = cx.subscribe_in(&input, window, |this, _, e: &TextInputEvent, _, cx| {
             if let TextInputEvent::Changed(text) = e {
@@ -126,7 +140,7 @@ impl ShortcutsSheet {
             shell,
             input,
             platform,
-            rows: rows(platform),
+            rows: rows(platform, vim),
             query: String::new(),
             _sub: sub,
         }
@@ -327,9 +341,10 @@ impl ShortcutsOverlay {
         if showing && !is_open {
             self.open = None;
             let shell = cx.entity().downgrade();
+            let vim = state.read(cx).model.settings.vim_mode;
             let sheet = {
                 let shell = shell.clone();
-                cx.new(|cx| ShortcutsSheet::new(shell, window, cx))
+                cx.new(|cx| ShortcutsSheet::new(shell, vim, window, cx))
             };
             let content = {
                 let sheet = sheet.clone();

@@ -201,6 +201,8 @@ pub enum Scope {
     Picker,
     /// Dialogs.
     Dialog,
+    /// Vim keys (only when vim mode is on).
+    Vim,
 }
 
 impl Scope {
@@ -213,6 +215,7 @@ impl Scope {
             Scope::Ribbon => "ribbon",
             Scope::Picker => "picker",
             Scope::Dialog => "dialog",
+            Scope::Vim => "vim",
         }
     }
 }
@@ -664,6 +667,31 @@ pub static KEY_HINTS: &[KeyHint] = &[
         "Arrows, Home, End",
         "Arrows, Home, End",
     ),
+];
+
+/// Vim mode keys, listed in the shortcuts sheet while vim mode is on.
+pub static VIM_HINTS: &[KeyHint] = &[
+    hint(Scope::Vim, "Move", "h j k l", "h j k l"),
+    hint(Scope::Vim, "First or last", "gg  G", "gg  G"),
+    hint(Scope::Vim, "Visual selection", "v", "v"),
+    hint(Scope::Vim, "Next or previous layer", "gt  gT", "gt  gT"),
+    hint(
+        Scope::Vim,
+        "Next or previous area",
+        "⌃w w  ⌃w W",
+        "Ctrl+W W  Ctrl+W Shift+W",
+    ),
+    hint(Scope::Vim, "Page down or up", "⌃d  ⌃u", "Ctrl+D  Ctrl+U"),
+    hint(Scope::Vim, "Clear", "x", "x"),
+    hint(Scope::Vim, "Cut", "dd", "dd"),
+    hint(Scope::Vim, "Copy", "yy", "yy"),
+    hint(Scope::Vim, "Paste", "p", "p"),
+    hint(Scope::Vim, "Undo or redo", "u  ⌃r", "u  Ctrl+R"),
+    hint(Scope::Vim, "Type keycode", "i", "i"),
+    hint(Scope::Vim, "Open the picker", "c", "c"),
+    hint(Scope::Vim, "Command palette", ":", ":"),
+    hint(Scope::Vim, "Find keycode", "/", "/"),
+    hint(Scope::Vim, "This sheet", "?", "?"),
 ];
 
 /// The Tauri accelerator for a command's first mac combo, or `None` when it has none.

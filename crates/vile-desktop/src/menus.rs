@@ -80,6 +80,7 @@ pub fn context_name(scope: Scope) -> Option<&'static str> {
         Scope::Ribbon => Some("Ribbon"),
         Scope::Picker => Some("Picker"),
         Scope::Dialog => Some("Dialog"),
+        Scope::Vim => Some("Vim"),
     }
 }
 
