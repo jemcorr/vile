@@ -411,6 +411,31 @@ fn moves_with_arrows() {
     );
 }
 
+#[test]
+fn home_and_end_jump_to_board_edges() {
+    assert_eq!(
+        mac_action(&key("Home")),
+        Some(Action::Edge {
+            last: false,
+            extend: false
+        })
+    );
+    assert_eq!(
+        mac_action(&key("End")),
+        Some(Action::Edge {
+            last: true,
+            extend: false
+        })
+    );
+    assert_eq!(
+        mac_action(&shift(key("End"))),
+        Some(Action::Edge {
+            last: true,
+            extend: true
+        })
+    );
+}
+
 /// vitest: lib/keymap.test.ts "actionFor in normal mode > switches layers with digits"
 #[test]
 fn layers_with_digits() {

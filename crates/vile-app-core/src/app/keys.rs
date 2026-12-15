@@ -139,14 +139,22 @@ impl AppModel {
             Action::ZoomIn => ZoomIn,
             Action::ZoomOut => ZoomOut,
             Action::ZoomFit => ZoomFit,
-            Action::Move { dir, extend } => {
+            Action::Move { .. } | Action::Edge { .. } => {
                 let keys = self.board_keys();
                 let previous = self.ui.cursor.clone();
-                self.ui.cursor = if previous.is_empty() {
-                    keys.first().map(|k| k.id.clone()).unwrap_or_default()
-                } else {
-                    neighbor(&keys, &previous, dir)
+                let first = || keys.first().map(|k| k.id.clone()).unwrap_or_default();
+                let (new_cursor, extend) = match action {
+                    Action::Move { dir, extend } if !previous.is_empty() => {
+                        (neighbor(&keys, &previous, dir), extend)
+                    }
+                    Action::Edge { last: true, extend } => (
+                        keys.last().map(|k| k.id.clone()).unwrap_or_default(),
+                        extend,
+                    ),
+                    Action::Move { extend, .. } | Action::Edge { extend, .. } => (first(), extend),
+                    _ => return,
                 };
+                self.ui.cursor = new_cursor;
                 self.ui.reveal_tick += 1;
                 let cursor = self.ui.cursor.clone();
                 if extend && !cursor.is_empty() {

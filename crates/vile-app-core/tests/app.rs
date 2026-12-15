@@ -845,6 +845,33 @@ fn shift_arrows_extend_from_the_anchor_and_plain_arrows_reset() {
     assert_eq!(m.ui.selection, vec![a]);
 }
 
+#[test]
+fn home_and_end_jump_across_the_board() {
+    let mut m = corne();
+    let keys = m.view().unwrap().board.as_ref().unwrap().keys.clone();
+    let first = keys[0].id.clone();
+    let last = keys.last().unwrap().id.clone();
+    let middle = keys[keys.len() / 2].id.clone();
+    click(&mut m, &middle, false);
+    press(&mut m, key("Home"));
+    assert_eq!(m.ui.cursor, first);
+    assert_eq!(m.ui.selection, vec![first.clone()]);
+    press(&mut m, key("End"));
+    assert_eq!(m.ui.cursor, last);
+    assert_eq!(m.ui.selection, vec![last.clone()]);
+    click(&mut m, &first, false);
+    let shift = |name: &str| vile_app_core::registry::KeyLike {
+        shift_key: true,
+        ..key(name)
+    };
+    press(&mut m, shift("End"));
+    assert_eq!(m.ui.cursor, last);
+    assert_eq!(m.ui.anchor, Some(first.clone()));
+    assert!(m.ui.selection.len() > 1);
+    assert!(m.ui.selection.contains(&first));
+    assert!(m.ui.selection.contains(&last));
+}
+
 /// vitest: App.test.ts "desktop editing workflow > edits combo triggers by code without changing its output"
 #[test]
 fn clicking_a_key_while_editing_a_combo_sets_a_trigger() {

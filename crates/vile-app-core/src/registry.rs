@@ -767,6 +767,13 @@ pub enum Action {
         /// True when Shift extends the selection.
         extend: bool,
     },
+    /// Jump to the first or last key; `extend` grows the selection.
+    Edge {
+        /// True for the last key.
+        last: bool,
+        /// True when Shift extends the selection.
+        extend: bool,
+    },
     /// Choose a layer.
     Layer(u32),
     /// Clear selection or close.
@@ -854,6 +861,21 @@ pub fn action_for(mode: Mode, e: &KeyLike, platform: &str) -> Option<Action> {
             dir,
             extend: e.shift_key,
         });
+    }
+    match e.key.as_str() {
+        "Home" => {
+            return Some(Action::Edge {
+                last: false,
+                extend: e.shift_key,
+            });
+        }
+        "End" => {
+            return Some(Action::Edge {
+                last: true,
+                extend: e.shift_key,
+            });
+        }
+        _ => {}
     }
     match e.key.as_str() {
         "Delete" | "Backspace" => Some(Action::Clear),
