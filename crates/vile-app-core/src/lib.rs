@@ -18,3 +18,4 @@ pub mod slot_menu;
 pub mod slots;
 pub mod style;
 pub mod update;
+pub mod vim;

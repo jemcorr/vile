@@ -11,14 +11,15 @@ use std::time::Duration;
 
 use gpui::{
     AnyWindowHandle, Context, Entity, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Render, Role,
-    SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window, div, prelude::*,
-    px, relative,
+    Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement,
+    Pixels, Render, Role, SharedString, StatefulInteractiveElement, Styled, Subscription, Task,
+    Window, div, prelude::*, px, relative,
 };
 use vile_app_core::app::{AppModel, Command, Effect, KeyTarget, Timer};
 use vile_app_core::focus::RegionId;
 use vile_app_core::modes::{Mode, Panel};
 use vile_app_core::registry::{CommandId, format_shortcut};
+use vile_app_core::vim::{Vim, VimKey, VimOut};
 use vile_ui::controls::{Button, focus_ring};
 use vile_ui::focus::{RegionHost, Roving, RovingKey};
 use vile_ui::overlay::{OverlayId, OverlayStack};
@@ -149,6 +150,8 @@ pub struct Shell {
     pub shortcuts: shortcuts_sheet::ShortcutsOverlay,
     /// Quit (not just close) when the model's close completes.
     pub quitting: bool,
+    /// Vim mode prefix and visual state.
+    pub vim: Vim,
     /// Bounds shared by the layer bar, inspector and board.
     pub chrome: Rc<layer_bar::Chrome>,
     /// The keycode picker (bar and popup).
@@ -285,6 +288,7 @@ impl Shell {
             apply: apply_sheet::ApplyOverlay::default(),
             shortcuts: shortcuts_sheet::ShortcutsOverlay::default(),
             quitting: false,
+            vim: Vim::new(),
             chrome,
             board,
             inspector,
@@ -903,6 +907,82 @@ impl Render for Shell {
                 }
             })
             .on_action(cx.listener(Self::run_command))
+            .capture_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
+                if !this.model(cx).settings.vim_mode {
+                    this.vim.reset();
+                    return;
+                }
+                if this.model(cx).busy() || this.model(cx).writing() {
+                    return;
+                }
+                if window
+                    .context_stack()
+                    .iter()
+                    .any(|c| c.contains("TextInput"))
+                {
+                    return;
+                }
+                let m = e.keystroke.modifiers;
+                let k = VimKey {
+                    key: &e.keystroke.key,
+                    shift: m.shift,
+                    ctrl: m.control,
+                    alt: m.alt,
+                    cmd: m.platform || m.function,
+                };
+                match this.vim.feed(&k) {
+                    VimOut::Pass => {}
+                    VimOut::Consumed => {
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
+                    VimOut::Keystroke { key, extend } => {
+                        cx.stop_propagation();
+                        let shift = extend
+                            && !matches!(
+                                this.model(cx).regions.current(),
+                                Some(
+                                    RegionId::Ribbon
+                                        | RegionId::Workspaces
+                                        | RegionId::Toolbar
+                                        | RegionId::Toast
+                                )
+                            );
+                        window.defer(cx, move |window, cx| {
+                            window.dispatch_keystroke(
+                                Keystroke {
+                                    modifiers: Modifiers {
+                                        shift,
+                                        ..Default::default()
+                                    },
+                                    key: key.into(),
+                                    key_char: None,
+                                },
+                                cx,
+                            );
+                        });
+                    }
+                    VimOut::Run(id) => {
+                        cx.stop_propagation();
+                        this.dispatch(Command::Run(id), window, cx);
+                    }
+                    VimOut::LayerStep(step) => {
+                        cx.stop_propagation();
+                        let Some(count) = this
+                            .model(cx)
+                            .view()
+                            .map(|v| v.layer_count)
+                            .filter(|&n| n > 0)
+                        else {
+                            return;
+                        };
+                        let n = count as isize;
+                        let to = (this.model(cx).ui.layer as isize + step as isize).rem_euclid(n)
+                            as usize;
+                        this.dispatch(Command::RunArg(CommandId::GoToLayer, to), window, cx);
+                    }
+                }
+            }))
             .on_action(|_: &menus::About, window, cx| menus::show_about(window, cx))
             .on_action(cx.listener(|this, _: &menus::CloseWindow, window, cx| {
                 if crate::apply::quit_or_restart_allowed(cx) {
