@@ -250,3 +250,50 @@ fn vim_off_x_leaves_the_key_code_unchanged(cx: &mut TestAppContext) {
     vcx.run_until_parked();
     assert_eq!(wire(&shell, vcx, &id), before);
 }
+
+fn badge(cx: &mut VisualTestContext) -> bool {
+    cx.debug_bounds("vim-badge").is_some()
+}
+
+fn picker_open(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> bool {
+    shell.read_with(cx, |s, cx| s.picker.read(cx).is_open())
+}
+
+#[gpui::test]
+fn vim_visual_shows_a_badge_until_escape(cx: &mut TestAppContext) {
+    let (_shell, vcx) = mount(cx, vim_corne_model("badge-visual"));
+    vcx.simulate_keystrokes("v");
+    vcx.run_until_parked();
+    assert!(badge(vcx));
+    vcx.simulate_keystrokes("escape");
+    vcx.run_until_parked();
+    assert!(!badge(vcx));
+}
+
+#[gpui::test]
+fn vim_prefix_shows_a_badge_until_escape(cx: &mut TestAppContext) {
+    let (_shell, vcx) = mount(cx, vim_corne_model("badge-prefix"));
+    vcx.simulate_keystrokes("g");
+    vcx.run_until_parked();
+    assert!(badge(vcx));
+    vcx.simulate_keystrokes("escape");
+    vcx.run_until_parked();
+    assert!(!badge(vcx));
+}
+
+#[gpui::test]
+fn vim_off_shows_no_badge(cx: &mut TestAppContext) {
+    let (_shell, vcx) = mount(cx, corne_model("badge-off"));
+    vcx.simulate_keystrokes("v");
+    vcx.run_until_parked();
+    assert!(!badge(vcx));
+}
+
+#[gpui::test]
+fn vim_c_opens_the_picker(cx: &mut TestAppContext) {
+    let (shell, vcx) = mount(cx, vim_corne_model("c-picker"));
+    assert!(!picker_open(&shell, vcx));
+    vcx.simulate_keystrokes("c");
+    vcx.run_until_parked();
+    assert!(picker_open(&shell, vcx));
+}

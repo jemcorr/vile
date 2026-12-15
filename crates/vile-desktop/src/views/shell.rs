@@ -745,9 +745,16 @@ impl Render for Shell {
             )
         };
         let viewport_w = f32::from(window.viewport_size().width);
+        let vim_badge: Option<SharedString> = if !state.read(cx).model.settings.vim_mode {
+            None
+        } else if self.vim.visual() {
+            Some("VISUAL".into())
+        } else {
+            self.vim.pending().map(|p| format!("{p}…").into())
+        };
         let toolbar = div()
             .track_focus(&self.toolbar_focus)
-            .child(toolbar::render(&state, viewport_w, cx));
+            .child(toolbar::render(&state, viewport_w, vim_badge, cx));
         let main = if !has_board {
             self.empty_state(cx).into_any_element()
         } else {
@@ -930,11 +937,15 @@ impl Render for Shell {
                     alt: m.alt,
                     cmd: m.platform || m.function,
                 };
-                match this.vim.feed(&k) {
+                let before = this.vim.clone();
+                let out = this.vim.feed(&k);
+                if this.vim != before {
+                    cx.notify();
+                }
+                match out {
                     VimOut::Pass => {}
                     VimOut::Consumed => {
                         cx.stop_propagation();
-                        cx.notify();
                     }
                     VimOut::Keystroke { key, extend } => {
                         cx.stop_propagation();
@@ -972,6 +983,10 @@ impl Render for Shell {
                     VimOut::Run(id) => {
                         cx.stop_propagation();
                         this.dispatch(Command::Run(id), window, cx);
+                    }
+                    VimOut::OpenPicker => {
+                        cx.stop_propagation();
+                        this.picker.update(cx, |p, cx| p.open_basic(window, cx));
                     }
                     VimOut::LayerStep(step) => {
                         cx.stop_propagation();

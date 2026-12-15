@@ -4,7 +4,7 @@
 //! shows. The texts are copied from `App.svelte`.
 
 use gpui::{
-    Context, Entity, InteractiveElement, IntoElement, ParentElement, Role,
+    Context, Entity, InteractiveElement, IntoElement, ParentElement, Role, SharedString,
     StatefulInteractiveElement, Styled, div, prelude::*, px,
 };
 use vile_app_core::app::{AppModel, Command};
@@ -204,10 +204,11 @@ fn run(
     }
 }
 
-/// The toolbar element.
+/// The toolbar element. `vim_badge` is shown as a pill left of the changes count.
 pub fn render(
     app: &Entity<AppState>,
     viewport_w: f32,
+    vim_badge: Option<SharedString>,
     cx: &mut Context<Shell>,
 ) -> impl IntoElement + use<> {
     let s = state(&app.read(cx).model);
@@ -478,6 +479,26 @@ pub fn render(
                     .tooltip(s.theme_label.clone())
                     .on_click(run(s.theme_next, cx)),
             ),
+        )
+    })
+    .when_some(vim_badge, |d, badge| {
+        let title = if badge == "VISUAL" {
+            "Vim visual mode: motions grow the selection. Esc leaves."
+        } else {
+            "Vim: waiting for the next key. Esc cancels."
+        };
+        d.child(
+            div()
+                .id("vim-badge")
+                .debug_selector(|| "vim-badge".into())
+                .flex_none()
+                .px(m.space_2)
+                .rounded(m.radius_control)
+                .bg(c.control)
+                .text_size(m.font_size_sm)
+                .text_color(c.text_muted)
+                .tooltip(Tooltip::text(title))
+                .child(badge),
         )
     })
     .child(

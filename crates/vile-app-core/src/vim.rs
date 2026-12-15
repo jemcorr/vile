@@ -42,6 +42,8 @@ pub enum VimOut {
     },
     /// Swallow the key and run this registry command.
     Run(crate::registry::CommandId),
+    /// Swallow the key and open the keycode picker.
+    OpenPicker,
     /// Swallow the key and move this many layers (wrapping).
     LayerStep(i8),
 }
@@ -159,6 +161,18 @@ impl Vim {
             if key == "r" && !shift {
                 return sc("z", true, true);
             }
+            if key == "d" && !shift {
+                return VimOut::Keystroke {
+                    key: "pagedown",
+                    extend: false,
+                };
+            }
+            if key == "u" && !shift {
+                return VimOut::Keystroke {
+                    key: "pageup",
+                    extend: false,
+                };
+            }
             return VimOut::Pass;
         }
         match key {
@@ -216,6 +230,10 @@ impl Vim {
             "p" => sc("v", true, false),
             "u" if !shift => sc("z", true, false),
             "i" | "a" if !shift => sc("enter", false, false),
+            "c" if !shift => {
+                self.visual = false;
+                VimOut::OpenPicker
+            }
             ":" => sc("k", true, false),
             ";" if shift => sc("k", true, false),
             "/" if !shift => sc("f", true, false),

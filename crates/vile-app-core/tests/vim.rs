@@ -317,3 +317,35 @@ fn x_in_visual_clears_and_leaves_visual() {
     assert_eq!(v.feed(&key("x")), shortcut("delete", false, false));
     assert!(!v.visual());
 }
+
+#[test]
+fn ctrl_d_and_ctrl_u_page() {
+    let mut v = Vim::new();
+    assert_eq!(
+        v.feed(&ctrl("d")),
+        VimOut::Keystroke {
+            key: "pagedown",
+            extend: false
+        }
+    );
+    assert_eq!(
+        v.feed(&ctrl("u")),
+        VimOut::Keystroke {
+            key: "pageup",
+            extend: false
+        }
+    );
+    assert_eq!(v.feed(&ctrl_shift("d")), VimOut::Pass);
+    assert_eq!(v.feed(&ctrl_shift("u")), VimOut::Pass);
+}
+
+#[test]
+fn c_opens_the_picker_and_leaves_visual() {
+    let mut v = Vim::new();
+    assert_eq!(v.feed(&key("v")), VimOut::Consumed);
+    assert!(v.visual());
+    assert_eq!(v.feed(&key("c")), VimOut::OpenPicker);
+    assert!(!v.visual());
+    assert_eq!(v.feed(&shift("c")), VimOut::Pass);
+    assert_eq!(v.feed(&ctrl("c")), VimOut::Pass);
+}
