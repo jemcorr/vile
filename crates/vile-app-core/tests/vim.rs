@@ -133,9 +133,9 @@ fn g_moves_layers_and_unknown_clears_the_prefix() {
     assert_eq!(v.feed(&key("g")), VimOut::Consumed);
     assert_eq!(v.feed(&shift("t")), VimOut::LayerStep(-1));
     assert_eq!(v.feed(&key("g")), VimOut::Consumed);
-    assert_eq!(v.feed(&key("x")), VimOut::Consumed);
+    assert_eq!(v.feed(&key("z")), VimOut::Consumed);
     assert_eq!(v.pending(), None);
-    assert_eq!(v.feed(&key("x")), VimOut::Pass);
+    assert_eq!(v.feed(&key("z")), VimOut::Pass);
 }
 
 #[test]
@@ -150,9 +150,9 @@ fn ctrl_w_region_commands() {
     assert_eq!(v.feed(&ctrl("w")), VimOut::Consumed);
     assert_eq!(v.feed(&ctrl("w")), VimOut::Run(CommandId::NextRegion));
     assert_eq!(v.feed(&ctrl("w")), VimOut::Consumed);
-    assert_eq!(v.feed(&key("x")), VimOut::Consumed);
+    assert_eq!(v.feed(&key("z")), VimOut::Consumed);
     assert_eq!(v.pending(), None);
-    assert_eq!(v.feed(&key("x")), VimOut::Pass);
+    assert_eq!(v.feed(&key("z")), VimOut::Pass);
     assert_eq!(v.feed(&ctrl("x")), VimOut::Pass);
     assert_eq!(v.feed(&ctrl_shift("w")), VimOut::Pass);
 }
@@ -204,6 +204,100 @@ fn cmd_and_alt_pass_and_clear_the_prefix() {
     assert!(!v.visual());
 }
 
+fn shortcut(key: &'static str, primary: bool, shift: bool) -> VimOut {
+    VimOut::Shortcut {
+        key,
+        primary,
+        shift,
+    }
+}
+
+#[test]
+fn dd_cuts_and_yy_copies() {
+    let mut v = Vim::new();
+    assert_eq!(v.feed(&key("d")), VimOut::Consumed);
+    assert_eq!(v.pending(), Some("d"));
+    assert_eq!(v.feed(&key("d")), shortcut("x", true, false));
+    assert_eq!(v.pending(), None);
+    assert_eq!(v.feed(&key("y")), VimOut::Consumed);
+    assert_eq!(v.pending(), Some("y"));
+    assert_eq!(v.feed(&key("y")), shortcut("c", true, false));
+    assert_eq!(v.pending(), None);
+}
+
+#[test]
+fn d_and_y_in_visual_cut_copy_and_leave_visual() {
+    let mut v = Vim::new();
+    assert_eq!(v.feed(&key("v")), VimOut::Consumed);
+    assert!(v.visual());
+    assert_eq!(v.feed(&key("d")), shortcut("x", true, false));
+    assert!(!v.visual());
+    assert_eq!(v.feed(&key("v")), VimOut::Consumed);
+    assert!(v.visual());
+    assert_eq!(v.feed(&key("y")), shortcut("c", true, false));
+    assert!(!v.visual());
+}
+
+#[test]
+fn unknown_after_d_or_y_consumes_and_clears_the_prefix() {
+    let mut v = Vim::new();
+    assert_eq!(v.feed(&key("d")), VimOut::Consumed);
+    assert_eq!(v.feed(&key("x")), VimOut::Consumed);
+    assert_eq!(v.pending(), None);
+    assert_eq!(v.feed(&key("x")), shortcut("delete", false, false));
+    assert_eq!(v.feed(&key("d")), VimOut::Consumed);
+    assert_eq!(v.feed(&shift("d")), VimOut::Consumed);
+    assert_eq!(v.pending(), None);
+    assert_eq!(v.feed(&key("y")), VimOut::Consumed);
+    assert_eq!(v.feed(&key("p")), VimOut::Consumed);
+    assert_eq!(v.pending(), None);
+    assert_eq!(v.feed(&key("p")), shortcut("v", true, false));
+}
+
+#[test]
+fn escape_clears_d_and_y_prefixes() {
+    let mut v = Vim::new();
+    assert_eq!(v.feed(&key("d")), VimOut::Consumed);
+    assert_eq!(v.feed(&key("escape")), VimOut::Consumed);
+    assert_eq!(v.pending(), None);
+    assert_eq!(v.feed(&key("y")), VimOut::Consumed);
+    assert_eq!(v.feed(&key("escape")), VimOut::Consumed);
+    assert_eq!(v.pending(), None);
+}
+
+#[test]
+fn plain_verbs_dispatch_shortcuts() {
+    let mut v = Vim::new();
+    assert_eq!(v.feed(&key("x")), shortcut("delete", false, false));
+    assert_eq!(v.feed(&key("p")), shortcut("v", true, false));
+    assert_eq!(v.feed(&key("P")), shortcut("v", true, false));
+    assert_eq!(v.feed(&shift("p")), shortcut("v", true, false));
+    assert_eq!(v.feed(&key("u")), shortcut("z", true, false));
+    assert_eq!(v.feed(&key("i")), shortcut("enter", false, false));
+    assert_eq!(v.feed(&key("a")), shortcut("enter", false, false));
+}
+
+#[test]
+fn ctrl_r_redoes_and_other_ctrl_keys_pass() {
+    let mut v = Vim::new();
+    assert_eq!(v.feed(&ctrl("r")), shortcut("z", true, true));
+    assert_eq!(v.feed(&ctrl_shift("r")), VimOut::Pass);
+    assert_eq!(v.feed(&ctrl("x")), VimOut::Pass);
+}
+
+#[test]
+fn palette_find_shortcuts_and_shortcuts_sheet_verbs() {
+    let mut v = Vim::new();
+    assert_eq!(v.feed(&key(":")), shortcut("k", true, false));
+    assert_eq!(v.feed(&shift(":")), shortcut("k", true, false));
+    assert_eq!(v.feed(&key(";")), VimOut::Pass);
+    assert_eq!(v.feed(&shift(";")), shortcut("k", true, false));
+    assert_eq!(v.feed(&key("/")), shortcut("f", true, false));
+    assert_eq!(v.feed(&key("?")), shortcut("/", true, false));
+    assert_eq!(v.feed(&shift("?")), shortcut("/", true, false));
+    assert_eq!(v.feed(&shift("/")), shortcut("/", true, false));
+}
+
 #[test]
 fn reset_clears_prefix_and_visual() {
     let mut v = Vim::new();
@@ -214,4 +308,12 @@ fn reset_clears_prefix_and_visual() {
     v.reset();
     assert!(!v.visual());
     assert_eq!(v.pending(), None);
+}
+
+#[test]
+fn x_in_visual_clears_and_leaves_visual() {
+    let mut v = Vim::new();
+    assert_eq!(v.feed(&key("v")), VimOut::Consumed);
+    assert_eq!(v.feed(&key("x")), shortcut("delete", false, false));
+    assert!(!v.visual());
 }

@@ -948,19 +948,26 @@ impl Render for Shell {
                                         | RegionId::Toast
                                 )
                             );
-                        window.defer(cx, move |window, cx| {
-                            window.dispatch_keystroke(
-                                Keystroke {
-                                    modifiers: Modifiers {
-                                        shift,
-                                        ..Default::default()
-                                    },
-                                    key: key.into(),
-                                    key_char: None,
-                                },
-                                cx,
-                            );
-                        });
+                        let modifiers = Modifiers {
+                            shift,
+                            ..Default::default()
+                        };
+                        dispatch_later(window, cx, key, modifiers);
+                    }
+                    VimOut::Shortcut {
+                        key,
+                        primary,
+                        shift,
+                    } => {
+                        cx.stop_propagation();
+                        let mac = cfg!(target_os = "macos");
+                        let modifiers = Modifiers {
+                            platform: primary && mac,
+                            control: primary && !mac,
+                            shift,
+                            ..Default::default()
+                        };
+                        dispatch_later(window, cx, key, modifiers);
                     }
                     VimOut::Run(id) => {
                         cx.stop_propagation();
@@ -1171,4 +1178,24 @@ impl Render for Shell {
             })
             .child(self.overlays.render(window, cx))
     }
+}
+
+/// Dispatches a synthesized keystroke after the current key dispatch ends, so vim keys reach the
+/// focused view as the navigation key or shortcut they stand for.
+fn dispatch_later(
+    window: &mut Window,
+    cx: &mut gpui::App,
+    key: &'static str,
+    modifiers: Modifiers,
+) {
+    window.defer(cx, move |window, cx| {
+        window.dispatch_keystroke(
+            Keystroke {
+                modifiers,
+                key: key.into(),
+                key_char: None,
+            },
+            cx,
+        );
+    });
 }
